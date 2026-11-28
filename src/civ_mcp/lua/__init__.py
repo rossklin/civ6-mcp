@@ -47,6 +47,7 @@ from civ_mcp.lua.diplomacy import (  # noqa: F401
     build_pending_deals_query,
     build_propose_peace,
     build_propose_trade,
+    log_deal_duration_warnings,
     build_respond_to_deal,
     build_send_diplo_action,
     build_war_close_session,

@@ -28,6 +28,7 @@ from pathlib import Path
 
 from civ_mcp.connection import GameConnection
 from civ_mcp.lua._helpers import SENTINEL, FreeText, load_lua_template
+from civ_mcp.lua.diplomacy import lua_agreement_duration_helper
 
 log = logging.getLogger(__name__)
 
@@ -1053,6 +1054,7 @@ def build_inject_deal_lua(
         items_lua.append(_lua_add_deal_item("toP", item))
 
     return (
+        f"{lua_agreement_duration_helper()}\n"
         f"local me = {human_pid} "
         f"local other = {agent_pid} "
         # Use the agent as the item source for their offers,
@@ -1216,6 +1218,7 @@ def build_execute_deal_lua(
         items_lua.append(_lua_add_deal_item(str(item.from_player_id), item))
 
     return (
+        f"{lua_agreement_duration_helper()}\n"
         f"local me = {accepter_pid} "
         f"local other = {proposer_pid} "
         "DealManager.ClearWorkingDeal(0, me, other) "
@@ -1301,11 +1304,24 @@ def _lua_add_deal_item(from_var: str, item) -> str:
             sub_expr = f"DealAgreementTypes.{sub}"
         else:
             sub_expr = str(sub)  # int — enum members are ints, so this works
-        parts = [f"ai:SetSubType({sub_expr})"]
+        # Duration: read from the engine's list of possible deal items before
+        # the item is added, as the native trade screen does
+        # (DiplomacyDealView.lua PopulateAvailableAgreements ->
+        # OnClickAvailableAgreement).  mcpAgreementDuration comes from
+        # lua_agreement_duration_helper(); me/other are the deal's parties.
+        # A human-constructed item carries the duration the engine reported
+        # for it, used only when the lookup finds nothing.
+        dur_expr = f"mcpAgreementDuration(deal, {from_var}, me, other, {sub_expr})"
+        if duration and duration > 0:
+            dur_expr += f" or {duration}"
+        parts = [
+            f"ai:SetSubType({sub_expr})",
+            "if dur then ai:SetDuration(dur) end",
+        ]
         has_vt = item.value_type is not None and item.value_type >= 0
         # Joint war: ValueType = the TARGET player ID, plus the WarType
-        # parameter and the 30-turn duration (native flow:
-        # DiplomacyDealView.lua OnSelectAgreementOption).  Without the
+        # parameter (native flow: DiplomacyDealView.lua
+        # OnSelectAgreementOption).  Without the
         # ValueType the item is a joint war against nobody — invalid — and
         # the engine's deal validation silently drops it (live-observed as
         # an empty deal table).  Detected in LUA so both subtype encodings
@@ -1313,13 +1329,12 @@ def _lua_add_deal_item(from_var: str, item) -> str:
         # human items the enum's integer value — both compare equal to
         # DealAgreementTypes.JOINT_WAR.
         if has_vt:
-            dur = duration if duration and duration > 0 else 30
             parts.append(
                 f"if {sub_expr} == DealAgreementTypes.JOINT_WAR then "
                 f"ai:SetValueType({item.value_type}) "
                 'pcall(function() local w = GameInfo.Wars["JOINT_WAR"] '
                 'if w then ai:SetParameterValue("WarType", w.Index) end end) '
-                f"ai:SetDuration({dur}) end"
+                "end"
             )
         # Alliance items additionally need SetValueType with the
         # GameInfo.Alliances index.  Detect in Lua so it works for both
@@ -1342,7 +1357,8 @@ def _lua_add_deal_item(from_var: str, item) -> str:
                 f"if {sub_expr} == DealAgreementTypes.ALLIANCE then {vt_lua} end"
             )
         return (
-            f"do local ai = deal:AddItemOfType({dt}, {from_var}) "
+            f"do local dur = {dur_expr} "
+            f"local ai = deal:AddItemOfType({dt}, {from_var}) "
             f"if ai then {' '.join(parts)} end end "
         )
     elif t == "CITY":

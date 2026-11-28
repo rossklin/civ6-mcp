@@ -53,8 +53,10 @@ from civ_mcp.diplo_mailbox import DiploMailbox, PendingDiploProposal
 from civ_mcp.message_mailbox import Message, MessageMailbox
 from civ_mcp.lua.diplomacy import (
     DIPLO_SESSION_STRING_MAP,
+    MULTI_TURN_DEAL_DURATION,
     RESPONSEABLE_DIPLO_ACTIONS,
     SESSION_STRING_TO_ACTION,
+    log_deal_duration_warnings,
 )
 from civ_mcp.web_api import create_app
 
@@ -1063,10 +1065,11 @@ async def _handle_deal_notification_click(
 
     # 1. Inject deal items into OUTGOING working deal.
     try:
-        await conn.execute_write(
+        inject_lines = await conn.execute_write(
             handoff.build_inject_deal_lua(human_pid, agent_pid, proposal),
             perspective=False,
         )
+        log_deal_duration_warnings(inject_lines)
     except Exception:
         log.warning("Deal injection failed", exc_info=True)
         return
@@ -3921,12 +3924,21 @@ def _parse_trade_params(params: dict) -> tuple[list[dict], list[dict]]:
     if offer_gold > 0:
         offer_items.append({"type": "GOLD", "amount": offer_gold, "duration": 0})
     if offer_gpt > 0:
-        offer_items.append({"type": "GOLD", "amount": offer_gpt, "duration": 30})
+        offer_items.append(
+            {"type": "GOLD", "amount": offer_gpt, "duration": MULTI_TURN_DEAL_DURATION}
+        )
     if isinstance(offer_res, str):
         for res in offer_res.split(","):
             res = res.strip()
             if res:
-                offer_items.append({"type": "RESOURCE", "name": res, "amount": 1, "duration": 30})
+                offer_items.append(
+                    {
+                        "type": "RESOURCE",
+                        "name": res,
+                        "amount": 1,
+                        "duration": MULTI_TURN_DEAL_DURATION,
+                    }
+                )
     if offer_favor > 0:
         offer_items.append({"type": "FAVOR", "amount": offer_favor})
     if offer_ob:
@@ -3944,12 +3956,21 @@ def _parse_trade_params(params: dict) -> tuple[list[dict], list[dict]]:
     if req_gold > 0:
         request_items.append({"type": "GOLD", "amount": req_gold, "duration": 0})
     if req_gpt > 0:
-        request_items.append({"type": "GOLD", "amount": req_gpt, "duration": 30})
+        request_items.append(
+            {"type": "GOLD", "amount": req_gpt, "duration": MULTI_TURN_DEAL_DURATION}
+        )
     if isinstance(req_res, str):
         for res in req_res.split(","):
             res = res.strip()
             if res:
-                request_items.append({"type": "RESOURCE", "name": res, "amount": 1, "duration": 30})
+                request_items.append(
+                    {
+                        "type": "RESOURCE",
+                        "name": res,
+                        "amount": 1,
+                        "duration": MULTI_TURN_DEAL_DURATION,
+                    }
+                )
     if req_favor > 0:
         request_items.append({"type": "FAVOR", "amount": req_favor})
     if req_ob:
@@ -3957,8 +3978,9 @@ def _parse_trade_params(params: dict) -> tuple[list[dict], list[dict]]:
     if joint_war > 0:
         # ValueType on a JOINT_WAR agreement item is the TARGET player ID
         # (native UI: OnSelectAgreementOption does SetValueType(target) —
-        # DiplomacyDealView.lua ~1414), with the 30-turn duration from
-        # DiplomaticActions.xml. Both sides commit to the war, so the item is
+        # DiplomacyDealView.lua ~1414). No duration here: like every
+        # agreement, the Lua item builders read it from the engine
+        # (mcpAgreementDuration). Both sides commit to the war, so the item is
         # added on each side with the same target.  Key MUST be "value_type" —
         # that is what the mailbox filing and both Lua item builders read.
         offer_items.append(
@@ -3966,7 +3988,6 @@ def _parse_trade_params(params: dict) -> tuple[list[dict], list[dict]]:
                 "type": "AGREEMENT",
                 "subtype": "JOINT_WAR",
                 "value_type": joint_war,
-                "duration": 30,
             }
         )
         request_items.append(
@@ -3974,7 +3995,6 @@ def _parse_trade_params(params: dict) -> tuple[list[dict], list[dict]]:
                 "type": "AGREEMENT",
                 "subtype": "JOINT_WAR",
                 "value_type": joint_war,
-                "duration": 30,
             }
         )
 
@@ -4121,6 +4141,7 @@ async def _execute_mailbox_deal(
     lua = handoff.build_execute_deal_lua(proposal, accepter_pid)
     try:
         lines = await gs.conn.execute_write(lua, perspective=False)
+        log_deal_duration_warnings(lines)
         result = next(
             (l for l in lines if l.startswith("DEAL_EXECUTED|")),
             "DEAL_EXECUTED|unknown",

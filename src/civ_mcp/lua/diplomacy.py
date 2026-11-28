@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from civ_mcp.lua._helpers import (
     SENTINEL,
     _bail,
@@ -19,6 +21,45 @@ from civ_mcp.lua.models import (
     TraitInfo,
     UniqueInfo,
 )
+
+log = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# Deal durations
+# ---------------------------------------------------------------------------
+
+# Turns for gold-per-turn and resource deal items. The native trade screen
+# hard-codes the same number at every game speed (DiplomacyDealView.lua:
+# ms_DefaultMultiTurnGoldDuration, and SetDuration(30) for resources). Whether
+# the engine scales it by game speed afterwards is not verified.
+MULTI_TURN_DEAL_DURATION = 30
+
+# Line prefix printed by mcpAgreementDuration (deal_agreement_duration.lua)
+# when the engine offers no duration for an agreement.
+DEAL_DURATION_WARN_PREFIX = "WARN:DEAL_DURATION|"
+
+
+def lua_agreement_duration_helper() -> str:
+    """Lua defining ``mcpAgreementDuration(deal, fromP, partyA, partyB, subType)``.
+
+    Agreement items take their duration from the engine's list of possible
+    deal items, as the native trade screen does. Put this at the top of any
+    script that adds agreement items to a deal.
+    """
+    return load_lua_template("deal_agreement_duration.lua").replace(
+        "__DEAL_DURATION_WARN_PREFIX__", DEAL_DURATION_WARN_PREFIX
+    )
+
+
+def log_deal_duration_warnings(lines: list[str]) -> None:
+    """Log the warnings ``mcpAgreementDuration`` printed in a script's output."""
+    for line in lines:
+        if line.startswith(DEAL_DURATION_WARN_PREFIX):
+            log.warning(
+                "Agreement duration not set: %s",
+                line[len(DEAL_DURATION_WARN_PREFIX):],
+            )
+
 
 # ---------------------------------------------------------------------------
 # Diplomatic-action constants (shared by the engine builder and the mailbox)
@@ -832,7 +873,7 @@ def _lua_deal_item(from_var: str, item: dict) -> str:
     elif t == "RESOURCE":
         res_name = item["name"]
         res_amount = item.get("amount", 1)
-        res_duration = item.get("duration", 30)
+        res_duration = item.get("duration", MULTI_TURN_DEAL_DURATION)
         return (
             f'do local res = GameInfo.Resources["{res_name}"] '
             f"if res then local ri = deal:AddItemOfType(DealItemTypes.RESOURCES, {from_var}) "
@@ -846,22 +887,31 @@ def _lua_deal_item(from_var: str, item: dict) -> str:
         )
     elif t == "AGREEMENT":
         subtype = item["subtype"]  # "OPEN_BORDERS", "JOINT_WAR", "ALLIANCE"
+        # Every agreement takes its duration from the engine's list of
+        # possible deal items, read before the item is added — the native
+        # flow (DiplomacyDealView.lua PopulateAvailableAgreements ->
+        # OnClickAvailableAgreement). mcpAgreementDuration comes from
+        # lua_agreement_duration_helper(); me/target are the deal's parties.
+        head = (
+            f"do local dur = mcpAgreementDuration(deal, {from_var}, me, target, "
+            f"DealAgreementTypes.{subtype}) "
+            f"local ai = deal:AddItemOfType(DealItemTypes.AGREEMENTS, {from_var}) "
+            f"if ai then ai:SetSubType(DealAgreementTypes.{subtype}) "
+            f"if dur then ai:SetDuration(dur) end "
+        )
         if subtype == "JOINT_WAR":
             # Native flow (DiplomacyDealView.lua OnSelectAgreementOption):
             # ValueType = the TARGET PLAYER ID of the war, plus a WarType
-            # parameter (GameInfo.Wars row, display naming) and the 30-turn
-            # duration from DiplomaticActions.xml. Without the ValueType the
-            # deal is a joint war against nobody.  Key is "value_type" (the
-            # mailbox/filing convention); "value" kept as a legacy fallback.
+            # parameter (GameInfo.Wars row, display naming). Without the
+            # ValueType the deal is a joint war against nobody.  Key is
+            # "value_type" (the mailbox/filing convention); "value" kept as a
+            # legacy fallback.
             target = item.get("value_type", item.get("value", 0))
             return (
-                f"do local ai = deal:AddItemOfType(DealItemTypes.AGREEMENTS, {from_var}) "
-                f"if ai then ai:SetSubType(DealAgreementTypes.JOINT_WAR) "
+                f"{head}"
                 f"ai:SetValueType({target}) "
                 f'local warRow = GameInfo.Wars["JOINT_WAR"] '
                 f'if warRow then pcall(function() ai:SetParameterValue("WarType", warRow.Index) end) end '
-                f'pcall(function() local da = GameInfo.DiplomaticActions["DIPLOACTION_JOINT_WAR"] '
-                f"ai:SetDuration((da and da.Duration) or 30) end) "
                 f"end end"
             )
         if subtype == "ALLIANCE":
@@ -870,16 +920,12 @@ def _lua_deal_item(from_var: str, item: dict) -> str:
             # index 0 (Research) regardless of the requested type.
             a_type = item.get("alliance_type", "")
             return (
-                f"do local ai = deal:AddItemOfType(DealItemTypes.AGREEMENTS, {from_var}) "
-                f"if ai then ai:SetSubType(DealAgreementTypes.ALLIANCE) "
+                f"{head}"
                 f'local aRow = GameInfo.Alliances["ALLIANCE_{a_type}"] '
                 f"if aRow then pcall(function() ai:SetValueType(aRow.Index) end) end "
                 f"end end"
             )
-        return (
-            f"do local ai = deal:AddItemOfType(DealItemTypes.AGREEMENTS, {from_var}) "
-            f"if ai then ai:SetSubType(DealAgreementTypes.{subtype}) end end"
-        )
+        return f"{head}end end"
     elif t == "CITY":
         city_id = item["city_id"]
         return (
@@ -905,6 +951,7 @@ def build_propose_trade(
     request_lua = " ".join(_lua_deal_item("target", item) for item in request_items)
 
     return f"""
+{lua_agreement_duration_helper()}
 local me = Game.GetLocalPlayer()
 local target = {other_player_id}
 local pDiplo = Players[me]:GetDiplomacy()

@@ -36,6 +36,45 @@ class TestProposeTradeClearsWorkingDeal:
         assert lua.count("AddItemOfType(DealItemTypes.AGREEMENTS, target)") == 1
 
 
+class TestAgreementDuration:
+    """Agreement items follow the native trade screen: the duration is read
+    from the engine's possible-items list, not hard-coded."""
+
+    def test_helper_is_defined_before_use(self):
+        lua = build_propose_trade(0, GOLD_50, OPEN_BORDERS)
+        definition = "local function mcpAgreementDuration("
+        assert lua.count(definition) == 1
+        assert "__DEAL_DURATION_WARN_PREFIX__" not in lua
+        assert lua.index(definition) < lua.index("local dur = mcpAgreementDuration(")
+
+    def test_every_agreement_subtype_looks_up_its_duration(self):
+        items = {
+            "OPEN_BORDERS": {"type": "AGREEMENT", "subtype": "OPEN_BORDERS"},
+            "MAKE_PEACE": {"type": "AGREEMENT", "subtype": "MAKE_PEACE"},
+            "ALLIANCE": {
+                "type": "AGREEMENT",
+                "subtype": "ALLIANCE",
+                "alliance_type": "MILITARY",
+            },
+            "JOINT_WAR": {"type": "AGREEMENT", "subtype": "JOINT_WAR", "value_type": 2},
+        }
+        for sub, item in items.items():
+            lua = build_propose_trade(0, [], [item])
+            lookup = (
+                "local dur = mcpAgreementDuration(deal, target, me, target, "
+                f"DealAgreementTypes.{sub}) "
+            )
+            assert lookup in lua
+            assert lua.index(lookup) < lua.index("AddItemOfType")
+            assert "if dur then ai:SetDuration(dur) end" in lua
+
+    def test_no_hard_coded_agreement_duration(self):
+        joint_war = {"type": "AGREEMENT", "subtype": "JOINT_WAR", "value_type": 2}
+        lua = build_propose_trade(0, [joint_war], [joint_war])
+        assert "SetDuration(30)" not in lua
+        assert "DIPLOACTION_JOINT_WAR" not in lua
+
+
 class TestFormAllianceClearsWorkingDeal:
     def test_clear_is_unconditional(self):
         lua = build_form_alliance(0, "MILITARY")

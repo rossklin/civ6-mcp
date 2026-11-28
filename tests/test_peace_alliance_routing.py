@@ -178,7 +178,6 @@ class TestParseTradeParamsPeaceAlliance:
             "type": "AGREEMENT",
             "subtype": "JOINT_WAR",
             "value_type": 2,
-            "duration": 30,
         }
         assert offer == [expected]
         assert request == [expected]
@@ -224,14 +223,12 @@ class TestLuaAddDealItemAgreement:
         WarType parameter + duration for JOINT_WAR items — without the
         ValueType the item is a war against nobody, which the engine's deal
         validation silently drops (live-observed: empty deal table)."""
-        lua = _lua_add_deal_item(
-            "me", _item(subtype="JOINT_WAR", value_type=2, duration=30)
-        )
+        lua = _lua_add_deal_item("me", _item(subtype="JOINT_WAR", value_type=2))
         assert "SetSubType(DealAgreementTypes.JOINT_WAR)" in lua
         assert "ai:SetValueType(2)" in lua
         assert 'SetParameterValue("WarType"' in lua
         assert 'GameInfo.Wars["JOINT_WAR"]' in lua
-        assert "ai:SetDuration(30)" in lua
+        assert "if dur then ai:SetDuration(dur) end" in lua
 
     def test_joint_war_human_int_item_sets_target(self):
         """Human-constructed joint war items (int subtype from the engine)
@@ -243,11 +240,28 @@ class TestLuaAddDealItemAgreement:
         assert "ai:SetValueType(2)" in lua
         assert 'SetParameterValue("WarType"' in lua
 
-    def test_joint_war_defaults_duration(self):
-        lua = _lua_add_deal_item(
-            "me", _item(subtype="JOINT_WAR", value_type=2, duration=0)
+    def test_duration_comes_from_engine_lookup(self):
+        """Agreements take their duration from the engine's possible-items
+        list (native trade screen flow), read before the item is added."""
+        for sub in ("OPEN_BORDERS", "MAKE_PEACE", "JOINT_WAR"):
+            lua = _lua_add_deal_item("me", _item(subtype=sub, value_type=2))
+            lookup = (
+                "local dur = mcpAgreementDuration(deal, me, me, other, "
+                f"DealAgreementTypes.{sub}) "
+            )
+            assert lookup in lua
+            assert lua.index(lookup) < lua.index("AddItemOfType")
+            assert "if dur then ai:SetDuration(dur) end" in lua
+            assert "SetDuration(30)" not in lua
+
+    def test_human_item_duration_is_only_a_fallback(self):
+        """A human-constructed item carries the engine-reported duration; it
+        is used only when the lookup returns nil."""
+        lua = _lua_add_deal_item("me", _item(subtype=547027585, duration=30))
+        assert (
+            "local dur = mcpAgreementDuration(deal, me, me, other, 547027585) or 30 "
+            in lua
         )
-        assert "ai:SetDuration(30)" in lua
 
     def test_alliance_agent_resolves_value_by_name(self):
         lua = _lua_add_deal_item(

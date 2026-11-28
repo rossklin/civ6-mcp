@@ -126,6 +126,16 @@ Only the DAV-context `Close()` global releases the input block. `handoff.build_d
 
 The agent-facing `get_diplomacy_sessions`, `diplomacy_respond` and `respond_to_deal` tools were removed. The methods are internal.
 
+### Deal item durations
+
+Read from the game's `DiplomacyDealView.lua` on 2026-11-28. Not live-verified.
+
+- Gold per turn and resources: the native trade screen passes a literal 30 to `SetDuration` at every game speed. We do the same with `MULTI_TURN_DEAL_DURATION` in `civ_mcp/lua/diplomacy.py`.
+- Agreements (open borders, peace, alliance, joint war): the native screen takes `entry.Duration` from `DealManager.GetPossibleDealItems(fromPlayer, toPlayer, DealItemTypes.AGREEMENTS, deal)`, matching on `entry.SubType`, before it adds the item. Our `mcpAgreementDuration` helper (`deal_agreement_duration.lua`) does the same and prints a `WARN:DEAL_DURATION|` line when no entry matches. The duration is then left unset.
+- Game speed: `GameSpeeds.xml` has a `GameSpeed_Durations` table mapping standard-speed turns to scaled turns, for example 30 to 20. No Lua file in the game install reads it, so any scaling happens inside the engine.
+
+Open questions, to check in a game at a non-standard speed: whether `entry.Duration` is already scaled, what `GetDuration()` returns after `SetDuration(30)`, and how long an enacted deal really lasts.
+
 ## Ending the turn
 
 Findings from a full bisection at T85 of a handoff game (2026-09-09, across several reloads).
