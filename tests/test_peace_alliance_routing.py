@@ -611,3 +611,50 @@ class TestExecuteCommandsPeaceAllianceRouting:
         assert mailed == []
         assert executed == []
         assert "peace/alliance items are not allowed in propose_trade" in result
+
+
+class TestExecuteCommandsParamValidation:
+    """Params are validated for the whole batch before any routing: they are
+    untyped JSON that ends up interpolated into Lua source."""
+
+    def test_lua_in_a_param_aborts_the_whole_batch(self, monkeypatch):
+        ctx, _ = _make_ctx()
+        mailed, executed = _patch(monkeypatch)
+        cmds = [
+            {"action": "propose_peace", "params": {"other_player_id": 0}},
+            {"action": "set_research",
+             "params": {"tech_name": 'TECH_X" end print("pwned") --'}},
+        ]
+
+        result = asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
+
+        assert mailed == []
+        assert executed == []
+        assert "invalid parameter" in result
+        assert "Nothing was executed" in result
+
+    def test_lua_in_a_routing_player_id_is_rejected(self, monkeypatch):
+        """other_player_id is read by the routing itself (and interpolated
+        into the Open Borders civic check) before any signature check."""
+        ctx, _ = _make_ctx()
+        mailed, executed = _patch(monkeypatch)
+        cmds = [
+            {"action": "propose_trade",
+             "params": {"other_player_id": "0) print(1) --",
+                        "offer_open_borders": True}},
+        ]
+
+        result = asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
+
+        assert mailed == []
+        assert executed == []
+        assert "invalid parameter" in result
+
+    def test_non_object_command_is_rejected(self, monkeypatch):
+        ctx, _ = _make_ctx()
+        mailed, executed = _patch(monkeypatch)
+
+        result = asyncio.run(server.execute_commands(ctx, json.dumps(["end_turn"])))
+
+        assert executed == []
+        assert "every command must be an object" in result

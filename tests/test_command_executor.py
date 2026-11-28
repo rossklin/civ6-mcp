@@ -2,7 +2,243 @@
 
 from __future__ import annotations
 
-from civ_mcp.command_executor import _convert_params
+import asyncio
+import json
+
+import pytest
+
+from civ_mcp.command_executor import (
+    ParamError,
+    _bind_to_signature,
+    _convert_params,
+    execute_commands,
+    sanitize_params,
+)
+from civ_mcp.lua.congress import build_register_wc_voter
+
+# A value that would close the Lua string it is interpolated into.
+_INJECTION = 'TECH_X" end print("pwned") --'
+
+
+class _FakeGame:
+    """Stand-in for GameState: records what reached a command method."""
+
+    def __init__(self):
+        self.calls: list[tuple] = []
+        self.conn = "not a command"
+
+    async def set_research(self, tech_name: str) -> str:
+        self.calls.append(("set_research", tech_name))
+        return f"RESEARCHING|{tech_name}"
+
+    async def move_unit(self, unit_id: int, target_x: int, target_y: int) -> str:
+        self.calls.append(("move_unit", unit_id, target_x, target_y))
+        return "MOVING_TO"
+
+    async def unit_action(
+        self, unit_id: int, unit_action: str, improvement: str | None = None
+    ) -> str:
+        self.calls.append(("unit_action", unit_id, unit_action, improvement))
+        return "OK"
+
+    async def _private(self) -> str:
+        self.calls.append(("_private",))
+        return "should never run"
+
+    def not_async(self) -> str:
+        self.calls.append(("not_async",))
+        return "should never run"
+
+
+def _run(gs, commands) -> str:
+    return asyncio.run(execute_commands(gs, json.dumps(commands)))
+
+
+class TestSanitizeParams:
+    def test_documented_params_pass(self):
+        params = {
+            "city_id": 3,
+            "item_type": "UNIT",
+            "item_name": "UNIT_WARRIOR",
+            "target_x": None,
+        }
+        assert sanitize_params("set_city_production", params) == params
+
+    def test_structured_params_pass(self):
+        assert sanitize_params(
+            "set_policies", {"assignments": {"0": "POLICY_AGOGE", "1": "NONE"}}
+        )
+        assert sanitize_params(
+            "queue_wc_votes",
+            {"votes": [{"hash": -123, "option": 1, "target": 0, "votes": 3}]},
+        )
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            _INJECTION,
+            "a b",
+            "x)",
+            "a.b",
+            "a-b",
+            "line\nbreak",
+            'quote"',
+            "single'",
+            "[[x]]",
+        ],
+    )
+    def test_strings_with_lua_syntax_are_rejected(self, value):
+        with pytest.raises(ParamError):
+            sanitize_params("set_research", {"tech_name": value})
+
+    def test_nested_values_are_checked(self):
+        with pytest.raises(ParamError):
+            sanitize_params("set_policies", {"assignments": {"0": _INJECTION}})
+        with pytest.raises(ParamError):
+            sanitize_params("queue_wc_votes", {"votes": [{"hash": "1} os.exit() --"}]})
+        with pytest.raises(ParamError):
+            sanitize_params("set_policies", {"assignments": {'0"] = x --': "NONE"}})
+
+    def test_parameter_names_are_checked(self):
+        with pytest.raises(ParamError):
+            sanitize_params("set_research", {"tech name": "TECH_X"})
+
+    def test_routing_ints_are_coerced_or_rejected(self):
+        assert sanitize_params("propose_trade", {"other_player_id": "2"}) == {
+            "other_player_id": 2
+        }
+        assert sanitize_params("propose_trade", {"offer_gold": 100.0}) == {
+            "offer_gold": 100
+        }
+        for bad in ("0) print(1) --", "Game", True, 1.5, None, [1]):
+            with pytest.raises(ParamError):
+                sanitize_params("propose_trade", {"other_player_id": bad})
+
+    def test_resource_lists_allow_commas_only(self):
+        ok = {"offer_resources": "RESOURCE_IRON, RESOURCE_HORSES"}
+        assert sanitize_params("propose_trade", ok) == ok
+        with pytest.raises(ParamError):
+            sanitize_params("propose_trade", {"offer_resources": 'RESOURCE_IRON"]'})
+
+    def test_free_text_only_for_the_listed_param(self):
+        text = 'Hello "friend"; shall we trade?'
+        assert sanitize_params("send_message", {"text": text}) == {"text": text}
+        with pytest.raises(ParamError):
+            sanitize_params("set_research", {"text": text})
+        with pytest.raises(ParamError):
+            sanitize_params("send_message", {"text": 5})
+
+    def test_non_finite_numbers_and_deep_nesting_rejected(self):
+        with pytest.raises(ParamError):
+            sanitize_params("move_unit", {"unit_id": float("nan")})
+        with pytest.raises(ParamError):
+            sanitize_params("queue_wc_votes", {"votes": [[[[1]]]]})
+
+
+class TestBindToSignature:
+    def test_unknown_parameter_rejected(self):
+        with pytest.raises(ParamError, match="unknown parameter"):
+            _bind_to_signature(_FakeGame().set_research, {"tech_name": "A", "x": 1})
+
+    def test_int_parameters_must_be_ints(self):
+        method = _FakeGame().move_unit
+        assert _bind_to_signature(
+            method, {"unit_id": "4", "target_x": 1.0, "target_y": 2}
+        ) == {"unit_id": 4, "target_x": 1, "target_y": 2}
+        for bad in ("Game", True, 1.5, None):
+            with pytest.raises(ParamError):
+                _bind_to_signature(method, {"unit_id": bad})
+
+    def test_string_parameters_must_be_strings(self):
+        with pytest.raises(ParamError):
+            _bind_to_signature(_FakeGame().set_research, {"tech_name": 5})
+
+    def test_optional_parameter_accepts_null(self):
+        method = _FakeGame().unit_action
+        assert _bind_to_signature(method, {"improvement": None}) == {
+            "improvement": None
+        }
+        with pytest.raises(ParamError):
+            _bind_to_signature(method, {"unit_action": None})
+
+    def test_real_game_state_signatures_are_supported(self):
+        """Every annotation used by a GameState command must be one the
+        binder understands, or that command would be refused outright."""
+        import inspect
+
+        from civ_mcp.game_state import GameState
+
+        samples = {"int": 1, "str": "X", "bool": True, "list": [], "dict": {}}
+        for name, method in inspect.getmembers(GameState, inspect.iscoroutinefunction):
+            if name.startswith("_"):
+                continue
+            for pname, p in inspect.signature(method).parameters.items():
+                if pname in ("self", "seat", "overview", "managed_ids"):
+                    continue
+                kind = str(p.annotation).replace(" | None", "").split("[")[0]
+                assert kind in samples, f"{name}.{pname}: {p.annotation}"
+                _bind_to_signature(method, {pname: samples[kind]})
+
+
+class TestExecuteCommandsValidation:
+    def test_valid_command_reaches_the_method(self):
+        gs = _FakeGame()
+        out = _run(gs, [{"action": "set_research", "params": {"tech_name": "TECH_X"}}])
+        assert gs.calls == [("set_research", "TECH_X")]
+        assert "RESEARCHING|TECH_X" in out
+
+    def test_injection_never_reaches_the_method(self):
+        gs = _FakeGame()
+        out = _run(
+            gs, [{"action": "set_research", "params": {"tech_name": _INJECTION}}]
+        )
+        assert gs.calls == []
+        assert "BAD PARAMS" in out
+
+    def test_int_param_given_lua_is_rejected(self):
+        gs = _FakeGame()
+        out = _run(
+            gs,
+            [
+                {
+                    "action": "move_unit",
+                    "params": {"unit_id": "Game", "target_x": 1, "target_y": 2},
+                }
+            ],
+        )
+        assert gs.calls == []
+        assert "BAD PARAMS" in out
+
+    def test_private_and_non_command_attributes_unreachable(self):
+        gs = _FakeGame()
+        for action in ("_private", "not_async", "conn", "__class__"):
+            out = _run(gs, [{"action": action, "params": {}}])
+            assert "UNKNOWN" in out
+        assert gs.calls == []
+
+    def test_one_bad_command_does_not_block_the_rest(self):
+        gs = _FakeGame()
+        out = _run(
+            gs,
+            [
+                {"action": "set_research", "params": {"tech_name": _INJECTION}},
+                {"action": "set_research", "params": {"tech_name": "TECH_Y"}},
+            ],
+        )
+        assert gs.calls == [("set_research", "TECH_Y")]
+        assert "[1/2] set_research: BAD PARAMS" in out
+
+
+class TestCongressVotesAreInts:
+    def test_numeric_votes_build(self):
+        lua = build_register_wc_voter(
+            [{"hash": "-55", "option": 2, "target": 3, "votes": 4}]
+        )
+        assert '["-55"] = {o=2, t=3, v=4}' in lua
+
+    def test_non_numeric_vote_field_raises(self):
+        with pytest.raises((ValueError, TypeError)):
+            build_register_wc_voter([{"hash": 1, "option": "os"}])
 
 
 class TestConvertParams:

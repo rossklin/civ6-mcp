@@ -6,12 +6,29 @@ and ``params`` (keyword arguments for that method).
 Every unit-taking command uses ``unit_id``: the engine's per-player unit ID
 (``u:GetID()``), the same value shown as ``[id:N]`` in the Units section of
 get_full_game_state. There is no separate index format.
+
+
+Security: command params come from the agent as untyped JSON, and most Lua
+builders interpolate them straight into Lua source. Everything therefore
+passes two checks before it reaches a builder:
+
+1. :func:`sanitize_params` — every value must be a number, a boolean, null,
+   or a string made only of ``[A-Za-z0-9_]`` (enough for every game
+   identifier, and unable to break out of a Lua string or expression).
+2. :func:`_bind_to_signature` — only parameters the target ``GameState``
+   method declares are accepted, each with the declared type.
+
+A new command that needs free text must be listed in ``FREE_TEXT_PARAMS``
+and its Lua builder must embed the value with ``lua_quote``.
 """
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
+import math
+import re
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -49,6 +66,175 @@ def _cap_result(result: str) -> str:
         kept = kept[:cut]
     dropped = result[len(kept) :].count("\n")
     return f"{kept}\n... ({dropped} more line(s) not shown)"
+
+
+class ParamError(ValueError):
+    """A command parameter was rejected before reaching any Lua builder."""
+
+
+# The only characters a string parameter may contain. Game identifiers
+# (UNIT_WARRIOR, TECH_IRON_WORKING, keep, MILITARY, ...) all fit; quotes,
+# brackets, spaces and operators — everything needed to inject Lua — do not.
+_IDENT_RE = re.compile(r"[A-Za-z0-9_]*")
+# Comma-separated identifier lists (the flat trade params below).
+_IDENT_LIST_RE = re.compile(r"[A-Za-z0-9_, ]*")
+_INT_STR_RE = re.compile(r"-?\d+")
+
+# (action, param) pairs that carry free text. The value skips the identifier
+# check, so the code consuming it MUST embed it with lua_quote.
+FREE_TEXT_PARAMS: frozenset[tuple[str, str]] = frozenset({("send_message", "text")})
+
+# Flat params the server's own routing consumes before a GameState method
+# signature is available to type them (mailbox routing, trade item parsing).
+_INT_PARAMS: frozenset[str] = frozenset(
+    {
+        "other_player_id",
+        "joint_war_target",
+        "offer_gold",
+        "offer_gold_per_turn",
+        "offer_favor",
+        "request_gold",
+        "request_gold_per_turn",
+        "request_favor",
+    }
+)
+_IDENT_LIST_PARAMS: frozenset[str] = frozenset(
+    {"offer_resources", "request_resources"}
+)
+
+# Nesting allowed in a structured param (set_policies assignments,
+# queue_wc_votes votes): a container of containers of leaves.
+_MAX_PARAM_DEPTH = 3
+
+
+def _as_int(value: Any, where: str) -> int:
+    """Return ``value`` as an int, accepting ``3``, ``3.0`` and ``"3"``."""
+    if isinstance(value, bool):
+        raise ParamError(f"{where} must be an integer, got {value!r}")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, str) and _INT_STR_RE.fullmatch(value.strip()):
+        return int(value)
+    raise ParamError(f"{where} must be an integer, got {value!r}")
+
+
+def _check_value(value: Any, where: str, depth: int = 0) -> None:
+    """Reject any value that could change the meaning of generated Lua."""
+    if value is None or isinstance(value, (bool, int)):
+        return
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ParamError(f"{where} must be a finite number")
+        return
+    if isinstance(value, str):
+        if not _IDENT_RE.fullmatch(value):
+            raise ParamError(
+                f"{where} may only contain letters, digits and underscores, "
+                f"got {value!r}"
+            )
+        return
+    if depth >= _MAX_PARAM_DEPTH:
+        raise ParamError(f"{where} is nested too deeply")
+    if isinstance(value, list):
+        for i, item in enumerate(value):
+            _check_value(item, f"{where}[{i}]", depth + 1)
+        return
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not isinstance(key, str) or not _IDENT_RE.fullmatch(key):
+                raise ParamError(f"{where} has an invalid key {key!r}")
+            _check_value(item, f"{where}.{key}", depth + 1)
+        return
+    raise ParamError(f"{where} has unsupported type {type(value).__name__}")
+
+
+def sanitize_params(action: str, params: dict[str, Any]) -> dict[str, Any]:
+    """Validate a command's params; return them with known ints coerced.
+
+    Raises :class:`ParamError` for anything that is not plain data. Called by
+    the server for every command before any routing, and again here before
+    dispatch, so no agent-supplied value reaches a Lua builder unchecked.
+    """
+    if not isinstance(params, dict):
+        raise ParamError(f"{action}: params must be an object")
+    clean: dict[str, Any] = {}
+    for key, value in params.items():
+        if not isinstance(key, str) or not key or not _IDENT_RE.fullmatch(key):
+            raise ParamError(f"{action}: invalid parameter name {key!r}")
+        where = f"{action}.{key}"
+        if (action, key) in FREE_TEXT_PARAMS:
+            if not isinstance(value, str):
+                raise ParamError(f"{where} must be a string")
+            clean[key] = value
+        elif key in _INT_PARAMS:
+            clean[key] = _as_int(value, where)
+        elif key in _IDENT_LIST_PARAMS:
+            if not isinstance(value, str) or not _IDENT_LIST_RE.fullmatch(value):
+                raise ParamError(
+                    f"{where} must be a comma-separated list of type names, "
+                    f"got {value!r}"
+                )
+            clean[key] = value
+        else:
+            _check_value(value, where)
+            clean[key] = value
+    return clean
+
+
+def _bind_to_signature(method: Any, params: dict[str, Any]) -> dict[str, Any]:
+    """Check ``params`` against the method's declared parameters and types.
+
+    Unknown names are rejected (no reaching for internal keyword arguments),
+    ints are coerced, and each value must have the declared kind. A parameter
+    without a recognised annotation is refused rather than passed through.
+    """
+    sig = inspect.signature(method)
+    bound: dict[str, Any] = {}
+    for key, value in params.items():
+        p = sig.parameters.get(key)
+        if p is None or p.kind in (
+            inspect.Parameter.VAR_POSITIONAL,
+            inspect.Parameter.VAR_KEYWORD,
+        ):
+            raise ParamError(f"unknown parameter {key!r}")
+        ann = p.annotation
+        if ann is inspect.Parameter.empty:
+            raise ParamError(f"parameter {key!r} has no declared type")
+        text = ann if isinstance(ann, str) else getattr(ann, "__name__", str(ann))
+        kinds = [part.strip() for part in text.split("|")]
+        optional = "None" in kinds
+        kinds = [k for k in kinds if k != "None"]
+        if value is None:
+            if not optional:
+                raise ParamError(f"{key} must not be null")
+            bound[key] = None
+            continue
+        if len(kinds) != 1:
+            raise ParamError(f"parameter {key!r} has unsupported type {text!r}")
+        kind = kinds[0]
+        if kind == "int":
+            bound[key] = _as_int(value, key)
+        elif kind == "str":
+            if not isinstance(value, str):
+                raise ParamError(f"{key} must be a string, got {value!r}")
+            bound[key] = value
+        elif kind == "bool":
+            if not isinstance(value, bool):
+                raise ParamError(f"{key} must be true or false, got {value!r}")
+            bound[key] = value
+        elif kind.startswith("list"):
+            if not isinstance(value, list):
+                raise ParamError(f"{key} must be a list")
+            bound[key] = value
+        elif kind.startswith("dict"):
+            if not isinstance(value, dict):
+                raise ParamError(f"{key} must be an object")
+            bound[key] = value
+        else:
+            raise ParamError(f"parameter {key!r} has unsupported type {text!r}")
+    return bound
 
 
 def _convert_params(params: dict[str, Any]) -> dict[str, Any]:
@@ -104,21 +290,38 @@ async def execute_commands(gs: GameState, commands_json: str) -> str:
             results.append(f"[{i + 1}/{total}] {action}: SKIPPED: params must be a dict")
             continue
 
-        # Convert params (legacy names → unit_id, etc.)
+        # Convert params (legacy names → unit_id, etc.), then validate them.
         try:
-            converted = _convert_params(params)
+            converted = sanitize_params(str(action), _convert_params(params))
+        except ParamError as e:
+            log.warning("Rejected params for %s: %s", action, e)
+            results.append(f"[{i + 1}/{total}] {action}: BAD PARAMS — {e}")
+            continue
         except Exception:
+            log.warning("Param conversion failed for %s", action, exc_info=True)
             results.append(
                 f"[{i + 1}/{total}] {action}: ERROR converting params"
             )
             continue
 
-        # Look up method on GameState
-        method = getattr(gs, action, None)
-        if method is None:
+        # Look up method on GameState. Only public coroutine methods are
+        # commands; private helpers and plain attributes are not reachable.
+        method = (
+            getattr(gs, action, None)
+            if isinstance(action, str) and not action.startswith("_")
+            else None
+        )
+        if method is None or not inspect.iscoroutinefunction(method):
             results.append(
                 f"[{i + 1}/{total}] {action}: UNKNOWN — no such command"
             )
+            continue
+
+        try:
+            converted = _bind_to_signature(method, converted)
+        except ParamError as e:
+            log.warning("Rejected params for %s: %s", action, e)
+            results.append(f"[{i + 1}/{total}] {action}: BAD PARAMS — {e}")
             continue
 
         # Execute

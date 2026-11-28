@@ -6,6 +6,7 @@ import logging
 
 from civ_mcp import lua as lq
 from civ_mcp.connection import GameConnection
+from civ_mcp.lua._helpers import lua_quote
 
 log = logging.getLogger(__name__)
 
@@ -533,7 +534,7 @@ async def load_game_save(conn: GameConnection, save_name: str) -> str:
                 f"  UI.CloseFileListQuery(qid); "
                 f"  LuaEvents.FileListQueryResults.Remove(OnResults); "
                 f"  for i, s in ipairs(fileList) do "
-                f'    if s.Name == "{save_name}" then '
+                f"    if s.Name == {lua_quote(save_name)} then "
                 f'      ExposedMembers.MCPLoadResult = "FOUND"; '
                 f"      ExposedMembers.MCPLoadDone = true; "
                 f"      Network.LeaveGame(); "

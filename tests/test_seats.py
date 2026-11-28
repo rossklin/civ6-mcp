@@ -271,12 +271,17 @@ class TestTurnGate:
             assert msg is not None
             assert "disabled in a shared" in msg
 
-    def test_gamecore_run_lua_is_a_read(self, monkeypatch):
+    def test_run_lua_is_exempt_from_the_gate(self, monkeypatch):
+        """run_lua is a debug tool that only exists when the operator sets
+        CIV_MCP_ENABLE_LUA; once enabled it works off the clock, in every
+        context, and without a seat."""
         self._armed(monkeypatch, local_player=0)
         reg = _registry()
-        ctx = _ctx(reg, self.cfg, claims=1)
-        assert _gate(ctx, "run_lua", {"context": "gamecore"}) is None
-        assert _gate(ctx, "run_lua", {"context": "ingame"}) is not None
+        seated = _ctx(reg, self.cfg, claims=1)
+        unseated = _ctx(_registry(), self.cfg)
+        for context in ("gamecore", "ingame", "InGame", "7", "ChatPanel"):
+            assert _gate(seated, "run_lua", {"context": context}) is None
+            assert _gate(unseated, "run_lua", {"context": context}) is None
 
     def test_gate_allows_when_the_game_is_unreachable(self, monkeypatch):
         """A connection failure must surface as a connection error from the real

@@ -23,6 +23,12 @@ All new Lua code should use the Lua template file structure, never Lua inlined a
 - Add a Lua template file in src/civ_mcp/lua
 - In a python file in src/civ_mcp/lua add a builder function that loads the lua using load_lua_template from civ_mcp.lua._helpers
 - The python function can call replace to set values of template parameters for the Lua code
+## Agent input and Lua injection
+Everything an agent sends is untrusted, and anything interpolated into Lua source can become code. Keep these rules when adding or changing a command:
+- Params of execute_commands are validated in src/civ_mcp/command_executor.py: strings may only contain letters, digits and underscores, and each param must match the type annotation of the GameState method. So annotate every parameter of a new command method.
+- A param that needs free text must be added to FREE_TEXT_PARAMS there, and its Lua builder must embed it with lua_quote from civ_mcp.lua._helpers.
+- A tool that takes a string outside execute_commands must also embed it with lua_quote.
+- run_lua is only registered when CIV_MCP_ENABLE_LUA is set. Set it for development sessions only, never for a real game.
 ## How to read files
 Bash and PowerShell tools for reading are disabled so use the file read tools like glob, grep and read instead.
 ## Reading the Civ 6 source code Lua files

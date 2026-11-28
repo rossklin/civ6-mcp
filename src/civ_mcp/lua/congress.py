@@ -221,10 +221,12 @@ def build_register_wc_voter(votes: list[dict] | None = None) -> str:
     if votes:
         entries = []
         for v in votes:
-            h = v.get("hash", v.get("resolution_hash", 0))
-            o = v.get("option", 1)
-            t = v.get("target", v.get("target_index", 0))
-            n = v.get("votes", v.get("num_votes", 5))
+            # int() on every field: these land in Lua source, so a non-number
+            # must fail here (ValueError/TypeError) rather than be emitted.
+            h = int(v.get("hash", v.get("resolution_hash", 0)))
+            o = int(v.get("option", 1))
+            t = int(v.get("target", v.get("target_index", 0)))
+            n = int(v.get("votes", v.get("num_votes", 5)))
             entries.append(f'["{h}"] = {{o={o}, t={t}, v={n}}}')
         prefs_lua = "{" + ", ".join(entries) + "}"
     else:

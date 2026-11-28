@@ -212,7 +212,7 @@ Every tool call passes through `_check_turn_gate` in `server.py`:
 | Write (everything else) | refused with the current turn owner | allowed |
 | Seat / turn tools | always allowed | always allowed |
 | `load_*`, `restart_and_load`, `kill_game`, `launch_game` | always refused | always refused |
-| `run_lua` | allowed for `gamecore`, refused for `ingame` | allowed |
+| `run_lua` (only exists with `CIV_MCP_ENABLE_LUA`) | allowed, even without a seat | allowed |
 
 The write set is derived from the absence of `readOnlyHint`, so a newly added
 write tool is gated by default rather than by remembering to list it.
@@ -303,7 +303,7 @@ Play at least the first turn yourself so the game is fully loaded.
 
 ```powershell
 # PowerShell — human is P0, agents play P1 and P2
-$env:CIV_MCP_AGENT_PLAYERS="1,2"; $env:CIV_MCP_DISABLE_LUA="1"; uv run civ-mcp
+$env:CIV_MCP_AGENT_PLAYERS="1,2"; uv run civ-mcp
 ```
 
 ```bash
@@ -328,7 +328,9 @@ dashboard is skipped with a warning — it is not required to play.
 | `CIV_MCP_TRANSPORT` | `streamable-http` in handoff mode, else `stdio` | MCP transport. |
 | `CIV_MCP_HTTP_HOST` | `127.0.0.1` | Bind host for HTTP transport. |
 | `CIV_MCP_HTTP_PORT` | `8765` | Bind port for HTTP transport. |
+| `CIV_MCP_WEB_HOST` | `127.0.0.1` | Web dashboard bind host. The dashboard has no authentication; set `0.0.0.0` only to expose it to your local network on purpose. |
 | `CIV_MCP_WEB_PORT` | `8000` | Web dashboard port. |
+| `CIV_MCP_ENABLE_LUA` | *(unset)* | Registers the `run_lua` tool. Development only: an agent with `run_lua` can run arbitrary Lua, which bypasses every game rule, and the tool is exempt from turn gating. `CIV_MCP_DISABLE_LUA`, if set, still wins. |
 
 ### 3. Point one agent at each seat
 

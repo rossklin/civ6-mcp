@@ -32,7 +32,11 @@ from civ_mcp.handoff import HandoffConfig, HandoffKeeper, TurnOwnership
 from civ_mcp.logger import GameLogger
 from civ_mcp.lua.units import build_pathing_estimate_query
 from civ_mcp.map_capture import MapCapture
-from civ_mcp.command_executor import execute_commands as _execute_commands
+from civ_mcp.command_executor import (
+    ParamError as _ParamError,
+    execute_commands as _execute_commands,
+    sanitize_params as _sanitize_params,
+)
 from civ_mcp.seats import Seat, SeatRegistry
 from civ_mcp.spatial import SpatialTracker
 from civ_mcp.spectator import CameraController, PopupWatcher
@@ -624,14 +628,18 @@ async def _open_app_context() -> AsyncIterator[AppContext]:
         # Stash for cleanup.
 
     # Start the web dashboard API as a background task.
+    # Loopback by default: the dashboard has no authentication and every
+    # request runs Lua in the live game. CIV_MCP_WEB_HOST=0.0.0.0 exposes it
+    # to the local network for those who want that.
+    web_host = os.environ.get("CIV_MCP_WEB_HOST", "127.0.0.1")
     web_port = int(os.environ.get("CIV_MCP_WEB_PORT", "8000"))
     web_app = create_app(gs)
     uvi_config = uvicorn.Config(
-        web_app, host="0.0.0.0", port=web_port, log_level="info"
+        web_app, host=web_host, port=web_port, log_level="info"
     )
     uvi_server = uvicorn.Server(uvi_config)
     api_task = asyncio.create_task(_serve_web_api(uvi_server, web_port))
-    log.info("Web API starting on http://0.0.0.0:%d", web_port)
+    log.info("Web API starting on http://%s:%d", web_host, web_port)
 
     try:
         yield AppContext(
@@ -861,6 +869,10 @@ _GATE_EXEMPT: frozenset[str] = frozenset(
         "wait_for_turn",
         "reinstall_handoff",
         "update_diary",
+        # Debug escape hatch: only registered when the operator sets
+        # CIV_MCP_ENABLE_LUA (see main), and then usable at any time, with
+        # or without a seat, so engine calls can be probed mid-round.
+        "run_lua",
     }
 )
 
@@ -922,8 +934,6 @@ async def _check_turn_gate(
         )
     if tool_name not in _WRITE_TOOLS:
         return None
-    if tool_name == "run_lua" and params.get("context") != "ingame":
-        return None  # gamecore run_lua is a read
 
     own = await handoff.try_ownership(_get_game(ctx).conn)
     if own.local_player is None:
@@ -1970,8 +1980,13 @@ async def _logged(
     try:
         refusal = await _check_turn_gate(ctx, tool_name, params)
     except Exception:
-        log.warning("Turn-gate check failed, allowing call", exc_info=True)
-        refusal = None
+        # Fail closed: an unverified call must not act on the game.
+        log.error("Turn-gate check failed, refusing %s", tool_name, exc_info=True)
+        refusal = (
+            f"{tool_name} refused: the turn-ownership check failed, so the "
+            "server could not confirm it is your turn. Try again; if it "
+            "keeps failing, tell the operator to check the server log."
+        )
     if refusal is not None:
         log.info("[T%s] %s(%s) GATED", turn, tool_name, _param_summary(params))
         await logger.log_error(tool_name, refusal)
@@ -2363,8 +2378,13 @@ async def execute_commands(ctx: Context, commands_json: str) -> str:
             # World Congress
             "queue_wc_votes", "vote_world_congress", "submit_congress",
         })
+        if not all(isinstance(cmd, dict) for cmd in commands):
+            return (
+                "Error: refusing to execute commands — every command must be "
+                'an object like {"action": ..., "params": {...}}.'
+            )
         unknown = sorted(
-            {cmd.get("action", "") for cmd in commands}
+            {str(cmd.get("action", "")) for cmd in commands}
             - _ALLOWED_ACTIONS
         )
         if unknown:
@@ -2374,6 +2394,23 @@ async def execute_commands(ctx: Context, commands_json: str) -> str:
                 + ". Only actions listed in the execute_commands doc "
                 "comment are permitted."
             )
+
+        # Validate every command's params before anything runs. Params are
+        # untyped JSON and end up interpolated into Lua source, both by the
+        # routing below and by the builders behind the executor, so a value
+        # that is not plain data aborts the whole batch (see
+        # command_executor.sanitize_params).
+        for cmd in commands:
+            try:
+                cmd["params"] = _sanitize_params(
+                    cmd.get("action", ""), cmd.get("params", {})
+                )
+            except _ParamError as e:
+                log.warning("execute_commands rejected a parameter: %s", e)
+                return (
+                    "Error: refusing to execute commands — invalid "
+                    f"parameter: {e}. Nothing was executed."
+                )
 
         results: list[str] = []
         remaining: list[dict] = []
@@ -3434,13 +3471,17 @@ async def dismiss_popup(ctx: Context) -> str:
 async def run_lua(ctx: Context, code: str, context: str = "gamecore") -> str:
     """Run arbitrary Lua code in the game. Advanced escape hatch — prefer built-in tools.
 
+    Development only: registered only when the server is started with
+    CIV_MCP_ENABLE_LUA set. It is then exempt from turn gating — it works at
+    any time, with or without a claimed seat.
+
     Args:
         code: Lua code to execute. Use print() for output, end with print("---END---").
-        context: "gamecore" (default) for read-only state queries.
+        context: "gamecore" (default) for state queries.
                  "ingame" for commands and UI-dependent queries.
 
     Context differences:
-      gamecore: Players[], GameInfo.*, Map.*, Game.* — safe read-only access.
+      gamecore: Players[], GameInfo.*, Map.*, Game.* — simulation state.
                 CANNOT use: UI.*, UnitManager.*, CityManager.*, notifications.
       ingame:   All APIs including UI.*, UnitManager.*, CityManager.*.
                 Use for: moving units, setting research, diplomacy actions.
@@ -3675,9 +3716,20 @@ def main():
             signal.SIGTERM, lambda sig, frame: os.kill(os.getpid(), signal.SIGINT)
         )
 
-    if os.environ.get("CIV_MCP_DISABLE_LUA"):
+    # run_lua executes arbitrary Lua in the game, which bypasses every rule
+    # the other tools enforce (it can grant resources, read any player's
+    # state, load saves and forge the human's UI events). It is therefore off
+    # unless the operator opts in; CIV_MCP_DISABLE_LUA still wins if set.
+    if os.environ.get("CIV_MCP_ENABLE_LUA") and not os.environ.get(
+        "CIV_MCP_DISABLE_LUA"
+    ):
+        log.warning(
+            "run_lua is ENABLED (CIV_MCP_ENABLE_LUA): connected agents can "
+            "run arbitrary Lua in the game. Use for development only."
+        )
+    else:
         mcp._tool_manager.remove_tool("run_lua")
-        log.info("Removed run_lua tool because CIV_MCP_DISABLE_LUA is set")
+        log.info("run_lua tool is disabled (set CIV_MCP_ENABLE_LUA=1 to enable)")
 
     if PROFILE_ENABLED:
         _install_tool_profiler()
