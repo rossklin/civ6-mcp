@@ -36,6 +36,59 @@ def lua_quote(s: str) -> str:
     s = s.replace("\n", "\\n")
     return '"' + s + '"'
 
+
+class FreeText:
+    """Untrusted free text (a chat message) that may end up in Lua source.
+
+    The command executor hands free-text params to the rest of the server
+    wrapped in this class instead of as a plain ``str``, so the text cannot
+    be interpolated into Lua by accident: ``str()`` and f-string formatting
+    raise. The two ways out are explicit:
+
+    - :meth:`quoted` — a safe Lua string literal, for embedding in Lua.
+    - :meth:`raw` — the text itself, for anything that is NOT Lua source
+      (the message mailbox, tool results shown to an agent).
+    """
+
+    __slots__ = ("_raw",)
+
+    def __init__(self, raw: str) -> None:
+        if not isinstance(raw, str):
+            raise TypeError(f"FreeText needs a str, got {type(raw).__name__}")
+        self._raw = raw
+
+    def raw(self) -> str:
+        """The text as written. Never put this into Lua source."""
+        return self._raw
+
+    def quoted(self) -> str:
+        """The text as a Lua double-quoted string literal."""
+        return lua_quote(self._raw)
+
+    def __bool__(self) -> bool:
+        return bool(self._raw)
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, FreeText) and other._raw == self._raw
+
+    def __hash__(self) -> int:
+        return hash(self._raw)
+
+    def __repr__(self) -> str:
+        return f"FreeText({self._raw!r})"
+
+    def __str__(self) -> str:
+        raise TypeError(
+            "FreeText cannot be used as a string: call .quoted() to embed it "
+            "in Lua, or .raw() for non-Lua uses"
+        )
+
+    def __format__(self, format_spec: str) -> str:
+        raise TypeError(
+            "FreeText cannot be formatted into a string: call .quoted() to "
+            "embed it in Lua, or .raw() for non-Lua uses"
+        )
+
 # Item type → GameInfo table name (shared by produce + purchase builders)
 _ITEM_TABLE_MAP: dict[str, str] = {
     "UNIT": "Units",

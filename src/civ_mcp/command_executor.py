@@ -18,8 +18,10 @@ passes two checks before it reaches a builder:
 2. :func:`_bind_to_signature` — only parameters the target ``GameState``
    method declares are accepted, each with the declared type.
 
-A new command that needs free text must be listed in ``FREE_TEXT_PARAMS``
-and its Lua builder must embed the value with ``lua_quote``.
+A new command that needs free text must be listed in ``FREE_TEXT_PARAMS``.
+Its value is then handed on as a :class:`~civ_mcp.lua._helpers.FreeText`
+rather than a ``str``: that class refuses to be interpolated into a string,
+so a Lua builder has to call ``.quoted()`` to embed it.
 """
 
 from __future__ import annotations
@@ -30,6 +32,8 @@ import logging
 import math
 import re
 from typing import TYPE_CHECKING, Any
+
+from civ_mcp.lua._helpers import FreeText
 
 if TYPE_CHECKING:
     from civ_mcp.game_state import GameState
@@ -81,7 +85,8 @@ _IDENT_LIST_RE = re.compile(r"[A-Za-z0-9_, ]*")
 _INT_STR_RE = re.compile(r"-?\d+")
 
 # (action, param) pairs that carry free text. The value skips the identifier
-# check, so the code consuming it MUST embed it with lua_quote.
+# check and is returned by sanitize_params wrapped in FreeText, which can only
+# be embedded in Lua through its .quoted() method.
 FREE_TEXT_PARAMS: frozenset[tuple[str, str]] = frozenset({("send_message", "text")})
 
 # Flat params the server's own routing consumes before a GameState method
@@ -151,7 +156,8 @@ def _check_value(value: Any, where: str, depth: int = 0) -> None:
 
 
 def sanitize_params(action: str, params: dict[str, Any]) -> dict[str, Any]:
-    """Validate a command's params; return them with known ints coerced.
+    """Validate a command's params; return them with known ints coerced and
+    free-text values wrapped in :class:`FreeText`.
 
     Raises :class:`ParamError` for anything that is not plain data. Called by
     the server for every command before any routing, and again here before
@@ -165,9 +171,13 @@ def sanitize_params(action: str, params: dict[str, Any]) -> dict[str, Any]:
             raise ParamError(f"{action}: invalid parameter name {key!r}")
         where = f"{action}.{key}"
         if (action, key) in FREE_TEXT_PARAMS:
-            if not isinstance(value, str):
+            # Already wrapped when the server sanitized the batch first.
+            if isinstance(value, FreeText):
+                clean[key] = value
+            elif isinstance(value, str):
+                clean[key] = FreeText(value)
+            else:
                 raise ParamError(f"{where} must be a string")
-            clean[key] = value
         elif key in _INT_PARAMS:
             clean[key] = _as_int(value, where)
         elif key in _IDENT_LIST_PARAMS:

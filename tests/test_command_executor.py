@@ -14,6 +14,7 @@ from civ_mcp.command_executor import (
     execute_commands,
     sanitize_params,
 )
+from civ_mcp.lua._helpers import FreeText
 from civ_mcp.lua.congress import build_register_wc_voter
 
 # A value that would close the Lua string it is interpolated into.
@@ -122,7 +123,10 @@ class TestSanitizeParams:
 
     def test_free_text_only_for_the_listed_param(self):
         text = 'Hello "friend"; shall we trade?'
-        assert sanitize_params("send_message", {"text": text}) == {"text": text}
+        clean = sanitize_params("send_message", {"text": text})
+        assert clean == {"text": FreeText(text)}
+        # Sanitizing twice (server, then executor) keeps the one wrapper.
+        assert sanitize_params("send_message", clean) == clean
         with pytest.raises(ParamError):
             sanitize_params("set_research", {"text": text})
         with pytest.raises(ParamError):
@@ -133,6 +137,40 @@ class TestSanitizeParams:
             sanitize_params("move_unit", {"unit_id": float("nan")})
         with pytest.raises(ParamError):
             sanitize_params("queue_wc_votes", {"votes": [[[[1]]]]})
+
+
+class TestFreeText:
+    """Free text can only become Lua through .quoted()."""
+
+    HOSTILE = 'hi" ) os.exit() --\\\nnext'
+
+    def test_string_interpolation_is_refused(self):
+        text = FreeText(self.HOSTILE)
+        with pytest.raises(TypeError):
+            f"local text = {text}"
+        with pytest.raises(TypeError):
+            str(text)
+        with pytest.raises(TypeError):
+            "local text = " + text
+        with pytest.raises(TypeError):
+            "local text = %s" % text
+
+    def test_raw_and_quoted(self):
+        text = FreeText(self.HOSTILE)
+        assert text.raw() == self.HOSTILE
+        assert text.quoted() == '"hi\\" ) os.exit() --\\\\\\nnext"'
+
+    def test_only_wraps_strings(self):
+        with pytest.raises(TypeError):
+            FreeText(5)
+
+    def test_chat_builder_requires_free_text(self):
+        from civ_mcp.handoff import build_send_chat_message_lua
+
+        with pytest.raises(TypeError):
+            build_send_chat_message_lua(1, 0, self.HOSTILE)
+        lua = build_send_chat_message_lua(1, 0, FreeText(self.HOSTILE))
+        assert f"local text = {FreeText(self.HOSTILE).quoted()} " in lua
 
 
 class TestBindToSignature:

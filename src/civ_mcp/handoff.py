@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from civ_mcp.connection import GameConnection
-from civ_mcp.lua._helpers import SENTINEL, load_lua_template, lua_quote
+from civ_mcp.lua._helpers import SENTINEL, FreeText, load_lua_template
 
 log = logging.getLogger(__name__)
 
@@ -1006,7 +1006,7 @@ def build_unhide_chat_lua() -> str:
 
 
 def build_send_chat_message_lua(
-    from_pid: int, to_pid: int, text: str
+    from_pid: int, to_pid: int, text: FreeText
 ) -> str:
     """Lua (ChatPanel state) that renders one message into the human's chat log.
 
@@ -1014,12 +1014,17 @@ def build_send_chat_message_lua(
     sender name from ``PlayerConfigurations[from_pid]``, whisper color, and a
     diplomacy-ribbon portrait flash via ``LuaEvents.ChatPanel_OnChatReceived``.
     ``OnChat`` and ``ChatTargetTypes`` are globals in the ChatPanel state.
+
+    ``text`` must be a :class:`FreeText` (wrap server-written messages in
+    ``FreeText(...)``); a plain ``str`` is refused so agent text cannot get
+    here without going through the quoting.
     """
-    safe_text = lua_quote(text)
+    if not isinstance(text, FreeText):
+        raise TypeError("chat text must be a FreeText")
     return (
-        f"local fromP = {from_pid} "
-        f"local toP = {to_pid} "
-        f"local text = {safe_text} "
+        f"local fromP = {int(from_pid)} "
+        f"local toP = {int(to_pid)} "
+        f"local text = {text.quoted()} "
         "OnChat(fromP, toP, text, ChatTargetTypes.CHATTARGET_PLAYER, true) "
         'print("CHATSENT") '
         f'print("{SENTINEL}")'

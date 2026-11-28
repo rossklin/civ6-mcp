@@ -30,6 +30,7 @@ from civ_mcp.connection import GameConnection, LuaError
 from civ_mcp.game_state import GameState
 from civ_mcp.handoff import HandoffConfig, HandoffKeeper, TurnOwnership
 from civ_mcp.logger import GameLogger
+from civ_mcp.lua._helpers import FreeText
 from civ_mcp.lua.units import build_pathing_estimate_query
 from civ_mcp.map_capture import MapCapture
 from civ_mcp.command_executor import (
@@ -1195,7 +1196,7 @@ async def _push_chat(
     try:
         await conn.execute_in_named_state(
             handoff.CHAT_SHIM_STATE,
-            handoff.build_send_chat_message_lua(from_pid, to_pid, text),
+            handoff.build_send_chat_message_lua(from_pid, to_pid, FreeText(text)),
         )
     except Exception:
         log.debug("Chat push to human failed", exc_info=True)
@@ -1830,9 +1831,17 @@ async def _send_message(app, seat, params: dict) -> str:
     if mb is None:
         return "Error: message mailbox not available"
     target = params.get("other_player_id", -1)
-    text = params.get("text", "")
-    if not isinstance(target, int) or target < 0 or not text:
+    # The agent's text arrives wrapped in FreeText (sanitize_params): it can
+    # only reach Lua through .quoted(); .raw() is for the non-Lua uses below.
+    text = params.get("text")
+    if (
+        not isinstance(target, int)
+        or target < 0
+        or not isinstance(text, FreeText)
+        or not text
+    ):
         return "Error: other_player_id (int) and non-empty text are required"
+    preview = repr(text.raw()[:60])
     agent_pid = seat.player_id
     cfg = app.handoff_config
     conn = app.game.conn
@@ -1841,7 +1850,7 @@ async def _send_message(app, seat, params: dict) -> str:
     mb.post(Message(
         from_player=agent_pid,
         to_player=target,
-        text=text,
+        text=text.raw(),
         turn=turn,
         direction="out",
     ))
@@ -1854,17 +1863,17 @@ async def _send_message(app, seat, params: dict) -> str:
             )
         except Exception:
             log.warning("Chat message push to human failed", exc_info=True)
-            return f"Posted to mailbox but UI push failed: {text[:60]!r}"
+            return f"Posted to mailbox but UI push failed: {preview}"
         # Record last sender so the human's reply routes back to this agent.
         mb.set_last_inbound_sender(target, agent_pid)
-        return f"Message sent to human P{target}: {text[:60]!r}"
+        return f"Message sent to human P{target}: {preview}"
 
     if target in cfg.managed_ids:
-        return f"Message sent to P{target} (managed): {text[:60]!r}"
+        return f"Message sent to P{target} (managed): {preview}"
 
     return (
         f"Message logged to P{target} (unmanaged AI — no agent reads it): "
-        f"{text[:60]!r}"
+        f"{preview}"
     )
 
 
@@ -1898,8 +1907,10 @@ async def _handle_human_chat(
                     handoff.build_send_chat_message_lua(
                         human_pid,
                         human_pid,
-                        "(No recipient resolved. Address a leader by name "
-                        "or reply after they message you.)",
+                        FreeText(
+                            "(No recipient resolved. Address a leader by "
+                            "name or reply after they message you.)"
+                        ),
                     ),
                 )
             except Exception:
@@ -2417,8 +2428,9 @@ async def execute_commands(ctx: Context, commands_json: str) -> str:
         for cmd in commands:
             action = cmd.get("action", "")
             params = cmd.get("params", {})
-            if action == "send_message" and app.message_mailbox is not None:
-                # Managed-player chat — never reaches the engine.
+            if action == "send_message":
+                # Managed-player chat — never reaches the engine or the
+                # executor (_send_message reports a missing mailbox itself).
                 result = await _send_message(app, seat, params)
                 results.append(f"send_message: {result}")
                 continue
