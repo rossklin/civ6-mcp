@@ -32,3 +32,5 @@ with the Lua UI files in
 C:\Program Files (x86)\Steam\steamapps\common\Sid Meier's Civilization VI\Base\Assets\UI
 ## Note on error handling
 The previous owner of this project had a tendency to ignore errors and unexpected code behavior. Going forward we should try to always log errors and warnings instead.
+## Ask before implementing
+Generally when the user asks a question or indicates an issue, you should present a plan and check in with the user before you start implementing.
