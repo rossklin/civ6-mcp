@@ -579,13 +579,82 @@ def _check_save_scumming(gs: GameState) -> tuple[list[lq.TurnEvent], bool]:
     return events, False
 
 
-async def execute_end_turn(gs: GameState, seat: Seat | None = None) -> str:
+# Start of the message returned when blockers stop the turn ending.  server.py
+# checks for it to tell a refusal from a turn report.
+BLOCKERS_PREFIX = "Turn NOT ended"
+
+
+def _format_blockers(blockers: list[tuple[str, str]], can_force: bool) -> str:
+    """The message returned to the agent when blockers stop the turn ending."""
+    lines_out: list[str] = [f"{BLOCKERS_PREFIX} — these blockers are unresolved:"]
+    for bt, bm in blockers:
+        hint = lq.BLOCKING_TOOL_MAP.get(bt, "Resolve the blocking notification")
+        display = bt.replace("ENDTURN_BLOCKING_", "").replace("_", " ").title()
+        line = f"  - {display}"
+        if bm:
+            line += f" ({bm})"
+        line += f"  ->  {hint}"
+        lines_out.append(line)
+    if can_force:
+        lines_out.append(
+            "Resolve them and call end_turn() again, or call "
+            "end_turn(force=true) to end the turn anyway and leave them undone."
+        )
+    else:
+        lines_out.append(
+            "The game does not allow the turn to end until these are "
+            "resolved, even with force. Resolve them and call end_turn() again."
+        )
+    return "\n".join(lines_out)
+
+
+async def _probe_end_turn(
+    gs: GameState, seat: Seat | None, turn_before: int | None, resend: bool
+) -> tuple[str, int | None]:
+    """One InGame probe of the end-turn request. Returns ``(state, turn)``.
+
+    See end_turn_probe.lua for the states.  A failed probe is logged and
+    reported as UNKNOWN so the caller can fall back to the GameCore poll.
+    """
+    try:
+        lines = await gs.conn.execute_write(
+            lq.build_end_turn_probe(
+                seat.player_id if seat is not None else None, turn_before, resend
+            ),
+            perspective=False,
+        )
+    except Exception:
+        log.warning("End-turn probe failed", exc_info=True)
+        return "UNKNOWN", None
+    for line in lines:
+        if line.startswith("ERR|"):
+            log.warning("End-turn probe reported a Lua error: %s", line)
+    return lq.parse_end_turn_probe(lines)
+
+
+# How often, and for how long, the end-turn request is probed from InGame
+# right after it is sent.  The probe stops as soon as the turn is seen to have
+# ended, because InGame queries during AI turn processing can stall the AI.
+_PROBE_INTERVAL_SECONDS = 0.25
+_PROBE_ATTEMPTS = 16
+# How many times a swallowed request is re-sent before giving up on the probe
+# and leaving it to the long poll.
+_MAX_RESENDS = 3
+
+
+async def execute_end_turn(
+    gs: GameState, seat: Seat | None = None, force: bool = False
+) -> str:
     """End the turn with snapshot-diff event detection.
 
     ``seat`` is set in human-vs-agent handoff mode, where several agents share
     one game.  Ending a seat's turn does not advance the game turn — it hands
     the local-player slot to the next civ — so advancement is detected by the
     seat losing the slot, and the turn report is deferred until it comes back.
+
+    Without ``force``, unresolved end-turn blockers are returned to the agent
+    and the turn is not ended.  With ``force`` the turn is ended anyway as
+    long as the game allows it.
     """
     # 0a. Run aborted due to save scumming — refuse to advance
     if gs._run_aborted:
@@ -1129,37 +1198,33 @@ async def execute_end_turn(gs: GameState, seat: Seat | None = None) -> str:
                     )
                     break  # fall through to snapshot/diff flow
 
-                # Ask the game if turn can actually end despite our blockers.
-                # Safe here — we haven't started AI processing yet (pre-end-turn phase).
+                # Unfinished business is reported to the agent, who decides
+                # whether to deal with it or to end the turn anyway with
+                # force=True (turns are on a timer).
+                if not force:
+                    return _format_blockers(hard_blockers, can_force=True)
+
+                # Forced: ask the game whether the turn can end despite the
+                # blockers.  Safe here — we haven't started AI processing yet
+                # (pre-end-turn phase).
+                can_end = False
                 try:
                     can_end_lines = await gs.conn.execute_write(
                         f"local can = UI.CanEndTurn(); "
                         f'print(can and "CAN_END" or "CANNOT_END"); '
                         f'print("{lq.SENTINEL}")'
                     )
-                    if any(l == "CAN_END" for l in can_end_lines):
-                        log.info(
-                            "UI.CanEndTurn()=true despite blockers %s — proceeding",
-                            [bt for bt, _ in hard_blockers],
-                        )
-                        break  # fall through to end_turn request
+                    can_end = any(l == "CAN_END" for l in can_end_lines)
                 except Exception:
-                    log.debug("UI.CanEndTurn check failed", exc_info=True)
-
-                lines_out: list[str] = ["Cannot end turn — resolve these blockers:"]
-                for bt, bm in hard_blockers:
-                    hint = lq.BLOCKING_TOOL_MAP.get(
-                        bt, "Resolve the blocking notification"
+                    log.warning("UI.CanEndTurn check failed", exc_info=True)
+                if can_end:
+                    log.info(
+                        "Forced end turn: UI.CanEndTurn()=true despite blockers "
+                        "%s — proceeding",
+                        [bt for bt, _ in hard_blockers],
                     )
-                    display = (
-                        bt.replace("ENDTURN_BLOCKING_", "").replace("_", " ").title()
-                    )
-                    line = f"  - {display}"
-                    if bm:
-                        line += f" ({bm})"
-                    line += f"  ->  {hint}"
-                    lines_out.append(line)
-                return "\n".join(lines_out)
+                    break  # fall through to end_turn request
+                return _format_blockers(hard_blockers, can_force=False)
 
             # All blockers were soft-resolved — loop to re-check
             if resolved_any:
@@ -1221,7 +1286,6 @@ async def execute_end_turn(gs: GameState, seat: Seat | None = None) -> str:
             )
             gs._pending_end_turn = False
             gs._pending_end_turn_from = None
-    sent_this_call = not gs._pending_end_turn
     if gs._pending_end_turn:
         log.info(
             "Skipping ACTION_ENDTURN — previous request still in flight (from turn %s)",
@@ -1247,42 +1311,112 @@ async def execute_end_turn(gs: GameState, seat: Seat | None = None) -> str:
     # The guard clears the pending-request flags if this coroutine is
     # cancelled mid-poll — see the except clause for why.
     try:
-        # Phase 1: Quick check (4s) — turn sometimes advances within 1-2s
-        for _ in range(8):
-            await asyncio.sleep(0.5)
-            turn_after, advanced = await _poll_advanced(gs, turn_before, seat)
-            if advanced:
+        # Phase 1: probe the request from InGame until it settles.
+        #
+        # The engine can accept an end-turn request and then take it back:
+        # the turn ends and is immediately re-activated for the same player
+        # (live-verified 2026-11-29 with empty policy slots; the 2026-09-09
+        # queued-move abort is the same symptom).  The probe sees that state
+        # directly instead of waiting for an advance that never comes, and a
+        # second request then goes through.
+        #
+        # A swallowed request is re-sent by the probe script itself, which
+        # checks in the same breath that the seat still holds the local-player
+        # slot — so a re-send can never end another player's turn.
+        #
+        # Without force, a swallowed request first gets a blocker re-check:
+        # blockers that appeared while the engine processed the request (a
+        # queued move arriving with movement left) go back to the agent.
+        resends = 0
+        popups_drained = False
+        ended_probes = 0
+        for _ in range(_PROBE_ATTEMPTS):
+            await asyncio.sleep(_PROBE_INTERVAL_SECONDS)
+            state, probe_turn = await _probe_end_turn(
+                gs, seat, turn_before, resend=False
+            )
+            if state == "IN_FLIGHT":
+                ended_probes = 0
+                continue
+            if state == "ENDED":
+                # A swallowed request also passes through "turn not active"
+                # for a moment before the engine re-activates the turn, so
+                # one sighting is not proof.  Two in a row is.
+                ended_probes += 1
+                if ended_probes >= 2:
+                    break
+                continue
+            ended_probes = 0
+            if state != "SWALLOWED":
+                # ADVANCED, or UNKNOWN (probe failed) — handled below.
                 break
 
-        # Phase 1.5: the engine may silently consume the first end-turn
-        # request.  ACTION_ENDTURN behaves like the native End Turn
-        # button: queued unit movements are processed first, and when a
-        # queued move completes (or fails) with movement remaining, the
-        # engine ABORTS the end-turn to ask for new orders — the request
-        # is gone, and the arriving units show up as newly needing orders
-        # (live verification 2026-09-09: a second request succeeds because
-        # the first consumed the queued orders; a unit with moves but no
-        # queued orders does not block the turn at all).  A visible
-        # exclusive popup can also swallow the request.  So: drain popups,
-        # then re-send unconditionally and re-poll briefly instead of
-        # waiting out the long poll below.
-        if not advanced and sent_this_call:
-            try:
-                redismiss = await gs.dismiss_popup()
-            except Exception:
-                redismiss = ""
-            log.info(
-                "Turn not advancing — popup drain: %s; re-sending "
-                "ACTION_ENDTURN (first request may have been consumed by "
-                "end-turn unit processing)",
-                redismiss or "nothing to dismiss",
-            )
-            await gs.conn.execute_write(lua)
-            for _ in range(8):
-                await asyncio.sleep(0.5)
-                turn_after, advanced = await _poll_advanced(
-                    gs, turn_before, seat
+            if resends >= _MAX_RESENDS:
+                log.warning(
+                    "End-turn request swallowed %d times — leaving it to the "
+                    "long poll",
+                    resends,
                 )
+                break
+            if not force:
+                new_blockers: list[tuple[str, str]] = []
+                try:
+                    new_blockers = lq.parse_end_turn_blocking(
+                        await gs.conn.execute_write(
+                            lq.build_end_turn_blocking_query()
+                        )
+                    )
+                except Exception:
+                    log.warning(
+                        "Blocker re-check after swallowed end turn failed",
+                        exc_info=True,
+                    )
+                if new_blockers:
+                    log.info(
+                        "End-turn request swallowed and blockers appeared: %s "
+                        "— returning them to the agent",
+                        [bt for bt, _ in new_blockers],
+                    )
+                    gs._pending_end_turn = False
+                    gs._pending_end_turn_from = None
+                    return _format_blockers(new_blockers, can_force=True)
+            if not popups_drained:
+                popups_drained = True
+                try:
+                    redismiss = await gs.dismiss_popup()
+                except Exception:
+                    log.warning("Popup drain before re-send failed", exc_info=True)
+                    redismiss = ""
+                if "Dismissed" in redismiss:
+                    log.info("Popup drain before re-send: %s", redismiss)
+            state, probe_turn = await _probe_end_turn(
+                gs, seat, turn_before, resend=True
+            )
+            if state == "RESENT":
+                resends += 1
+                log.info(
+                    "End-turn request was swallowed by the engine — re-sent "
+                    "ACTION_ENDTURN (%d of %d)",
+                    resends,
+                    _MAX_RESENDS,
+                )
+            elif state != "IN_FLIGHT":
+                break
+
+        if state == "ADVANCED":
+            advanced = True
+            turn_after = probe_turn
+        else:
+            if state == "UNKNOWN":
+                log.warning(
+                    "End-turn probe gave no answer — falling back to the "
+                    "GameCore poll"
+                )
+            # The turn has ended (or the probe could not tell).  From here on
+            # only GameCore is queried: the other civs are processing.
+            for _ in range(8):
+                await asyncio.sleep(0.25)
+                turn_after, advanced = await _poll_advanced(gs, turn_before, seat)
                 if advanced:
                     break
 

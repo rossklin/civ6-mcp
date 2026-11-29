@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from civ_mcp.lua._helpers import SENTINEL
+from civ_mcp.lua._helpers import SENTINEL, load_lua_template
 from civ_mcp.lua.models import GameNotification
 
 
@@ -49,6 +49,46 @@ UI.RequestAction(ActionTypes.ACTION_ENDTURN)
 print("OK:TURN_ENDED")
 print("{SENTINEL}")
 """.replace("{SENTINEL}", SENTINEL)
+
+
+def build_end_turn_probe(
+    seat_player: int | None, turn_before: int | None, resend: bool
+) -> str:
+    """Report whether a sent ACTION_ENDTURN took effect (InGame context).
+
+    With ``resend`` the script re-sends the request itself when the engine
+    swallowed it. Run it with ``perspective=False``. ``seat_player`` is None
+    outside handoff mode, where the local player never changes. See
+    end_turn_probe.lua for the states it reports.
+    """
+    seat = "Game.GetLocalPlayer()" if seat_player is None else str(int(seat_player))
+    turn = "Game.GetCurrentGameTurn()" if turn_before is None else str(int(turn_before))
+    return (
+        load_lua_template("end_turn_probe.lua")
+        .replace("__MCP_SENTINEL_TAG__", SENTINEL)
+        .replace("__MCP_SEAT__", seat)
+        .replace("__MCP_TURN_BEFORE__", turn)
+        .replace("__MCP_RESEND__", "true" if resend else "false")
+    )
+
+
+def parse_end_turn_probe(lines: list[str]) -> tuple[str, int | None]:
+    """Parse build_end_turn_probe output into ``(state, game_turn)``.
+
+    ``state`` is one of ADVANCED, ENDED, IN_FLIGHT, SWALLOWED, RESENT, or
+    UNKNOWN when the probe failed or printed nothing usable.
+    """
+    state = "UNKNOWN"
+    turn: int | None = None
+    for line in lines:
+        if line.startswith("ENDTURN|"):
+            state = line.split("|", 1)[1].strip()
+        elif line.startswith("TURN|"):
+            try:
+                turn = int(line.split("|", 1)[1])
+            except ValueError:
+                turn = None
+    return state, turn
 
 
 def build_notifications_query() -> str:

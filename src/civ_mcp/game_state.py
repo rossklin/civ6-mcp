@@ -1627,12 +1627,15 @@ class GameState:
     # Turn management
     # ------------------------------------------------------------------
 
-    async def end_turn(self, seat=None) -> str:
+    async def end_turn(self, seat=None, force: bool = False) -> str:
         """End the turn with snapshot-diff event detection.
 
         ``seat`` is supplied in human-vs-agent handoff mode so end-of-turn is
         detected by handing off the local-player slot rather than by the game
         turn incrementing (which only happens once the whole round completes).
+
+        ``force`` ends the turn despite unresolved end-turn blockers; without
+        it they are returned to the caller and the turn is not ended.
         """
         from civ_mcp.end_turn import execute_end_turn
 
@@ -1640,7 +1643,7 @@ class GameState:
         # services (PopupWatcher) skip their scheduled dismisses instead of
         # interleaving InGame queries with turn processing.
         async with self.conn.end_turn_lock:
-            return await execute_end_turn(self, seat)
+            return await execute_end_turn(self, seat, force)
 
     async def dismiss_popup(self) -> str:
         """Dismiss any blocking popup or UI overlay."""

@@ -201,8 +201,10 @@ from civ_mcp.lua.notifications import (  # noqa: F401
     NOTIFICATION_TOOL_MAP,
     build_end_turn,
     build_end_turn_blocking_query,
+    build_end_turn_probe,
     build_notifications_query,
     parse_end_turn_blocking,
+    parse_end_turn_probe,
     parse_notifications_response,
 )
 

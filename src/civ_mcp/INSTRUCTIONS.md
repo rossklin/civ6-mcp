@@ -285,7 +285,13 @@ Taking an action with a unit other than movement generally consumes all movement
 
 ## End Turn Blockers
 
-`end_turn` resolves blockers before advancing. If it returns a blocker:
+`end_turn` checks for unfinished actions ("blockers") before advancing. Some are resolved automatically. If any remain, `end_turn()` returns the list and does NOT end the turn. You then have two options:
+- resolve them with `execute_commands` and call `end_turn()` again, or
+- call `end_turn(force=true)` to end the turn anyway and leave them undone. Use this when you are out of time, or when you have decided the blocker does not matter this turn.
+
+To avoid the extra round trip, finish your last command batch with `skip_remaining_units` if you have units you do not intend to move.
+
+The blockers and how to resolve them:
 - **Units**: unmoved units need orders (move / skip / fortify)
 - **Production**: city queue empty — set new production
 - **Research/Civic**: completed — choose next
@@ -297,7 +303,7 @@ Taking an action with a unit other than movement generally consumes all movement
 - **City Capture**: conquered or disloyal city — `{"action": "resolve_city_capture", "params": {"action": "keep"}}` (the `"action"` param is one of "keep"/"reject"/"raze"/"liberate_founder"/"liberate_previous")
 - Move responses show the **target tile**, not arrival position (async pathfinding)
 
-Note that if any production, research or similar has 1 turn left, that is not a blocker. It will simply complete next turn. You should never count on any of these things blocking the turn, usually the end turn will go through regardless.
+Note that if any production, research or similar has 1 turn left, that is not a blocker. It will simply complete next turn.
 
 ## Diplomacy
 

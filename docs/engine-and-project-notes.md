@@ -144,11 +144,28 @@ Findings from a full bisection at T85 of a handoff game (2026-09-09, across seve
 - **A unit with moves left but no queued orders does not block the turn.** Neither do the `ENDTURN_BLOCKING_UNITS`, `ENDTURN_BLOCKING_CIVIC` or `ENDTURN_BLOCKING_PRODUCTION` notifications.
 - **`UI.CanEndTurn()` cannot predict the abort.** It returned true in every state tested, including while the request was being swallowed.
 - **Visible popups do not gate `ACTION_ENDTURN`.** A turn advanced with BoostUnlockedPopup open. The earlier popup theory was a confound: fresh reloads reset unit orders, so queued moves were pending whenever popup chains were up.
-- **The fix.** `end_turn` Phase 1.5 drains popups and then re-sends `ACTION_ENDTURN` unconditionally about 4 s in if the turn has not advanced. Phase 3 remains the long-timeout fallback.
+- **The original fix (superseded 2026-11-29).** `end_turn` Phase 1.5 drained popups and re-sent `ACTION_ENDTURN` unconditionally about 4 s in if the turn had not advanced. The probe described below replaced it. Phase 3 remains the long-timeout fallback.
 - **Stale `_pending_end_turn` flag.** Cancelling an in-flight `end_turn` call used to leave the flag set, so every later call skipped sending and only polled. It is now cleared on `CancelledError` and healed when the turn is seen to have advanced.
 - **Government change.** `Players[me]:GetCulture():SetGovernmentChangeConsidered(true)` from InGame is what the native GovernmentScreen.lua does, and it cleanly removes the `CONSIDER_GOVERNMENT_CHANGE` notification. An apparent hang after it was correlation: the civic that raised the notification also left queued moves pending.
 - **Units needing orders.** `UnitManager.FinishMoves(u)` from InGame did not clear them. The working path is the `skip_remaining_units` logic (fortify, heal and skip operations).
 - **Popups stack.** Only the top exclusive popup is visible, and a popup's own Lua state can lag its reveal by more than a settle plus a round-trip. The `dismiss_popup` drain loop retries, bounded, while its precheck still sees one visible.
+
+### A swallowed end-turn request is visible from InGame
+
+Verified at T85 of a handoff game on 2026-11-29, with two empty policy slots (`ENDTURN_BLOCKING_FILL_CIVIC_SLOT`) and several units holding queued moves. State was recorded on engine events around two raw `ACTION_ENDTURN` requests.
+
+- **The first request is accepted and then taken back.** `UI.HasSentTurnComplete()` is true in the same script as the request. Then `LocalPlayerTurnEnd` fires, immediately followed by `LocalPlayerTurnBegin` and `PlayerTurnActivated(1, false)`. There is no `PlayerTurnDeactivated`. Afterwards `HasSentTurnComplete()` is false and `Players[me]:IsTurnActive()` is true again, exactly as before the request. This settled within about a second; `os.clock()` in this Lua state only has one-second resolution.
+- **The second request sticks.** `HasSentTurnComplete()` stays true, `PlayerTurnDeactivated(1)` fires, the other civs run, and the local player changes. The blocker was still `FILL_CIVIC_SLOT` before the second request, so why it passes is not known.
+- **Useless for this:** `UI.IsProcessingMessages()` and `UI.CanEndTurn()` did not change at any point.
+- **The rule** used by `end_turn_probe.lua`: local player is no longer the seat, or the turn moved on, means advanced. Turn not active means ended. Turn active with turn-complete sent means in flight. Turn active with turn-complete not sent means swallowed.
+- **"Ended" needs two sightings.** A swallowed request also passes through "turn not active" between `LocalPlayerTurnEnd` and the re-activation.
+- **The re-send is issued inside the probe script**, after it has checked the local player and turn, so it cannot end another player's turn.
+
+Not yet verified: the queued-move abort from 2026-09-09 alone, without a notification blocker. It is expected to look the same.
+
+### `end_turn` and `force`
+
+Since 2026-11-29 `end_turn()` returns unresolved blockers to the agent without ending the turn, including `ENDTURN_BLOCKING_UNITS`. `end_turn(force=true)` ends the turn anyway when `UI.CanEndTurn()` is true. If an unforced request is swallowed, the blockers are read again and returned if any appeared, for example a unit whose queued move finished with movement left.
 
 ## FireTuner connection
 
@@ -159,6 +176,12 @@ The tuner socket carries command responses and unsolicited Lua `print()` output 
 Seen live on 2026-08-21: the human's first "Declare friendship" click closed the leader screen, but the mailbox never received the proposal. The notify loops poll every 5 s, which makes the mid-command window likely on any UI click.
 
 `GameConnection._dispatch_unsolicited()` in `connection.py` now routes messages from the main read loop as well as the pre-send and post-sentinel drains. A new shim that prints event lines needs no extra plumbing. Regression tests are in `tests/test_connection_unsolicited.py`. Still, never assume a print reached Python just because the Lua side ran.
+
+### Drain timeouts set the cost of every round trip
+
+`_locked_execute` drains the socket before sending and again after the sentinel. A drain only returns once a read times out, so both timeouts are paid in full on every command. They were 0.1 s and 0.2 s, which made every round trip take 0.3 s whatever it did; `end_turn` makes about 40 round trips. They are now `_STALE_DRAIN_SECONDS` (0.005) and `_TRAILING_DRAIN_SECONDS` (0.02) in `connection.py`. The same T85 `end_turn` went from about 18 s to about 9 s (2026-11-29), of which about 5 s is polling sleep.
+
+`recv_message_timeout` applies its timeout only to waiting for a header. Once a header is read the body is always read, so a short timeout cannot drop a header and misalign the stream. Keep that property if the receive path changes.
 
 ## MCP tool output size
 

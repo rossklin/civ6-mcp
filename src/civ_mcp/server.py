@@ -3015,11 +3015,15 @@ async def get_dedications(ctx: Context) -> str:
     return await _logged(ctx, "get_dedications", {}, _run)
 
 @mcp.tool(annotations={"destructiveHint": True})
-async def end_turn(ctx: Context) -> str:
+async def end_turn(ctx: Context, force: bool = False) -> str:
     """End the current turn.
 
-    Make sure you've moved all units, set production, and chosen research
-    before ending the turn.
+    Args:
+        force: If unfinished actions block the turn (units without orders,
+            empty policy slots, no production or research chosen, ...),
+            end_turn returns the list of blockers and does NOT end the turn.
+            Resolve them and call again, or pass force=true to end the turn
+            anyway and leave them undone.
 
     After end_turn(), think about what to do next turn and call
     update_diary(next_turn_plan=..., long_term_plans=..., notes=...) to
@@ -3029,7 +3033,7 @@ async def end_turn(ctx: Context) -> str:
     gs = _get_game(ctx)
 
     # Check turn ownership up front.
-    refusal = await _check_turn_gate(ctx, "end_turn", {})
+    refusal = await _check_turn_gate(ctx, "end_turn", {"force": force})
     if refusal is not None:
         return refusal
 
@@ -3059,7 +3063,10 @@ async def end_turn(ctx: Context) -> str:
     _seat = _get_seat(ctx)
     _seated = _app(ctx).seats.enabled and _seat is not _app(ctx).seats.default
     result = await _logged(
-        ctx, "end_turn", {}, lambda: gs.end_turn(_seat if _seated else None)
+        ctx,
+        "end_turn",
+        {"force": force},
+        lambda: gs.end_turn(_seat if _seated else None, force),
     )
 
     # ---------------------------------------------------------------
@@ -3238,8 +3245,12 @@ async def end_turn(ctx: Context) -> str:
                 gs._hang_retry_active = False
 
     # Clear stale camera events on successful turn advance
+    from civ_mcp.end_turn import BLOCKERS_PREFIX
+
     turn_advanced = (
-        "->" in result and "Cannot end turn" not in result and "Error" not in result
+        "->" in result
+        and not result.startswith(BLOCKERS_PREFIX)
+        and "Error" not in result
     )
     if turn_advanced:
         _get_camera(ctx).clear()
