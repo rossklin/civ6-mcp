@@ -638,7 +638,7 @@ def narrate_city_states(status: lq.EnvoyStatus) -> str:
                 f"  {cs.name} ({cs.city_state_type}) — {cs.envoys_sent} envoys{suz}{can} [player {cs.player_id}]"
             )
     if status.tokens_available > 0:
-        lines.append("\nUse send_envoy(player_id) to send an envoy.")
+        lines.append("\nUse send_envoy to send an envoy.")
     return "\n".join(lines)
 
 
