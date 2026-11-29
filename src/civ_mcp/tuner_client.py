@@ -27,6 +27,11 @@ TAG_HELP = 1
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 4318
 
+# How long recv_message_timeout waits for a message body once its header has
+# been read. Header and body arrive together, so this only expires on a
+# broken connection.
+BODY_TIMEOUT = 5.0
+
 
 @dataclass
 class Message:
@@ -55,11 +60,32 @@ async def recv_message(reader: asyncio.StreamReader) -> Message:
 async def recv_message_timeout(
     reader: asyncio.StreamReader, timeout: float = 2.0
 ) -> Message | None:
-    """Read a message with a timeout. Returns None on timeout."""
+    """Read a message with a timeout. Returns None on timeout.
+
+    The timeout applies only to waiting for a message to *start*. Timing out
+    there is safe, because ``readexactly`` consumes nothing until the whole
+    header is buffered. Once a header has been consumed the body is always
+    read, so a short timeout can never drop a header and leave the stream
+    misaligned. A body that fails to arrive means the connection is broken.
+    """
     try:
-        return await asyncio.wait_for(recv_message(reader), timeout=timeout)
+        header = await asyncio.wait_for(
+            reader.readexactly(HEADER_SIZE), timeout=timeout
+        )
     except asyncio.TimeoutError:
         return None
+    length, tag = struct.unpack(HEADER_FMT, header)
+    try:
+        data = await asyncio.wait_for(
+            reader.readexactly(length), timeout=BODY_TIMEOUT
+        )
+    except asyncio.TimeoutError as e:
+        raise ConnectionError(
+            f"Tuner message body ({length} bytes) did not arrive within "
+            f"{BODY_TIMEOUT}s of its header"
+        ) from e
+    payload = data.rstrip(b"\x00").decode("utf-8", errors="replace")
+    return Message(tag=tag, payload=payload)
 
 
 async def drain_messages(

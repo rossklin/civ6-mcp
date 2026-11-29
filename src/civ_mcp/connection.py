@@ -25,8 +25,20 @@ LOCAL_PLAYER_EXPR = "Game.GetLocalPlayer()"
 
 # Lua commands whose engine round-trip exceeds this log at INFO instead of
 # DEBUG. The engine figure excludes the fixed per-command drain overhead
-# (~0.3s: stale + trailing drains in _locked_execute).
+# (the stale + trailing drains in _locked_execute).
 _SLOW_ENGINE_SECONDS = 1.0
+
+# Drain timeouts. A drain only returns once a read times out, so each one is
+# a fixed cost on every command; they were 0.1s + 0.2s, which made every
+# round-trip take 0.3s regardless of what it did.
+#
+# Stale drain (before a send, and the deal monitor's idle poll): only needs
+# to pick up what has already arrived.
+_STALE_DRAIN_SECONDS = 0.005
+# Trailing drain (after the sentinel): catches prints that follow the
+# sentinel in the same script. Anything later is picked up by the next
+# command's stale drain or the deal monitor, and dispatched the same way.
+_TRAILING_DRAIN_SECONDS = 0.02
 
 # CIV_MCP_PROFILE — the same switch that turns on per-tool pyinstrument
 # profiling in server.py — promotes every command timing line to INFO for
@@ -188,7 +200,7 @@ class GameConnection:
         try:
             async with self._lock:
                 messages = await tuner_client.drain_messages(
-                    self._reader, timeout=0.1
+                    self._reader, timeout=_STALE_DRAIN_SECONDS
                 )
         except Exception:
             return events
@@ -378,7 +390,9 @@ class GameConnection:
         try:
             # Drain any stale messages — route through deal callbacks so
             # MCPDEAL lines aren't lost between monitor poll cycles.
-            stale = await tuner_client.drain_messages(self._reader, timeout=0.1)
+            stale = await tuner_client.drain_messages(
+                self._reader, timeout=_STALE_DRAIN_SECONDS
+            )
             self._dispatch_unsolicited(stale)
 
             sent_at = time.perf_counter()
@@ -420,7 +434,9 @@ class GameConnection:
 
             # Drain any trailing unsolicited output — also route through deal
             # callbacks in case the Lua code produced MCPDEAL lines.
-            trailing = await tuner_client.drain_messages(self._reader, timeout=0.2)
+            trailing = await tuner_client.drain_messages(
+                self._reader, timeout=_TRAILING_DRAIN_SECONDS
+            )
             self._dispatch_unsolicited(trailing)
 
             return lines
