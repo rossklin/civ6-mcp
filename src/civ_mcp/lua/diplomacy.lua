@@ -227,7 +227,15 @@ for i = 0, 62 do
                 end
             end
             local statusStr = ""
-            if not managed[i] then
+            if managed[i] then
+                -- Hide informal relationship state and modifiers for managed civs
+                if (stateIdx >= 2 and stateIdx <= 4) then
+                    stateName = ""
+                    statusStr = "(managed)"
+                else
+                    statusStr = " — " .. stateName .. " (managed)"
+                end
+            else
                 statusStr = " — " .. stateName .. " (" .. (relScore >= 0 and "+" or "") .. relScore .. ")"
             end
             line("  " .. civName .. " (" .. leaderName .. ") " .. statusStr .. warStr .. allianceStr .. " [player " .. i .. "]")
