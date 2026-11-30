@@ -257,18 +257,14 @@ if #techOptions > 0 then
     for _, t in ipairs(techOptions) do emit(t.line) end
 end
 
--- Available civics (prereqs satisfied)
+-- Available civics. Ask the engine (CanProgress, as the native civics
+-- chooser does) instead of checking GameInfo.CivicPrereqs: most future-era
+-- civics have no rows there because their prerequisites are randomized per
+-- game, so a static check wrongly reads them as having none.
 local civicOptions = {}
 for civic in GameInfo.Civics() do
     if not cu:HasCivic(civic.Index) then
-        local canProgress = true
-        if civicPrereqs[civic.CivicType] then
-            for _, pType in ipairs(civicPrereqs[civic.CivicType]) do
-                local pEntry = GameInfo.Civics[pType]
-                if pEntry and not cu:HasCivic(pEntry.Index) then canProgress = false; break end
-            end
-        end
-        if canProgress then
+        if cu:CanProgress(civic.Index) then
             local cost = cu:GetCultureCost(civic.Index)
             local currentProg = 0
             pcall(function() currentProg = cu:GetCulturalProgress(civic.Index) end)
@@ -332,10 +328,12 @@ for tech in GameInfo.Technologies() do
 end
 emitByEra("Locked techs (prerequisites missing):", lockedTechsByEra)
 
--- Locked civics (all eras, prerequisites missing)
+-- Locked civics (all eras, prerequisites missing). Civics the engine has not
+-- revealed yet (the future era) are left out, as the native civics tree
+-- hides them.
 local lockedCivicsByEra = {}
 for civic in GameInfo.Civics() do
-    if not cu:HasCivic(civic.Index) then
+    if not cu:HasCivic(civic.Index) and not cu:CanProgress(civic.Index) and cu:IsCivicRevealed(civic.Index) then
         local missing = {}
         if civicPrereqs[civic.CivicType] then
             for _, pType in ipairs(civicPrereqs[civic.CivicType]) do

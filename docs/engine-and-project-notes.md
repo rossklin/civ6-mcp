@@ -239,4 +239,8 @@ The abilities shown in the tech and civic trees come from the sources below. See
 
 Governments and policies are unlocked only by civics, never by techs.
 
+### Future-era civics and techs have no static prerequisites
+
+Verified from InGame at T85 on 2026-11-30. Five of the six future-era civics have no rows in `GameInfo.CivicPrereqs` (only `CIVIC_FUTURE_CIVIC` does), because their prerequisites are randomized per game. A static prerequisite check therefore reads them as available from turn 1. Ask the engine instead: `GetCulture():CanProgress(index)` and `GetTechs():CanResearch(index)` return false for them, and `IsCivicRevealed(index)` / `IsTechRevealed(index)` return false until the engine reveals them. `tech_civics.lua` uses these.
+
 Relevant game UI source files, under `Base/Assets/UI`: `TechAndCivicSupport.lua`, `TechAndCivicUnlockables.lua`, `Screens/TechTree.lua` and `Screens/CivicsTree.lua`.
