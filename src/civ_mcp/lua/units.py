@@ -1171,6 +1171,17 @@ for _, city in pCities:Members() do
             seen[key] = true
             local plot = Map.GetPlot(px, py)
             if plot and plot:GetOwner() == me and not plot:IsWater() and not plot:IsMountain() then
+                -- Report the city the tile is allocated to, not the city
+                -- whose scan reached it first: the scan areas of nearby
+                -- cities overlap. Shadows the outer cityName for the TASK
+                -- lines below.
+                local cityName = cityName
+                local okCity, cityOrErr = pcall(function() return Cities.GetPlotPurchaseCity(plot) end)
+                if not okCity then
+                    print("WARN:TASK_CITY|" .. key .. "|" .. tostring(cityOrErr))
+                elseif cityOrErr then
+                    cityName = Locale.Lookup(cityOrErr:GetName())
+                end
                 local distIdx = plot:GetDistrictType()
                 local impIdx = plot:GetImprovementType()
                 local resIdx = plot:GetResourceType()
@@ -1323,6 +1334,8 @@ def parse_builder_tasks(
                         moves=float(parts[4]),
                     )
                 )
+            elif line.startswith("WARN:"):
+                log.warning("builder tasks query: %s", line)
         except (ValueError, IndexError):
             continue
 

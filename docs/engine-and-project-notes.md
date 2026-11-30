@@ -211,6 +211,10 @@ The fix is a per-tool annotation, with a hard ceiling of 500,000 characters:
 
 ## GameInfo data sources
 
+### Which city a tile is allocated to
+
+`Cities.GetPlotPurchaseCity(plot)` returns the city a tile belongs to, or nil for an unowned tile. The native plot tooltip uses it (`PlotToolTip.lua`). Verified from InGame at T85 on 2026-11-30 for our own tiles and for foreign tiles, including cities still in fog. Only that city can place a district on the tile. Distance to the nearest city centre is not a substitute: the horses at (17,17) are nearer Coba's scan but belong to Uxmal. The map lines (`tile_describe.lua`) and the builder tasks query (`units.py`) both use this call.
+
 ### Civ and leader unique abilities
 
 Fetched inside `build_diplomacy_query` in `src/civ_mcp/lua/diplomacy.py` and shown in the "Known Civilizations" section of the full game state. Our own civ's abilities come from `build_own_abilities_query` and appear under "Our Civilization".

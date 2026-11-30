@@ -194,13 +194,25 @@ local function describeTile(plot)
     end
 
     -- Owner annotation
+    -- The city the tile is allocated to comes from
+    -- Cities.GetPlotPurchaseCity, as in the native plot tooltip
+    -- (PlotToolTip.lua). Only that city can place a district there.
     local ownerStr = ""
     if owner >= 0 then
+        local cityStr = ""
+        local okCity, cityOrErr = pcall(function() return Cities.GetPlotPurchaseCity(plot) end)
+        if not okCity then
+            -- Reported in the tile line itself: both including templates
+            -- only pass describeTile's return value on to the caller.
+            cityStr = ", city: unknown (lookup failed: " .. tostring(cityOrErr):gsub("|", "/") .. ")"
+        elseif cityOrErr then
+            cityStr = ", city: " .. Locale.Lookup(cityOrErr:GetName()):gsub("|", "/")
+        end
         if ownerName ~= "" then
             local label = (ownerName:gsub(":CS", " [City-State]"))
-            ownerStr = " (owned by " .. label .. ")"
+            ownerStr = " (owned by " .. label .. cityStr .. ")"
         else
-            ownerStr = " (owned by player " .. owner .. ")"
+            ownerStr = " (owned by player " .. owner .. cityStr .. ")"
         end
     end
 
