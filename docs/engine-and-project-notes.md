@@ -194,6 +194,32 @@ Seen live on 2026-08-21: the human's first "Declare friendship" click closed the
 
 `recv_message_timeout` applies its timeout only to waiting for a header. Once a header is read the body is always read, so a short timeout cannot drop a header and misalign the stream. Keep that property if the receive path changes.
 
+## Map tacks and the Detailed Map Tacks mod
+
+Verified from InGame at T85 on 2026-11-30. Used by `place_map_tack`, `remove_map_tack` and the "Map Tacks" section of the full game state (`lua/map_tacks.py` and the `map_tack*.lua` templates).
+
+The base game's map pins only have a position, an icon and a name. The adjacency bonuses and "cannot place" reasons a human sees come from the Detailed Map Tacks mod (Steam workshop id 2428969051, files under `steamapps/workshop/content/289070/2428969051`). The feature depends on that mod being enabled.
+
+### Where the mod keeps its results
+
+For each tack the mod stores a "subject" in the owning player's configuration: `PlayerConfigurations[p]:GetValue("DMT_MapPinSubjects")` is a Lua source string, `return { ["x_y"] = {...}, ... }`, read with `loadstring(raw)()`. A subject has `Key` (for example `DISTRICT_HARBOR`), `Type`, `YieldString` (the total, with icon and colour markup), `YieldToolTip` (the breakdown), `CanPlace` and `CanPlaceToolTip`.
+
+Every player's subjects are readable from any seat, so our scripts only read the local player's.
+
+### Placing and removing a tack from Lua
+
+- **Create and type in separate round-trips.** `cfg:GetMapPin(x, y)` creates the pin if the tile has none. Anything changed on the pin in that same script (icon, the mod's subject) is reverted to the freshly created state by the next round-trip; a `Network.BroadcastPlayerInfo()` in the script does not prevent it. Setting the icon in a later script, on the pin fetched with `cfg:GetMapPinID(id)`, sticks. The native popup has the same two steps.
+- **Typing a tack.** `pin:SetIconName("ICON_DISTRICT_CAMPUS")`, `pin:SetVisibility(playerID)`, `Network.BroadcastPlayerInfo()`, then `LuaEvents.DMT_MapPinAdded(pin)`. The mod handles the event synchronously: the subject for the tack and for its adjacent tacks is updated when the call returns. Unique districts work (`ICON_DISTRICT_OBSERVATORY`).
+- **Removing.** `LuaEvents.DMT_MapPinRemoved(pin)`, then `cfg:DeleteMapPin(id)` and a broadcast.
+- **Never look a tack up with `GetMapPin(x, y)`**, since it creates one. Iterate `cfg:GetMapPins()`.
+- **Visibility** is a chat target. A plain player id means "only that player", which is what the native UI sets in single player.
+- **`GetValue` on an unset key returns no value, not nil.** `tostring(cfg:GetValue(k))` raises "bad argument #1 to 'tostring' (value expected)". Wrap the call in parentheses.
+- **Auto-delete popup.** When a district is built on a tacked tile the mod opens a dialog asking whether to delete the tack, unless `DMT_AUTO_DELETE` is saved in the player configuration (1 = delete, 0 = keep). `map_tack_set.lua` saves 1 when it is unset.
+
+### Limits of the mod's verdict
+
+`CanPlace` covers terrain, features, resources, existing districts and wonders, distance to city centres, and aqueduct and dam rules. It does not check which city the tile is allocated to or the population limit on districts. The engine's answer comes from `set_city_production`.
+
 ## MCP tool output size
 
 Claude Code moves MCP tool results larger than about 50 KB to a file and inlines only a 2 KB preview. `MAX_MCP_OUTPUT_TOKENS` does not change this; it caps the token stream, which is a separate mechanism. Setting it to 100000 had no effect.

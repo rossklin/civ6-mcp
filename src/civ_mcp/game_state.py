@@ -28,6 +28,13 @@ from civ_mcp.lua.diplomacy import (
     build_diplo_close_step,
     build_diplo_effect_check,
 )
+from civ_mcp.lua.map_tacks import (
+    build_map_tack_create,
+    build_map_tack_remove,
+    build_map_tack_set,
+    build_map_tacks_query,
+    normalize_tack_type,
+)
 from civ_mcp.narrate import (
     narrate_goody_rewards,
     narrate_settle_candidates,
@@ -38,6 +45,11 @@ if TYPE_CHECKING:
     from civ_mcp.spatial import SpatialTracker
 
 log = logging.getLogger(__name__)
+
+# Placing a map tack takes separate round-trips (create, set type, read back)
+# with a pause between them; see GameState.place_map_tack.
+_MAP_TACK_SETTLE_SECONDS = 0.5
+_MAP_TACK_SET_ATTEMPTS = 3
 
 # Response-able diplo actions toward built-in AIs: how Python waits for the
 # engine's answer after the session opens (GameState._await_diplo_ai_answer).
@@ -1302,6 +1314,105 @@ class GameState:
         return _action_result(lines)
 
     # ------------------------------------------------------------------
+    # Map tacks (InGame context; needs the Detailed Map Tacks mod)
+    # ------------------------------------------------------------------
+
+    async def _run_map_tack_step(self, lua: str) -> tuple[bool, str]:
+        """Run one map tack script; return (ok, payload or error message).
+
+        The scripts print one ``OK:...`` or ``ERR:CODE|message`` line and
+        possibly ``WARN:`` lines, which are logged.
+        """
+        lines = await self.conn.execute_write(lua)
+        for line in lines:
+            if line.startswith("WARN:"):
+                log.warning("map tack script: %s", line)
+        for line in lines:
+            if line.startswith("OK:"):
+                return True, line[3:]
+            if line.startswith("ERR:"):
+                code, _, message = line[4:].partition("|")
+                return False, message or code
+        log.warning("map tack script gave no status line: %r", lines)
+        return False, "the game returned no result"
+
+    async def _get_map_tacks(self, focus: tuple[int, int] | None = None) -> list[str]:
+        """The seat's own map tacks as text lines (see lua/map_tacks.py)."""
+        lines = await self.conn.execute_write(build_map_tacks_query(focus))
+        for line in lines:
+            if line.startswith("WARN:"):
+                log.warning("map tacks query: %s", line)
+        return lines
+
+    async def place_map_tack(self, x: int, y: int, tack_type: str) -> str:
+        kind = normalize_tack_type(tack_type)
+        ok, info = await self._run_map_tack_step(build_map_tack_create(x, y, kind))
+        if not ok:
+            return f"Error: {info}"
+
+        # The pin is created in one round-trip and typed in a later one: the
+        # game reverts whatever is changed on a pin in the script that
+        # created it (see map_tack_create.lua). The same revert can still be
+        # in flight when the type is set, so the result is read back in a
+        # third round-trip and the type is set again if it did not stick.
+        wanted = f"  ({x},{y}) {kind} "
+        report: list[str] = []
+        for attempt in range(_MAP_TACK_SET_ATTEMPTS):
+            await asyncio.sleep(_MAP_TACK_SETTLE_SECONDS)
+            ok, info = await self._run_map_tack_step(build_map_tack_set(x, y, kind))
+            if not ok:
+                return f"Error: {info}"
+            await asyncio.sleep(_MAP_TACK_SETTLE_SECONDS)
+            report = await self._get_map_tacks(focus=(x, y))
+            placed = [line for line in report if line.startswith(wanted)]
+            if placed:
+                if "plain marker" in placed[0]:
+                    # The pin has its type but the mod stored no result.
+                    ok, info = await self._run_map_tack_step(
+                        build_map_tack_remove(x, y)
+                    )
+                    if not ok:
+                        log.warning("could not remove uncalculated tack: %s", info)
+                    return (
+                        "Error: the Detailed Map Tacks mod did not calculate "
+                        "the tack, so it was removed again. The mod (Steam "
+                        "workshop id 2428969051) must be enabled in this game."
+                    )
+                return (
+                    f"Placed {kind} tack at ({x},{y}). Tacks on and next to "
+                    "that tile:\n" + "\n".join(report)
+                )
+            log.warning(
+                "map tack at (%d,%d) did not keep type %s (attempt %d): %r",
+                x, y, kind, attempt + 1, report,
+            )
+        return (
+            f"Error: the tack at ({x},{y}) did not keep its type after "
+            f"{_MAP_TACK_SET_ATTEMPTS} attempts. Current tacks there:\n"
+            + "\n".join(report)
+        )
+
+    async def remove_map_tack(self, x: int, y: int) -> str:
+        ok, info = await self._run_map_tack_step(build_map_tack_remove(x, y))
+        if not ok:
+            return f"Error: {info}"
+        _, _, kind = info.partition("|")
+        await asyncio.sleep(_MAP_TACK_SETTLE_SECONDS)
+        report = await self._get_map_tacks(focus=(x, y))
+        gone = not any(line.startswith(f"  ({x},{y}) ") for line in report)
+        if not gone:
+            log.warning("map tack at (%d,%d) still listed after removal: %r", x, y, report)
+            return (
+                f"Error: the tack at ({x},{y}) is still there after the "
+                "removal:\n" + "\n".join(report)
+            )
+        result = f"Removed {kind} tack at ({x},{y})."
+        neighbours = [line for line in report if line.startswith("  (")]
+        if neighbours:
+            result += " Tacks next to that tile:\n" + "\n".join(neighbours)
+        return result
+
+    # ------------------------------------------------------------------
     # Government change (InGame context)
     # ------------------------------------------------------------------
 
@@ -1745,6 +1856,18 @@ The map consists of hexagonal tiles so each tile has six neighbours.
 If the tile is a valid settle location it is marked [VSL].
 Note: neighbours with "RC" have a river crossing.
 Note: neighbours with "cliffs" have a cliff crossing, which is impassable.
+
+"""
+        text = text + "\n".join(lines)
+
+        # Append the seat's own map tacks (district planning markers)
+        lines = await self._get_map_tacks()
+        text = text + """
+
+## Map Tacks
+Your planning markers, placed with place_map_tack and removed with remove_map_tack.
+Each shows the adjacency bonus the Detailed Map Tacks mod calculates for it, counting your other tacks.
+"placement OK" is the mod's estimate; only set_city_production confirms a tile is valid for a city.
 
 """
         text = text + "\n".join(lines)

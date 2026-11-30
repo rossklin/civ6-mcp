@@ -92,6 +92,10 @@ Settling & cities:
 - `{"action": "purchase_tile", "params": {"city_id": 3, "x": 10, "y": 20}}` — buy a border tile with gold
 - `{"action": "city_attack", "params": {"city_id": 3, "target_x": 10, "target_y": 20}}` — ranged attack from a city (must build walls in city center first)
 
+Map tacks (planning markers, see "Planning with map tacks"):
+- `{"action": "place_map_tack", "params": {"x": 10, "y": 20, "tack_type": "DISTRICT_CAMPUS"}}` — mark a tile as a planned district, wonder, improvement or city. `tack_type` is a GameInfo type: DISTRICT_* (use your civ's unique district type where it has one, and DISTRICT_CITY_CENTER for a planned city), BUILDING_* for a wonder, IMPROVEMENT_*. The result shows the bonus and legality of the new tack and of the tacks next to it. Placing on a tile that already has a tack replaces it.
+- `{"action": "remove_map_tack", "params": {"x": 10, "y": 20}}` — remove your tack from a tile
+
 Builders & improvements:
 All builder actions go through unit_action with the ids shown in the unit's ">> unit_action:" list, e.g.:
 - `{"action": "unit_action", "params": {"unit_id": 0, "unit_action": "UNITOPERATION_BUILD_IMPROVEMENT", "improvement": "IMPROVEMENT_MINE"}}`
@@ -351,6 +355,17 @@ Concrete example of district adjacency value:
 In the late game, an industrial zone without adjacency but with all buildings completed yields +12 production. If instead it is part of a well planned industrial region around a floodplains and has two aqueducts, a dam, a government plaza and a strategic resource adjacent for +10 adjacency, and the policy for +100% adjacency is slotted in the government resulting in +20 adjacency, and it has the coal power plant giving production equal to the adjacency... then the total yield is 20 + 20 + 9 = 49 production which is 300% more compared to the zero adjacency example. If you don't plan your district placement well you will never be comptetitive in the lategame. Take note in your long term plans of tiles that should be reserved for districts in the future so you don't place something else there.
 
 You can't place districts on strategic or luxury resources. Also remember to chop or harvest features and resources from the tile with a builder before placing a district if possible, otherwise it will go to waste. It is possible to harvest while the city does not have a production target, the production will be stored until you select what to build.
+
+### Planning with map tacks
+Use map tacks to work out a placement before you commit to it. A tack is a marker on a tile saying "I plan to build this here". It costs nothing, builds nothing and can be placed on any explored tile, including tiles you do not own yet. For each tack the game calculates:
+- the adjacency bonus the district would get there, with a breakdown of where it comes from
+- whether it could be placed there, and if not, why (wrong terrain, a resource in the way, next to a city center, ...)
+
+Tacks count each other. A Campus tack next to a Government Plaza tack is credited with the plaza, so you can lay out several districts in formation and read the combined result. A DISTRICT_CITY_CENTER tack stands in for a city you plan to found, which lets you plan its districts before the settler arrives.
+
+Each tack line also says which city the tile belongs to. This matters: only the city a tile is allocated to can build a district on it, and the tack's "placement OK" does not check that, nor the city's population limit on districts. `set_city_production` is the final word.
+
+Your tacks are listed in the Map Tacks section of `get_full_game_state` and stay until you remove them, so they also serve as your district plan from turn to turn. A tack is removed automatically as soon as you start building the district on its tile with `set_city_production`. Remove tacks you no longer intend to follow.
 
 | District | Adjacency bonuses |
 |----------|------------------|

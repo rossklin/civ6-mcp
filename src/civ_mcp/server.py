@@ -2369,6 +2369,8 @@ async def execute_commands(ctx: Context, commands_json: str) -> str:
             "found_city", "resolve_city_capture", "set_city_production",
             "purchase_item", "set_city_focus",
             "purchase_tile", "city_attack",
+            # Map tacks (district planning markers)
+            "place_map_tack", "remove_map_tack",
             # Research & civics
             "set_research", "set_civic",
             # Diplomacy & trade.  No diplomacy_respond/get_diplomacy_sessions
