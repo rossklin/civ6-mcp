@@ -136,6 +136,17 @@ Read from the game's `DiplomacyDealView.lua` on 2026-11-28. Not live-verified.
 
 Open questions, to check in a game at a non-standard speed: whether `entry.Duration` is already scaled, what `GetDuration()` returns after `SetDuration(30)`, and how long an enacted deal really lasts.
 
+### Reading enacted deals and agreement expiry
+
+Verified from InGame at T85 on 2026-11-30. Used by the "Agreements" and "Deals" lines in `diplomacy.lua`.
+
+- `DealManager.GetPlayerDeals(me, other)` returns the enacted deals, as the native Reports > Deals tab uses (`Base/Assets/UI/Screens/ReportScreen.lua`). Iterate with `deal:Items()`. Turns left is `item:GetDuration() - (Game.GetCurrentGameTurn() - item:GetEnactedTurn())`.
+- The native tab only lists gold and resources, but the same deals also hold agreement items. An open borders deal is two `DealItemTypes.AGREEMENTS` items with subtype `DealAgreementTypes.OPEN_BORDERS`, one per direction, duration 30.
+- For resources, `GetValueType()` is the `GameInfo.Resources` index.
+- Declared friendship: `GetDeclaredFriendshipTurn(other)` is the turn it was declared (-1 when none). The native tooltip shows `friendshipTurn + Game.GetGameDiplomacy():GetDenounceTimeLimit() - currentTurn`; the limit was 30. Denouncement uses the same limit plus a player-order adjustment (see `DiplomacyActionView_AllianceRow.lua`). Alliances use `GetAllianceTurnsUntilExpiration(other)`.
+
+Open question: whether `GetPlayerDeals` keeps returning deals after they expire. `diplomacy.lua` hides items with no turns left.
+
 ## Ending the turn
 
 Findings from a full bisection at T85 of a handoff game (2026-09-09, across several reloads).

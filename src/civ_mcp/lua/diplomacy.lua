@@ -311,6 +311,171 @@ for i = 0, 62 do
             if grievances > 0 then table.insert(access, "grievances: " .. grievances) end
             if #access > 0 then line("    Access: " .. table.concat(access, ", ")) end
 
+            -- Active agreements and trade deals with us, with turns
+            -- remaining. Shown for managed civs too: these are formal
+            -- agreements, not AI attitude. Formulas follow the native UI:
+            -- friendship/denouncement/alliance from
+            -- DiplomacyActionView_AllianceRow.lua, deal items from
+            -- ReportScreen.lua (Reports > Deals). The native Deals tab only
+            -- lists gold and resources; agreement items such as open
+            -- borders are in the same enacted deals.
+            do
+                local curTurn = Game.GetCurrentGameTurn()
+                local function left(n)
+                    return " (" .. n .. (n == 1 and " turn left)" or " turns left)")
+                end
+                local agreements = {}
+                local agreementSeen = {}
+                local function addAgreement(s)
+                    if not agreementSeen[s] then
+                        agreementSeen[s] = true
+                        table.insert(agreements, s)
+                    end
+                end
+                local function warn(what, err)
+                    line("    WARN: " .. what .. " failed: " .. tostring(err))
+                end
+
+                local denLimit = nil
+                local okLim, errLim = pcall(function()
+                    denLimit = Game.GetGameDiplomacy():GetDenounceTimeLimit()
+                end)
+                if not okLim then warn("reading friendship/denouncement duration", errLim) end
+
+                if stateIdx == 1 then
+                    local okF, errF = pcall(function()
+                        local ft = pDiplo:GetDeclaredFriendshipTurn(i)
+                        if denLimit and ft and ft >= 0 then
+                            addAgreement("declared friendship" .. left(ft + denLimit - curTurn))
+                        else
+                            addAgreement("declared friendship")
+                        end
+                    end)
+                    if not okF then warn("reading declared friendship", errF) end
+                elseif stateIdx == 5 then
+                    local okD, errD = pcall(function()
+                        local ourDT = pDiplo:GetDenounceTurn(i)
+                        local theirDT = Players[i]:GetDiplomacy():GetDenounceTurn(me)
+                        -- Player-order adjustment as in the native tooltip.
+                        local adj = 0
+                        if theirDT >= ourDT then
+                            if i > me then adj = 1 end
+                        else
+                            if me > i then adj = 1 end
+                        end
+                        local label, dt
+                        if ourDT >= theirDT then
+                            label, dt = "we denounced them", ourDT
+                        else
+                            label, dt = "they denounced us", theirDT
+                        end
+                        if denLimit then
+                            addAgreement(label .. left(1 + dt + denLimit - curTurn + adj))
+                        else
+                            addAgreement(label)
+                        end
+                    end)
+                    if not okD then warn("reading denouncement", errD) end
+                end
+
+                local okA, errA = pcall(function()
+                    local aType = pDiplo:GetAllianceType(i)
+                    if aType and aType >= 0 then
+                        local typeStr = (aNames[aType + 1] or tostring(aType)):lower()
+                        addAgreement(typeStr .. " alliance" .. left(pDiplo:GetAllianceTurnsUntilExpiration(i)))
+                    end
+                end)
+                if not okA then warn("reading alliance expiry", errA) end
+
+                -- Enacted deals. Items with duration 0 are lump sums already
+                -- paid, and are skipped as the native screen does.
+                local dealParts = {}
+                local obGive, obGet = nil, nil
+                local okDeals, deals = pcall(function() return DealManager.GetPlayerDeals(me, i) end)
+                if not okDeals then
+                    warn("reading deals", deals)
+                elseif deals then
+                    for _, deal in ipairs(deals) do
+                        local okIt, errIt = pcall(function()
+                            local give, get = {}, {}
+                            local minLeft, maxLeft = nil, nil
+                            for item in deal:Items() do
+                                local dur = item:GetDuration() or 0
+                                local rem = dur - (curTurn - item:GetEnactedTurn())
+                                if dur ~= 0 and rem > 0 then
+                                    local fromMe = item:GetFromPlayerID() == me
+                                    local iType = item:GetType()
+                                    local desc = nil
+                                    if iType == DealItemTypes.GOLD then
+                                        desc = tostring(item:GetAmount()) .. " gold/turn"
+                                    elseif iType == DealItemTypes.RESOURCES then
+                                        local res = GameInfo.Resources[item:GetValueType()]
+                                        local rName = res and _loc(res.Name) or ("resource #" .. tostring(item:GetValueType()))
+                                        desc = tostring(item:GetAmount()) .. " " .. rName
+                                    elseif iType == DealItemTypes.AGREEMENTS then
+                                        local sub = item:GetSubType()
+                                        if sub == DealAgreementTypes.OPEN_BORDERS then
+                                            if fromMe then
+                                                if obGive == nil or rem > obGive then obGive = rem end
+                                            else
+                                                if obGet == nil or rem > obGet then obGet = rem end
+                                            end
+                                        elseif sub == DealAgreementTypes.ALLIANCE then
+                                            -- reported above from the alliance API
+                                        elseif sub == DealAgreementTypes.JOINT_WAR then
+                                            local tgt = item:GetValueType()
+                                            local tName = "player " .. tostring(tgt)
+                                            if tgt and tgt >= 0 and Players[tgt] then tName = civDisplayName(tgt) end
+                                            addAgreement("joint war vs " .. tName .. left(rem))
+                                        else
+                                            local subName = "agreement #" .. tostring(sub)
+                                            for k, v in pairs(DealAgreementTypes) do
+                                                if v == sub then subName = titleCase(tostring(k)):lower() end
+                                            end
+                                            addAgreement(subName .. left(rem))
+                                        end
+                                    else
+                                        desc = "item type " .. tostring(iType)
+                                    end
+                                    if desc then
+                                        table.insert(fromMe and give or get, {desc = desc, rem = rem})
+                                        if minLeft == nil or rem < minLeft then minLeft = rem end
+                                        if maxLeft == nil or rem > maxLeft then maxLeft = rem end
+                                    end
+                                end
+                            end
+                            if #give > 0 or #get > 0 then
+                                -- One suffix when all items expire together,
+                                -- otherwise a suffix per item.
+                                local perItem = minLeft ~= maxLeft
+                                local function side(label, items)
+                                    local strs = {}
+                                    for _, it in ipairs(items) do
+                                        table.insert(strs, it.desc .. (perItem and left(it.rem) or ""))
+                                    end
+                                    return label .. " " .. table.concat(strs, " + ")
+                                end
+                                local sides = {}
+                                if #give > 0 then table.insert(sides, side("we give", give)) end
+                                if #get > 0 then table.insert(sides, side("they give", get)) end
+                                table.insert(dealParts, table.concat(sides, ", ") .. (perItem and "" or left(minLeft)))
+                            end
+                        end)
+                        if not okIt then warn("reading a deal's items", errIt) end
+                    end
+                end
+
+                if obGive and obGet and obGive == obGet then
+                    addAgreement("open borders both ways" .. left(obGive))
+                else
+                    if obGet then addAgreement("open borders from them" .. left(obGet)) end
+                    if obGive then addAgreement("open borders to them" .. left(obGive)) end
+                end
+
+                if #agreements > 0 then line("    Agreements: " .. table.concat(agreements, "; ")) end
+                if #dealParts > 0 then line("    Deals: " .. table.concat(dealParts, "; ")) end
+            end
+
             -- Relationship modifiers (hidden for managed civs)
             if not managed[i] then
                 for _, mod in ipairs(mods) do
