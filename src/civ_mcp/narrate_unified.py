@@ -10,11 +10,16 @@ from civ_mcp import narrate as nr
 from civ_mcp.lua.models import FullGameState
 
 
-def narrate_full_state(state: FullGameState) -> str:
+def narrate_full_state(
+    state: FullGameState, foreign_units: str | None = None
+) -> str:
     """Render a FullGameState into a single formatted string.
 
     Sections with no data are omitted.  The output is designed for
     modern LLMs with large context windows — verbose but complete.
+
+    ``foreign_units`` is the ready-to-show text of the "Foreign Units"
+    section (rendered by foreign_units.lua); it is placed after "Units".
     """
     parts: list[str] = []
 
@@ -32,6 +37,15 @@ def narrate_full_state(state: FullGameState) -> str:
     if state.units:
         parts.append("\n## Units\n")
         parts.append(nr.narrate_units(state.units, None, state.trade_routes))
+
+    # ── Foreign Units ──────────────────────────────────────────────
+    if foreign_units is not None:
+        parts.append("\n## Foreign Units")
+        parts.append(
+            "Units of other players that are in view right now"
+            " (the Map section shows them on their tiles).\n"
+        )
+        parts.append(foreign_units)
 
     # ── Spies ──────────────────────────────────────────────────────
     if state.spies:

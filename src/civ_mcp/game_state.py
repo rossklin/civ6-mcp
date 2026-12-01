@@ -624,7 +624,7 @@ class GameState:
                                 hint += f" Valid tiles: {alts}."
                         except Exception:
                             pass
-                        hint += " Use get_district_advisor for details."
+                        hint += " Use place_map_tack to check a tile."
                     elif itype == "BUILDING":
                         # Check if Lua reported pillaged districts
                         pillaged_dists = ""
@@ -636,8 +636,8 @@ class GameState:
                             hint = (
                                 f" Prerequisite district is pillaged:"
                                 f" {pillaged_dists}. Repair it first via"
-                                " set_city_production(city_id, 'DISTRICT',"
-                                " 'DISTRICT_NAME', x, y)."
+                                " set_city_production (item_type DISTRICT,"
+                                " with the district's target_x/target_y)."
                             )
                         else:
                             bld_info = item_name.replace("BUILDING_", "")
@@ -1450,17 +1450,64 @@ class GameState:
     # Great People (InGame context)
     # ------------------------------------------------------------------
 
-    async def recruit_great_person(self, individual_id: int) -> str:
-        lua = lq.build_recruit_great_person(individual_id)
+    async def _claim_great_person(self, lua: str) -> str:
+        """Run a recruit/patronize request and report the unit it created.
+
+        The request is asynchronous (see docs/engine-and-project-notes.md,
+        "Player and city operations land asynchronously"), so the new unit
+        is found by comparing our unit ids before the request with the ids
+        on later round-trips.
+        """
+        before: dict[int, tuple[str, int, int]] | None = None
+        try:
+            before = lq.parse_own_unit_ids(
+                await self.conn.execute_read(lq.build_own_unit_ids_query())
+            )
+        except Exception:
+            log.warning("Great person: unit snapshot failed", exc_info=True)
+
         lines = await self.conn.execute_write(lua)
-        return lines[0] if lines else "No response"
+        result = lines[0] if lines else "No response"
+        if not result.startswith("OK:"):
+            return result
+        if before is None:
+            return result + "|new unit: unknown (unit list could not be read)"
+
+        for _ in range(8):
+            await asyncio.sleep(0.25)
+            try:
+                after = lq.parse_own_unit_ids(
+                    await self.conn.execute_read(lq.build_own_unit_ids_query())
+                )
+            except Exception:
+                log.warning("Great person: unit readback failed", exc_info=True)
+                continue
+            new_units = [
+                (uid, info) for uid, info in after.items() if uid not in before
+            ]
+            if new_units:
+                return result + "".join(
+                    f"|new unit: {utype} [id:{uid}] at ({x},{y})"
+                    for uid, (utype, x, y) in new_units
+                )
+        log.warning("Great person: no new unit appeared after %r", result)
+        return (
+            result
+            + "|new unit: none appeared yet — some Great People take effect"
+            " immediately without a unit; otherwise check the Units section"
+        )
+
+    async def recruit_great_person(self, individual_id: int) -> str:
+        return await self._claim_great_person(
+            lq.build_recruit_great_person(individual_id)
+        )
 
     async def patronize_great_person(
         self, individual_id: int, yield_type: str = "YIELD_GOLD"
     ) -> str:
-        lua = lq.build_patronize_great_person(individual_id, yield_type)
-        lines = await self.conn.execute_write(lua)
-        return lines[0] if lines else "No response"
+        return await self._claim_great_person(
+            lq.build_patronize_great_person(individual_id, yield_type)
+        )
 
     async def reject_great_person(self, individual_id: int) -> str:
         lua = lq.build_reject_great_person(individual_id)
@@ -1817,7 +1864,15 @@ class GameState:
 
         # First run section queries in the old format, that go through the parser/narrator roundabout
         state = await fetch_full_state(self.conn)
-        text = narrate_full_state(state)
+
+        # Foreign units in view, rendered directly by foreign_units.lua
+        foreign_lines: list[str] = await self.conn.execute_write(
+            lq.build_foreign_units_query()
+        )
+        for line in foreign_lines:
+            if line.startswith("WARN:"):
+                log.warning("foreign units query: %s", line)
+        text = narrate_full_state(state, foreign_units="\n".join(foreign_lines))
 
         # Then run queries in the new format that output the correct format directly
         # Append the governors query output. Governors not yet appointed are

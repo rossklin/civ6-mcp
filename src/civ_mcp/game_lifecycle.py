@@ -76,14 +76,14 @@ async def dismiss_popup(conn: GameConnection) -> str:
     if dismissed:
         msg = f"Dismissed: {', '.join(dismissed)}"
         if pending_diplomacy:
-            msg += ". Also: diplomacy session active — use respond_to_diplomacy."
+            msg += ". Also: diplomacy session active — it is resolved automatically at end_turn."
         if pending_deal:
-            msg += " (incoming trade deal pending — use get_pending_trades)"
+            msg += " (incoming trade deal pending — it is declined automatically at end_turn)"
         return msg
     if pending_diplomacy:
-        return "Diplomacy session active — use respond_to_diplomacy to handle it."
+        return "Diplomacy session active — it is resolved automatically at end_turn."
     if pending_deal:
-        return "No popups to dismiss (incoming trade deal pending — use get_pending_trades)."
+        return "No popups to dismiss (incoming trade deal pending — it is declined automatically at end_turn)."
     return "No popups to dismiss."
 
 

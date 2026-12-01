@@ -755,7 +755,7 @@ async def execute_end_turn(
                 if not handler_set:
                     return (
                         f"World Congress fires this turn ({n_res} resolution(s), {wc_status.favor} favor). "
-                        f"Use get_world_congress() to review resolutions and targets, "
+                        f"Review resolutions and targets in the World Congress section of get_full_game_state, "
                         f"then queue_wc_votes() to register your votes, "
                         f"then call end_turn() again."
                     )

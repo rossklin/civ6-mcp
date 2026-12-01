@@ -169,6 +169,7 @@ class GameOverview:
     score: int = 0
     diplomatic_favor: int = 0
     favor_per_turn: int = 0
+    faith_per_turn: float | None = None  # None when the query did not report it
     explored_land: int = 0
     total_land: int = 0
     rankings: list[ScoreEntry] | None = None
@@ -1025,6 +1026,11 @@ class ReligionFoundingStatus:
     beliefs_by_class: dict[str, list[ReligionBeliefOption]] = field(
         default_factory=dict
     )
+    pantheon_type: str | None = None  # e.g. BELIEF_GOD_OF_THE_FORGE
+    pantheon_name: str | None = None
+    # Beliefs of the religion we founded (empty when none founded)
+    own_beliefs: list[ReligionBeliefOption] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -1045,9 +1051,23 @@ class ReligionSummary:
 
 
 @dataclass
+class FoundedReligion:
+    """A founded religion with its beliefs (public: the game's Religion
+    screen shows every founded religion's beliefs)."""
+
+    religion_name: str
+    founder_id: int
+    founder_name: str
+    is_ours: bool
+    beliefs: list[ReligionBeliefOption] = field(default_factory=list)
+
+
+@dataclass
 class ReligionStatus:
     cities: list[CityReligionInfo]
     summary: list[ReligionSummary]
+    religions: list[FoundedReligion] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
 
 
 @dataclass

@@ -143,8 +143,8 @@ def build_produce_item(
     if itype == "DISTRICT" and (target_x is None or target_y is None):
         return (
             f'print("ERR:MISSING_COORDS|{item_name} is a district and requires '
-            f"target_x/target_y for placement. Use get_district_advisor(city_id, "
-            f"'{item_name}') to find the best tile.\")\n"
+            f"target_x/target_y for placement. Use place_map_tack to compare "
+            f'tiles.")\n'
             f'print("{SENTINEL}")'
         )
     # Extra params for district placement
@@ -191,7 +191,7 @@ end
         ""
         if itype != "BUILDING" or (target_x is not None and target_y is not None)
         else f'''if item.IsWonder then
-    {_bail(f"ERR:MISSING_COORDS|{item_name} is a wonder and requires target_x/target_y for placement. Use get_wonder_advisor(city_id, '{item_name}') to find valid tiles.")}
+    {_bail(f"ERR:MISSING_COORDS|{item_name} is a wonder and requires target_x/target_y for placement. Use place_map_tack to check whether a tile is valid.")}
 end'''
     }
 -- Trader cap check: game silently rejects when count >= route capacity

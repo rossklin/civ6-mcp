@@ -6,10 +6,11 @@ local function CityProductionOptions(cityId)
     -- Headings and headers are emitted only for sections that collect items,
     -- so empty sections are dropped from the output entirely.
     local sections = {
-        {key="UNITS:",              header="type | production cost | turns to build | gold cost"},
-        {key="BUILDINGS:",          header="type | production cost | turns to build | gold cost"},
-        {key="DISTRICTS:",          header="type | production cost | turns to build | gold cost"},
-        {key="PROJECTS:",           header="type | production cost | turns to build | gold cost"},
+        {key="UNITS:",              header="type | production cost | turns to build | gold cost | faith cost  (- = cannot be purchased with that yield)"},
+        {key="BUILDINGS:",          header="type | production cost | turns to build | gold cost | faith cost"},
+        {key="DISTRICTS:",          header="type | production cost | turns to build | gold cost | faith cost"},
+        {key="PROJECTS:",           header="type | production cost | turns to build"},
+        {key="FAITH PURCHASE ONLY (cannot be produced; buy with purchase_item, yield_type YIELD_FAITH):", header="type | faith cost"},
         {key="REPAIRS (DISTRICTS)", header="type | production cost | turns to build"},
         {key="REPAIRS (BUILDINGS)", header="type | production cost | turns to build"},
     }
@@ -37,6 +38,57 @@ local function CityProductionOptions(cityId)
         if ok and cost and cost > 0 then return math.floor(cost) end
         return -1
     end
+    -- Faith purchase cost of an item in this city, or -1 when it cannot be
+    -- bought with faith here. Mirrors the game's ProductionPanel
+    -- (ComposeUnitForPurchase / ComposeBldgForPurchase /
+    -- ComposeDistrictForPurchase): an item is offered for faith when its
+    -- PurchaseYield is YIELD_FAITH or the city has faith purchase enabled
+    -- for it (IsUnitFaithPurchaseEnabled / IsBuildingFaithPurchaseEnabled),
+    -- AND the PURCHASE command passes its exclusion test
+    -- (CanStartCommand(..., true, params, false)). Affordability is not
+    -- checked: the cost is shown either way, like the gold cost.
+    -- kind is "UNIT", "BUILDING" or "DISTRICT". Lookup errors are collected
+    -- in faithErrors and reported once below the tables.
+    local faithIdx = GameInfo.Yields["YIELD_FAITH"].Index
+    local faithErrors = {}
+    local function getFaithCost(kind, row)
+        local cost = -1
+        local ok, err = pcall(function()
+            local params = {}
+            params[CityCommandTypes.PARAM_YIELD_TYPE] = faithIdx
+            if kind == "UNIT" then
+                if not (row.PurchaseYield == "YIELD_FAITH" or cityGold:IsUnitFaithPurchaseEnabled(row.Hash)) then return end
+                params[CityCommandTypes.PARAM_UNIT_TYPE] = row.Hash
+            elseif kind == "BUILDING" then
+                if not (row.PurchaseYield == "YIELD_FAITH" or cityGold:IsBuildingFaithPurchaseEnabled(row.Hash)) then return end
+                params[CityCommandTypes.PARAM_BUILDING_TYPE] = row.Hash
+            else
+                params[CityCommandTypes.PARAM_DISTRICT_TYPE] = row.Hash
+            end
+            if not CityManager.CanStartCommand(pCity, CityCommandTypes.PURCHASE, true, params, false) then return end
+            local c
+            if kind == "UNIT" then
+                c = cityGold:GetPurchaseCost(faithIdx, row.Hash, MilitaryFormationTypes.STANDARD_MILITARY_FORMATION)
+            else
+                c = cityGold:GetPurchaseCost(faithIdx, row.Hash)
+            end
+            if c and c > 0 then cost = math.floor(c) end
+        end)
+        if not ok then
+            local rowName = row.DistrictType
+            if kind == "UNIT" then rowName = row.UnitType
+            elseif kind == "BUILDING" then rowName = row.BuildingType end
+            table.insert(faithErrors, tostring(rowName) .. ": " .. tostring(err))
+        end
+        return cost
+    end
+    -- A purchase cost for display: "-" when the item cannot be bought.
+    local function costStr(c)
+        if c == nil or c < 0 then return "-" end
+        return tostring(c)
+    end
+    local FAITH_ONLY = "FAITH PURCHASE ONLY (cannot be produced; buy with purchase_item, yield_type YIELD_FAITH):"
+    local listed = {}  -- type name -> true for items in the production tables
     -- Actual production cost of an item in this city: the cost the game's own
     -- ProductionPanel shows, including scaling (settlers/builders get dearer
     -- with each one built, districts with tech/civic progress). The build
@@ -72,7 +124,8 @@ local function CityProductionOptions(cityId)
                     local t = bq:GetTurnsLeft(unit.Hash)
                     local gc = getGoldCost(unit.Hash, true)
                     local adjCost = prodCost("GetUnitCost", unit)
-                    registerOutput("UNITS:", unit.UnitType .. "|" .. adjCost .. "|" .. t .. "|" .. gc)
+                    registerOutput("UNITS:", unit.UnitType .. "|" .. adjCost .. "|" .. t .. "|" .. costStr(gc) .. "|" .. costStr(getFaithCost("UNIT", unit)))
+                    listed[unit.UnitType] = true
                 end
             end
         end
@@ -90,7 +143,10 @@ local function CityProductionOptions(cityId)
                     gc = getGoldCost(bldg.Hash, false)
                 end
                 local adjCost = prodCost("GetBuildingCost", bldg)
-                registerOutput("BUILDINGS:", bldg.BuildingType .. "|" .. adjCost .. "|" .. t .. "|" .. gc)
+                local fc = -1
+                if not bldg.IsWonder then fc = getFaithCost("BUILDING", bldg) end
+                registerOutput("BUILDINGS:", bldg.BuildingType .. "|" .. adjCost .. "|" .. t .. "|" .. costStr(gc) .. "|" .. costStr(fc))
+                listed[bldg.BuildingType] = true
             end
         end
     end
@@ -98,14 +154,30 @@ local function CityProductionOptions(cityId)
         if bq:CanProduce(dist.Hash, true) then
             local t = bq:GetTurnsLeft(dist.Hash)
             local adjCost = prodCost("GetDistrictCost", dist)
-            registerOutput("DISTRICTS:", dist.DistrictType .. "|" .. adjCost .. "|" .. t .. "|-1")
+            registerOutput("DISTRICTS:", dist.DistrictType .. "|" .. adjCost .. "|" .. t .. "|-|" .. costStr(getFaithCost("DISTRICT", dist)))
         end
     end
     for proj in GameInfo.Projects() do
         if bq:CanProduce(proj.Hash, true) then
             local t = bq:GetTurnsLeft(proj.Hash)
             local adjCost = prodCost("GetProjectCost", proj)
-            registerOutput("PROJECTS:", proj.ProjectType .. "|" .. adjCost .. "|" .. t .. "|-1")
+            registerOutput("PROJECTS:", proj.ProjectType .. "|" .. adjCost .. "|" .. t)
+        end
+    end
+    -- Items that can be bought with faith but are not in the tables above
+    -- because the city cannot produce them: religious units (missionary,
+    -- apostle, ...), worship buildings, and whatever a belief, governor or
+    -- civ ability opens up for faith.
+    for unit in GameInfo.Units() do
+        if not listed[unit.UnitType] then
+            local fc = getFaithCost("UNIT", unit)
+            if fc > 0 then registerOutput(FAITH_ONLY, unit.UnitType .. "|" .. fc) end
+        end
+    end
+    for bldg in GameInfo.Buildings() do
+        if not listed[bldg.BuildingType] and not bldg.IsWonder then
+            local fc = getFaithCost("BUILDING", bldg)
+            if fc > 0 then registerOutput(FAITH_ONLY, bldg.BuildingType .. "|" .. fc) end
         end
     end
     -- Pillaged districts/buildings that can be repaired via production queue
@@ -152,6 +224,9 @@ local function CityProductionOptions(cityId)
                 table.insert(parts, line)
             end
         end
+    end
+    if #faithErrors > 0 then
+        table.insert(parts, "WARNING: faith cost lookup failed for " .. #faithErrors .. " item(s), their faith cost shows as '-'. First error: " .. faithErrors[1])
     end
     return table.concat(parts, "\n")
 end

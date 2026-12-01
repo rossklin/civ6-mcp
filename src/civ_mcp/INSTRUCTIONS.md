@@ -40,7 +40,7 @@ Please avoid calling `get_full_game_state` more than once during your turn if po
 
 This server exposes **two primary tools** plus admin utilities:
 
-- **`get_full_game_state`** — returns ALL game state in a single call: overview, units, cities, diplomacy, research, trade routes, resources, victory progress, religion, governors, policies, city-states, builder tasks, great people, world congress, notifications, strategic map, and **diary** (long-term plans + next-turn plan). Call this at the start of each turn.
+- **`get_full_game_state`** — returns ALL game state in a single call: overview, units, foreign units in view, cities, diplomacy, research, trade routes, resources, victory progress, religion, governors, policies, city-states, builder tasks, great people, world congress, notifications, strategic map, and **diary** (long-term plans + next-turn plan). Call this at the start of each turn.
 - **`execute_commands`** — runs a batch of game commands from a JSON array. Callable multiple times per turn (scout first, review intel, then commit remaining moves). Unit movements return visibility intel inline.
 
 There are also a couple getters that were kept separate because they are only needed rarely.
@@ -87,7 +87,7 @@ Units:
 Settling & cities:
 - `{"action": "found_city", "params": {"unit_id": 0}}` — settle; must be at least 4 steps away from any other city
 - `{"action": "resolve_city_capture", "params": {"action": "keep"}}` — the `"action"` param (a params-level choice, not the command name): "keep" | "reject" | "raze" | "liberate_founder" | "liberate_previous"
-- `{"action": "set_city_production", "params": {"city_id": 3, "item_type": "UNIT", "item_name": "UNIT_WARRIOR", "target_x": 10, "target_y": 20}}` — `item_type`: "UNIT" | "BUILDING" | "DISTRICT"; `item_name` e.g. UNIT_WARRIOR, BUILDING_GRANARY, DISTRICT_CAMPUS. `target_x`/`target_y` (optional) are required for DISTRICTs and wonders.
+- `{"action": "set_city_production", "params": {"city_id": 3, "item_type": "UNIT", "item_name": "UNIT_WARRIOR", "target_x": 10, "target_y": 20}}` — `item_type`: "UNIT" | "BUILDING" | "DISTRICT" | "PROJECT"; `item_name` e.g. UNIT_WARRIOR, BUILDING_GRANARY, DISTRICT_CAMPUS, PROJECT_LAUNCH_EARTH_SATELLITE (the names in the city's production options). `target_x`/`target_y` (optional) are required for DISTRICTs and wonders.
 - `{"action": "purchase_item", "params": {"city_id": 3, "item_type": "BUILDING", "item_name": "BUILDING_GRANARY", "yield_type": "YIELD_GOLD"}}` — `item_type`: "UNIT" | "BUILDING"; `yield_type` (optional, default "YIELD_GOLD"): "YIELD_GOLD" | "YIELD_FAITH"
 - `{"action": "set_city_focus", "params": {"city_id": 3, "focus": "FOOD"}}` — `focus`: "DEFAULT" (clear) | "FOOD" | "PRODUCTION" | "GOLD" | "SCIENCE" | "CULTURE" | "FAITH"
 - `{"action": "purchase_tile", "params": {"city_id": 3, "x": 10, "y": 20}}` — buy a border tile with gold
@@ -407,7 +407,7 @@ WC fires synchronously inside `end_turn()` — register votes **before** calling
 2. `{"action": "queue_wc_votes", "params": {"votes": [{"hash": H, "option": 1, "target": 0, "votes": N}]}}`
 3. `end_turn()` — handler fires, votes deploy, turn advances
 
-- `hash`: from `get_world_congress`; `option`: 1=A / 2=B; `target`: player_id resolved to list index at runtime; `votes`: max to spend
+- `hash`: from the World Congress section of `get_full_game_state`; `option`: 1=A / 2=B; `target`: player_id resolved to list index at runtime; `votes`: max to spend
 - 1 free vote per resolution (costs nothing — worth casting)
 - Extra votes cost 6/18/36/60/90/126... cumulative favor
 - Keeping 50-100 favor in reserve between sessions provides flexibility for the next session

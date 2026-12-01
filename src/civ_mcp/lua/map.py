@@ -372,7 +372,8 @@ def build_empire_resources_query() -> str:
 
     Returns STOCKPILE lines for strategic resource amounts/caps,
     OWNED lines for resources on player-owned tiles, and
-    NEARBY lines for unclaimed resources within 5 tiles of cities.
+    NEARBY lines for resources on unowned tiles within 5 tiles of a city,
+    each with the nearest of our cities and the distance to it.
     Runs in InGame context for GetResourceStockpileCap/GetResourceAccumulationPerTurn.
     """
     return """
@@ -426,7 +427,10 @@ for x = 0, mapW - 1 do
         end
     end
 end
--- Scan radius 5 around each city for unowned visible resources
+-- Scan radius 5 around each city for visible resources on tiles nobody
+-- owns (tiles owned by another player are not claimable, so they are left
+-- out). A tile in range of several cities is reported once, with the
+-- NEAREST of our cities and the distance to it.
 for _, city in ipairs(myCities) do
     for dy = -5, 5 do
         for dx = -5, 5 do
@@ -434,14 +438,19 @@ for _, city in ipairs(myCities) do
             local key = tx .. "," .. ty
             if not seen[key] then
                 local tPlot = Map.GetPlot(tx, ty)
-                if tPlot and vis:IsRevealed(tPlot:GetIndex()) and tPlot:GetOwner() ~= me then
+                if tPlot and vis:IsRevealed(tPlot:GetIndex()) and tPlot:GetOwner() == -1
+                    and Map.GetPlotDistance(city.x, city.y, tx, ty) <= 5 then
                     local rIdx = tPlot:GetResourceType()
                     if rIdx >= 0 and pRes:IsResourceVisible(rIdx) then
                         local resEntry = GameInfo.Resources[rIdx]
                         local rName = resEntry.ResourceType:gsub("RESOURCE_", "")
                         local rClass = classMap[resEntry.ResourceClassType] or "bonus"
-                        local dist = Map.GetPlotDistance(city.x, city.y, tx, ty)
-                        print("NEARBY|" .. rName .. "|" .. rClass .. "|" .. tx .. "," .. ty .. "|" .. city.name .. "|" .. dist)
+                        local bestName, bestDist = city.name, Map.GetPlotDistance(city.x, city.y, tx, ty)
+                        for _, other in ipairs(myCities) do
+                            local d = Map.GetPlotDistance(other.x, other.y, tx, ty)
+                            if d < bestDist then bestName, bestDist = other.name, d end
+                        end
+                        print("NEARBY|" .. rName .. "|" .. rClass .. "|" .. tx .. "," .. ty .. "|" .. bestName .. "|" .. bestDist)
                         seen[key] = true
                     end
                 end

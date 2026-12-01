@@ -56,6 +56,46 @@ def build_units_query() -> str:
     ).replace("__MCP_SENTINEL_TAG__", SENTINEL)
 
 
+def build_foreign_units_query() -> str:
+    """InGame context: every foreign unit currently in view, as text.
+
+    The Lua lives in ``foreign_units.lua`` (loaded via ``load_lua_template``)
+    and prints the lines of the "Foreign Units" section of the full game
+    state directly: one header per owner with its relation to us, then one
+    line per visible unit (all unit kinds, nearest to our cities first).
+    """
+    return load_lua_template("foreign_units.lua").replace(
+        "__MCP_SENTINEL_TAG__", SENTINEL
+    )
+
+
+def build_own_unit_ids_query() -> str:
+    """GameCore context: the ids of the local player's units.
+
+    Emits one ``UNITID|id|UNIT_TYPE|x|y`` line per unit on the map. Used to
+    find a unit that an action just created (a recruited Great Person) by
+    comparing the ids before and after. The Lua lives in
+    ``own_unit_ids.lua``.
+    """
+    return load_lua_template("own_unit_ids.lua").replace(
+        "__MCP_SENTINEL_TAG__", SENTINEL
+    )
+
+
+def parse_own_unit_ids(lines: list[str]) -> dict[int, tuple[str, int, int]]:
+    """Parse ``UNITID|id|UNIT_TYPE|x|y`` lines into ``{id: (type, x, y)}``."""
+    units: dict[int, tuple[str, int, int]] = {}
+    for line in lines:
+        if not line.startswith("UNITID|"):
+            continue
+        parts = line.split("|")
+        try:
+            units[int(parts[1])] = (parts[2], int(parts[3]), int(parts[4]))
+        except (ValueError, IndexError):
+            log.warning("parse_own_unit_ids: malformed line: %s", line)
+    return units
+
+
 def build_unit_action(
     unit_id: int,
     unit_action: str,

@@ -29,7 +29,13 @@ def narrate_overview(ov: lq.GameOverview) -> str:
                 if ov.gold_income > 0 or ov.total_maintenance > 0
                 else ""
             )
-            + f" | Science: {ov.science_yield:.1f} | Culture: {ov.culture_yield:.1f} | Faith: {ov.faith:.0f} | Favor: {ov.diplomatic_favor} ({ov.favor_per_turn:+d}/turn)",
+            + f" | Science: {ov.science_yield:.1f}/turn | Culture: {ov.culture_yield:.1f}/turn | Faith: {ov.faith:.0f}"
+            + (
+                f" ({ov.faith_per_turn:+.1f}/turn)"
+                if ov.faith_per_turn is not None
+                else ""
+            )
+            + f" | Favor: {ov.diplomatic_favor} ({ov.favor_per_turn:+d}/turn)",
             f"Research: {ov.current_research} | Civic: {ov.current_civic}",
             f"Cities: {ov.num_cities} | Population: {ov.total_population} | Units: {ov.num_units}"
             + (
@@ -549,8 +555,10 @@ def narrate_empire_resources(
                 lines.append(f"  {r.name} — UNIMPROVED at ({r.x},{r.y})")
     # Nearby unclaimed
     if nearby:
-        lines.append("\nNearby Unclaimed:")
-        for r in nearby:
+        lines.append(
+            "\nNearby Unclaimed (unowned tiles within 5 of a city; distance is to our nearest city):"
+        )
+        for r in sorted(nearby, key=lambda r: (r.nearest_city, r.distance)):
             prefix = _CLASS_PREFIX.get(r.resource_class, "?")
             lines.append(
                 f"  [{prefix}] {r.name} at ({r.x},{r.y}) — {r.distance} tiles from {r.nearest_city}"
@@ -663,16 +671,28 @@ def narrate_pantheon_status(status: lq.PantheonStatus) -> str:
 
 def narrate_religion_founding_status(status: lq.ReligionFoundingStatus) -> str:
     lines = []
+    if status.pantheon_name:
+        pantheon_line = f"Pantheon: {status.pantheon_name} ({status.pantheon_type})"
+    elif status.pantheon_index >= 0:
+        # The query did not resolve the belief row; keep the raw index.
+        pantheon_line = f"Pantheon: index {status.pantheon_index} (name lookup failed)"
+    else:
+        pantheon_line = "No pantheon selected."
+    for w in status.warnings:
+        lines.append(f"WARNING: {w}")
     if status.has_religion:
         lines.append(f"Religion: {status.religion_name} ({status.religion_type})")
         lines.append(f"Faith: {status.faith_balance:.0f}")
+        lines.append(pantheon_line)
         lines.append("You have already founded a religion.")
+        if status.own_beliefs:
+            lines.append("Its beliefs:")
+            for b in status.own_beliefs:
+                cls = b.belief_class.replace("BELIEF_CLASS_", "").title()
+                lines.append(f"  [{cls}] {b.name} ({b.belief_type}): {b.description}")
     else:
         lines.append(f"No religion founded. Faith: {status.faith_balance:.0f}")
-        if status.pantheon_index >= 0:
-            lines.append(f"Pantheon: index {status.pantheon_index}")
-        else:
-            lines.append("No pantheon selected.")
+        lines.append(pantheon_line)
 
         if status.available_religions:
             lines.append(f"\nAvailable religions ({len(status.available_religions)}):")
@@ -850,9 +870,23 @@ def narrate_gp_advisor(result: lq.GPAdvisorResult) -> str:
 
 
 def narrate_religion_status(rs: lq.ReligionStatus) -> str:
-    if not rs.cities and not rs.summary:
+    if not rs.cities and not rs.summary and not rs.religions and not rs.warnings:
         return "No religion data available."
     lines: list[str] = []
+    # Founded religions and their beliefs (ours first)
+    if rs.religions:
+        lines.append("Founded Religions:")
+        for rel in rs.religions:
+            who = "OURS" if rel.is_ours else f"founded by {rel.founder_name}"
+            lines.append(f"  {rel.religion_name} ({who})")
+            if not rel.beliefs:
+                lines.append("    (no beliefs chosen yet)")
+            for b in rel.beliefs:
+                cls = b.belief_class.replace("BELIEF_CLASS_", "").title()
+                lines.append(f"    [{cls}] {b.name}: {b.description}")
+        lines.append("")
+    for w in rs.warnings:
+        lines.append(f"WARNING: {w}")
     # Summary — religious victory proximity
     if rs.summary:
         lines.append("Religious Victory Tracker:")
