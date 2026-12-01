@@ -733,9 +733,12 @@ async def lifespan(server: FastMCP) -> AsyncIterator[AppContext]:
 
 
 _INSTRUCTIONS = (
-    "Read game state and issue commands to a running Civ 6 game."
-    "Call get_agent_reference first to orient yourself."
-    "Then call get_full_game_state to get the info needed to make decisions."
+    "Read game state and issue commands to a running Civ 6 game. "
+    "Call get_agent_reference first to orient yourself. "
+    "Then call wait_for_turn to block until your turn has started. "
+    "Only after wait_for_turn reports that it is your turn, call "
+    "get_full_game_state to get the info needed to make decisions; "
+    "called earlier it returns stale state."
 )
 
 mcp = FastMCP(
@@ -2153,6 +2156,18 @@ async def _turn_timer_warning(seat: Seat, conn: GameConnection) -> str | None:
     )
 
 
+def _not_your_turn_warning(player_id: int) -> str:
+    """Banner put on top of a game state fetched while off the clock."""
+    return (
+        "!!! NOT YOUR TURN — THIS STATE IS STALE !!!\n"
+        f"P{player_id} is not on the clock, so the state below is a "
+        "mid-round snapshot: unit moves, research, yields and enemy "
+        "positions will have changed by the time your turn starts. Do NOT "
+        "plan or act on it. Call wait_for_turn() now, and call "
+        "get_full_game_state again once it reports that it is your turn.\n\n"
+    )
+
+
 @mcp.tool(
     annotations={"readOnlyHint": True},
     meta={"anthropic/maxResultSizeChars": 500000},
@@ -2169,6 +2184,9 @@ async def get_full_game_state(ctx: Context) -> str:
     This replaces all individual get_* query tools. Call this once at the
     start of your turn to orient yourself, then issue commands via
     execute_commands.
+
+    Call wait_for_turn first: while another player is on the clock this
+    returns stale state, marked with a NOT YOUR TURN warning at the top.
     """
     gs = _get_game(ctx)
 
@@ -2324,6 +2342,21 @@ async def get_full_game_state(ctx: Context) -> str:
                         text += f"\n[{who} P{other} (T{m.turn})] {m.text}"
         except Exception:
             log.warning("Failed to append messages", exc_info=True)
+
+        # Agents keep orienting before their turn has started and then play
+        # the whole turn from that snapshot.  The state is still returned
+        # (reads are allowed off-turn), but it opens with a warning that is
+        # hard to miss.
+        seat = _get_seat(ctx)
+        if status is not None and status.local_player != seat.player_id:
+            log.warning(
+                "[T%s] get_full_game_state called by P%s while P%s is on "
+                "the clock; returning state with a stale-state warning",
+                status.turn,
+                seat.player_id,
+                status.local_player,
+            )
+            text = _not_your_turn_warning(seat.player_id) + text
 
         # The turn timer starts now, at completion: get_full_game_state's
         # own (slow) runtime is not charged against the seat's budget.
