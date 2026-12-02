@@ -66,8 +66,10 @@
 
 local me = Game.GetLocalPlayer()
 local unit = UnitManager.GetUnit(me, __UNIT_ID__)
-if unit == nil then
-    print("ERR:UNIT_NOT_FOUND")
+-- The engine resolves an id by its low bits only (GetUnit(me, 0) returns the
+-- unit whose real id is 589824), so the result's id must be checked.
+if unit == nil or unit:GetID() ~= __UNIT_ID__ then
+    print("ERR:UNIT_NOT_FOUND|You have no unit with id __UNIT_ID__. Use the [id:N] value shown for the unit in the Units section of get_full_game_state.")
     print("__MCP_SENTINEL_TAG__")
     return
 end

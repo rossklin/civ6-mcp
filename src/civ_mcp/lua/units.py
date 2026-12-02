@@ -405,7 +405,7 @@ end)
     return f"""
 local me = Game.GetLocalPlayer()
 local u = Players[me]:GetUnits():FindID({unit_id})
-if u then print("POS|" .. u:GetX() .. "|" .. u:GetY()) else print("POS|GONE") end
+if u and u:GetID() == {unit_id} then print("POS|" .. u:GetX() .. "|" .. u:GetY()) else print("POS|GONE") end
 {diag_block}print("{SENTINEL}")
 """
 
@@ -1083,6 +1083,7 @@ def build_pathing_estimate_query(unit_id: int, target_x: int, target_y: int) -> 
     .replace("__MCP_UNIT_ID_TAG__", str(unit_id))
     .replace("__MCP_TARGET_X_TAG__", str(target_x))
     .replace("__MCP_TARGET_Y_TAG__", str(target_y))
+    .replace("__MCP_SENTINEL_TAG__", SENTINEL)
     )
 
 # ── Post-move visibility ────────────────────────────────────────────────

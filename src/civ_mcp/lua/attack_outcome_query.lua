@@ -38,6 +38,9 @@ local me = Game.GetLocalPlayer()
 local tx, ty = __TARGET_X__, __TARGET_Y__
 local targetClass = "__TARGET_CLASS__"
 local attacker = Players[me]:GetUnits():FindID(__ATTACKER_UNIT_ID__)
+-- FindID resolves an id by its low bits only, so after the attacker died a
+-- different unit that reuses its slot could come back: check the id.
+if attacker and attacker:GetID() ~= __ATTACKER_UNIT_ID__ then attacker = nil end
 local attHP, attMax = -1, -1
 -- Attacker position/distance to the target, read here because the attack
 -- script cannot: the unit's position is stale in InGame right after the

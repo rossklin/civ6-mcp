@@ -39,8 +39,10 @@
 
 local me = Game.GetLocalPlayer()
 local unit = UnitManager.GetUnit(me, __UNIT_ID__)
-if unit == nil then
-    print("ERR:UNIT_NOT_FOUND")
+-- The engine resolves an id by its low bits only (GetUnit(me, 0) returns the
+-- unit whose real id is 589824), so the result's id must be checked.
+if unit == nil or unit:GetID() ~= __UNIT_ID__ then
+    print("ERR:UNIT_NOT_FOUND|You have no unit with id __UNIT_ID__. Use the [id:N] value shown for the unit in the Units section of get_full_game_state.")
     print("__MCP_SENTINEL_TAG__")
     return
 end
@@ -152,7 +154,8 @@ if __HAS_TARGET_UNIT__ then
     -- Direct lookup by the engine's (owner, id) pair; a unit at x = -9999
     -- is dead/being removed and does not count.
     local target = UnitManager.GetUnit(me, __TARGET_UNIT_ID__)
-    if target ~= nil and target:GetX() == -9999 then target = nil end
+    -- Same low-bits id resolution as above: check the id that came back.
+    if target ~= nil and (target:GetX() == -9999 or target:GetID() ~= __TARGET_UNIT_ID__) then target = nil end
     if target == nil then
         print("ERR:TARGET_UNIT_NOT_FOUND|No owned unit with id __TARGET_UNIT_ID__")
         print("__MCP_SENTINEL_TAG__")

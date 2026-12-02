@@ -103,6 +103,40 @@ class TestOwnUnitIds:
             assert '"---END---"' in lua
 
 
+class TestUnitIdCheck:
+    """Unit lookups must compare the id that came back: the engine resolves
+    an id by its low bits, so a wrong id can return a different unit."""
+
+    def test_helpers_check_the_returned_id(self):
+        from civ_mcp.lua._helpers import _lua_get_unit, _lua_get_unit_gamecore
+
+        for lua in (_lua_get_unit(7), _lua_get_unit_gamecore(7)):
+            assert "unit:GetID() ~= 7" in lua
+            assert "ERR:UNIT_NOT_FOUND|You have no unit with id 7" in lua
+
+    def test_templates_check_the_returned_id(self):
+        from civ_mcp.lua.units import (
+            build_attack_unit,
+            build_move_unit,
+            build_pathing_estimate_query,
+            build_unit_action,
+        )
+
+        for lua in (
+            build_move_unit(7, 1, 2),
+            build_attack_unit(7, 1, 2),
+            build_unit_action(7, "UNITOPERATION_FORTIFY"),
+            build_pathing_estimate_query(7, 1, 2),
+        ):
+            assert "unit:GetID() ~= 7" in lua
+            assert "You have no unit with id 7" in lua
+            assert "__" not in lua.replace("__civmcp", "")
+
+    def test_pathing_estimate_ends_with_sentinel(self):
+        from civ_mcp.lua.units import build_pathing_estimate_query
+
+        assert build_pathing_estimate_query(7, 1, 2).rstrip().endswith('print("---END---")')
+
 class TestForeignUnitsSection:
     def test_section_follows_units(self):
         text = narrate_full_state(

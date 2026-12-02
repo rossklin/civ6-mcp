@@ -323,7 +323,7 @@ def build_settle_advisor_query(unit_id: int) -> str:
     return f"""
 local me = Game.GetLocalPlayer()
 local unit = UnitManager.GetUnit(me, {unit_id})
-if unit == nil then print("NONE"); print("{SENTINEL}"); return end
+if unit == nil or unit:GetID() ~= {unit_id} then print("NONE"); print("{SENTINEL}"); return end
 local sx, sy = unit:GetX(), unit:GetY()
 local vis = PlayersVisibility[me]
 local pTech = Players[me]:GetTechs()

@@ -148,26 +148,51 @@ def _lua_close_diplo_session() -> str:
     )
 
 
+def unit_not_found_msg(unit_id: int | str) -> str:
+    """The ERR line for a unit id that names none of our units.
+
+    ``unit_id`` may be a template token (``__UNIT_ID__``) that the caller
+    substitutes later.
+    """
+    return (
+        f"ERR:UNIT_NOT_FOUND|You have no unit with id {unit_id}. Use the "
+        "[id:N] value shown for the unit in the Units section of "
+        "get_full_game_state."
+    )
+
+
 def _lua_get_unit(unit_id: int) -> str:
     """Lua snippet: look up a unit in InGame context or bail.
 
     ``unit_id`` is the engine's per-player unit ID (``u:GetID()``); together
     with the owning player it forms the game's canonical ComponentID pair.
     All commanded units belong to the local player.
+
+    The lookup result is checked against the requested id: the engine
+    resolves an id by its low bits only, so ``GetUnit(me, 0)`` returns the
+    unit whose real id is e.g. 589824 (live-verified, see
+    docs/engine-and-project-notes.md). Without the check a wrong or stale id
+    silently acts on a different unit.
     """
     return (
         f"local me = Game.GetLocalPlayer() "
         f"local unit = UnitManager.GetUnit(me, {unit_id}) "
-        f"if unit == nil then {_bail('ERR:UNIT_NOT_FOUND')} end"
+        f"if unit == nil or unit:GetID() ~= {unit_id} then "
+        f"{_bail(unit_not_found_msg(unit_id))} end"
     )
 
 
 def _lua_get_unit_gamecore(unit_id: int) -> str:
-    """Lua snippet: look up a unit in GameCore context or bail."""
+    """Lua snippet: look up a unit in GameCore context or bail.
+
+    ``FindID`` resolves ids by their low bits like ``UnitManager.GetUnit``
+    (see :func:`_lua_get_unit`), so the result's id is checked.
+    """
     return (
         f"local me = Game.GetLocalPlayer() "
         f"local unit = Players[me]:GetUnits():FindID({unit_id}) "
-        f"if unit == nil then {_bail('ERR:UNIT_NOT_FOUND')} end"
+        f"if unit == nil or unit:GetID() ~= {unit_id} then "
+        f"{_bail(unit_not_found_msg(unit_id))} end"
     )
 
 
