@@ -32,7 +32,7 @@ local function CityProductionOptions(cityId)
     local function cleanText(key)
         if key == nil then return "" end
         local s = Locale.Lookup(key)
-        s = s:gsub("%[NEWLINE%]", " "):gsub("%[ICON_[%w_]+%]%s*", ""):gsub("%[COLOR[^%]]*%]", ""):gsub("%[ENDCOLOR%]", ""):gsub("\n", " "):gsub("|", "/")
+        s = s:gsub("%[NEWLINE%]", " "):gsub("%[[Ii][Cc][Oo][Nn]_[%w_]+%]%s*", ""):gsub("%[COLOR[^%]]*%]", ""):gsub("%[ENDCOLOR%]", ""):gsub("\n", " "):gsub("|", "/")
         return s
     end
     -- Gold purchase cost, or -1. Like the game's ProductionPanel, a gold

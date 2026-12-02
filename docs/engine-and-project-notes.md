@@ -161,6 +161,12 @@ Observed:
 - **`CanDeclareWarOn` is true for a city-state we are suzerain of.**
 - **Player 62 (free cities) is a non-major that is not a city-state.** It reports as already at war with us. The city-state code excludes ids 62 and 63.
 
+**Suzerain bonus text.** The game's `CityStates.lua` (`GetSuzerainBonusText`) takes the city-state's leader type from `PlayerConfigurations[cs]:GetLeaderTypeName()`, walks `GameInfo.LeaderTraits` for that leader and shows `GameInfo.Traits[traitType].Description`. The city-states query in `governance.py` does the same. Verified live at T42 on 2026-12-02: Cardiff gave "Cities receive +2 Power for every Harbor building." and Nalanda its Mahavihara text.
+
+Other civs' envoys come from `Players[cs]:GetInfluence():GetTokensReceived(pid)` for each id in `PlayerManager.GetAliveMajorIDs()`, as in the same UI file (seen live: Cardiff had Russia 3 and Inca 3).
+
+Icon tags in game text are spelled both `[ICON_Science]` and `[Icon_Science]` (Nalanda's trait text uses the second), so a cleaner must match the tag case-insensitively.
+
 The typed wars (formal, holy, ...) exist only as session strings, and the operation carries no war type, so wars on major civs stay on the session path. `Players[a]:GetDiplomacy():DeclareWarOn(b, warType, true)` is used by scenario scripts in the simulation context; it was not tried, since it likely bypasses the rule checks.
 
 ### Deal item durations

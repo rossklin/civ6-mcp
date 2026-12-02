@@ -715,6 +715,10 @@ class CityStateInfo:
     can_levy: bool = False  # levy_military is possible right now
     levy_cost: int = -1  # gold cost of levying its military, -1 = unknown
     levy_turns_left: int = -1  # turns left on a running levy, -1 = none
+    suzerain_bonus: str = ""  # the unique bonus its suzerain gets
+    # Envoys of the other major civs as (civ name, count), most first. An
+    # unmet civ has the name "an unmet civ". None = not reported.
+    other_envoys: list[tuple[str, int]] | None = None
 
 
 @dataclass

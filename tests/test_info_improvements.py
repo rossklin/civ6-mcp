@@ -207,7 +207,8 @@ class TestCityStateOps:
                 "TOKENS|0",
                 "CS|3|Cardiff|Industrial|3|-1|None|0|1|0|76|-1",
                 "CS|4|Nalanda|Scientific|4|1|Sumeria|0|0|1|45|-1",
-                "CS|5|Geneva|Scientific|6|1|Sumeria|0|0|0|45|12",
+                "CS|5|Geneva|Scientific|6|1|Sumeria|0|0|0|45|12|Your cities earn +15% Science while at peace.|Russia:3;an unmet civ:1",
+                "CS|7|Lonely|Trade|1|-1|None|0|0|0|45|-1||",
                 "CS|6|Old|Trade|1|-1|None|0",
             ]
         )
@@ -216,6 +217,15 @@ class TestCityStateOps:
         assert "[can levy military: 45 gold] [player 4]" in text
         assert "[military levied, 12 turns left] [player 5]" in text
         assert "Old (Trade) — 1 envoys [player 6]" in text
+        assert (
+            "    Suzerain bonus: Your cities earn +15% Science while at peace."
+            in text
+        )
+        assert text.count("Suzerain bonus:") == 1
+        assert "    Other civs' envoys: Russia 3, an unmet civ 1" in text
+        assert "    Other civs' envoys: none" in text
+        # Lines from an older query without the field say nothing about it.
+        assert text.count("Other civs' envoys:") == 2
         assert "levy_military(city_state_player_id)" in text
 
     class _Conn:

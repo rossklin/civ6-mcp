@@ -22,7 +22,7 @@
 local function mcpBeliefText(key)
     if key == nil then return "" end
     local s = Locale.Lookup(key)
-    s = s:gsub("%[NEWLINE%]", " "):gsub("%[ICON_[%w_]+%]%s*", ""):gsub("\n", " "):gsub("|", "/")
+    s = s:gsub("%[NEWLINE%]", " "):gsub("%[[Ii][Cc][Oo][Nn]_[%w_]+%]%s*", ""):gsub("\n", " "):gsub("|", "/")
     return s
 end
 

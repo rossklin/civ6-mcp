@@ -232,7 +232,55 @@ for i = 0, 61 do
             end
         end)
         if not okLevy then print("WARN|levy lookup failed for player " .. i .. ": " .. tostring(errLevy):gsub("|", "/")) end
-        print("CS|" .. i .. "|" .. name:gsub("|","/") .. "|" .. csType .. "|" .. envoys .. "|" .. suzID .. "|" .. suzName:gsub("|","/") .. "|" .. canSend .. "|" .. atWar .. "|" .. canLevy .. "|" .. levyCost .. "|" .. levyLeft)
+        -- The unique bonus its suzerain gets, as the game's CityStates.lua
+        -- (GetSuzerainBonusText) reads it: the Description of every trait
+        -- of the city-state's leader. Markup and line breaks are removed.
+        local suzBonus = ""
+        local okBonus, errBonus = pcall(function()
+            local texts = {}
+            for lt in GameInfo.LeaderTraits() do
+                if lt.LeaderType == leaderType then
+                    local trait = GameInfo.Traits[lt.TraitType]
+                    if trait and trait.Description ~= nil then
+                        local t = Locale.Lookup(trait.Description)
+                        -- The game's texts spell the icon tag both [ICON_x] and [Icon_x].
+                        t = t:gsub("%[NEWLINE%]", " "):gsub("%[[Ii][Cc][Oo][Nn]_[%w_]+%]%s*", ""):gsub("%[COLOR[^%]]*%]", ""):gsub("%[ENDCOLOR%]", ""):gsub("|", "/"):gsub("%s+", " ")
+                        if t ~= "" then texts[#texts + 1] = t end
+                    end
+                end
+            end
+            suzBonus = table.concat(texts, " ")
+        end)
+        if not okBonus then print("WARN|suzerain bonus lookup failed for player " .. i .. ": " .. tostring(errBonus):gsub("|", "/")) end
+        -- Envoys of the other major civs, as the game's CityStates.lua
+        -- collects them (GetTokensReceived for every alive major). A civ we
+        -- have not met is listed without its name, like the game's "Unknown".
+        -- Emitted as "name:count;name:count", most envoys first.
+        local others = ""
+        local okOthers, errOthers = pcall(function()
+            local rows = {}
+            for _, pid in ipairs(PlayerManager.GetAliveMajorIDs()) do
+                if pid ~= me then
+                    local n = csInfluence:GetTokensReceived(pid)
+                    if n and n > 0 then
+                        local who = "an unmet civ"
+                        if pDiplo:HasMet(pid) then
+                            who = Locale.Lookup(PlayerConfigurations[pid]:GetCivilizationShortDescription()):gsub("[|:;]", "/")
+                        end
+                        rows[#rows + 1] = {who = who, n = n}
+                    end
+                end
+            end
+            table.sort(rows, function(a, b) return a.n > b.n end)
+            local parts = {}
+            for _, r in ipairs(rows) do parts[#parts + 1] = r.who .. ":" .. r.n end
+            others = table.concat(parts, ";")
+        end)
+        if not okOthers then
+            others = "?"
+            print("WARN|other civs' envoys lookup failed for player " .. i .. ": " .. tostring(errOthers):gsub("|", "/"))
+        end
+        print("CS|" .. i .. "|" .. name:gsub("|","/") .. "|" .. csType .. "|" .. envoys .. "|" .. suzID .. "|" .. suzName:gsub("|","/") .. "|" .. canSend .. "|" .. atWar .. "|" .. canLevy .. "|" .. levyCost .. "|" .. levyLeft .. "|" .. suzBonus .. "|" .. others)
     end
 end
 print("{SENTINEL}")
@@ -400,6 +448,23 @@ print("{SENTINEL}")
 """
 
 
+def _parse_other_envoys(raw: str) -> list[tuple[str, int]] | None:
+    """Parse ``"name:count;name:count"`` (other civs' envoys at a
+    city-state). Returns None when the query could not read them ("?")."""
+    if raw == "?":
+        return None
+    result: list[tuple[str, int]] = []
+    for entry in raw.split(";"):
+        name, sep, count = entry.rpartition(":")
+        if not sep:
+            continue
+        try:
+            result.append((name, _int(count)))
+        except ValueError:
+            log.warning("city-states query: malformed envoy entry %r", entry)
+    return result
+
+
 def parse_city_states_response(lines: list[str]) -> EnvoyStatus:
     """Parse TOKENS| and CS| lines from build_city_states_query."""
     tokens = 0
@@ -424,6 +489,12 @@ def parse_city_states_response(lines: list[str]) -> EnvoyStatus:
                         can_levy=len(parts) > 9 and parts[9] == "1",
                         levy_cost=_int(parts[10]) if len(parts) > 10 else -1,
                         levy_turns_left=_int(parts[11]) if len(parts) > 11 else -1,
+                        suzerain_bonus=parts[12] if len(parts) > 12 else "",
+                        other_envoys=(
+                            _parse_other_envoys(parts[13])
+                            if len(parts) > 13
+                            else None
+                        ),
                     )
                 )
         elif line.startswith("WARN|"):
