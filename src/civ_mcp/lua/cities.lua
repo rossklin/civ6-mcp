@@ -9,8 +9,8 @@ local function CityProductionOptions(cityId)
         {key="UNITS:",              header="type | production cost | turns to build | gold cost | faith cost  (- = cannot be purchased with that yield)"},
         {key="BUILDINGS:",          header="type | production cost | turns to build | gold cost | faith cost"},
         {key="DISTRICTS:",          header="type | production cost | turns to build | gold cost | faith cost"},
-        {key="PROJECTS:",           header="type | production cost | turns to build"},
-        {key="FAITH PURCHASE ONLY (cannot be produced; buy with purchase_item, yield_type YIELD_FAITH):", header="type | faith cost"},
+        {key="PROJECTS:",           header="type | production cost | turns to build | name | description"},
+        {key="FAITH PURCHASE ONLY (not in the tables above; buy with purchase_item, yield_type YIELD_FAITH):", header="type | faith cost | CANNOT BUY NOW: reason (only when the purchase is refused right now)"},
         {key="REPAIRS (DISTRICTS)", header="type | production cost | turns to build"},
         {key="REPAIRS (BUILDINGS)", header="type | production cost | turns to build"},
     }
@@ -27,7 +27,22 @@ local function CityProductionOptions(cityId)
     local bq = pCity:GetBuildQueue()
     local goldIdx = GameInfo.Yields["YIELD_GOLD"].Index
     local cityGold = pCity:GetGold()
-    local function getGoldCost(hash, isUnit)
+    -- Localized text of a GameInfo text key with markup removed; "" for a
+    -- nil key (Locale.Lookup(nil) raises).
+    local function cleanText(key)
+        if key == nil then return "" end
+        local s = Locale.Lookup(key)
+        s = s:gsub("%[NEWLINE%]", " "):gsub("%[ICON_[%w_]+%]%s*", ""):gsub("%[COLOR[^%]]*%]", ""):gsub("%[ENDCOLOR%]", ""):gsub("\n", " "):gsub("|", "/")
+        return s
+    end
+    -- Gold purchase cost, or -1. Like the game's ProductionPanel, a gold
+    -- price is only offered for items whose PurchaseYield is YIELD_GOLD:
+    -- GetPurchaseCost returns a number for any item, so without this test a
+    -- faith-only unit such as the Missionary showed a gold cost it cannot be
+    -- bought for.
+    local function getGoldCost(row, isUnit)
+        if row.PurchaseYield ~= "YIELD_GOLD" then return -1 end
+        local hash = row.Hash
         local ok, cost = pcall(function()
             if isUnit then
                 return cityGold:GetPurchaseCost(goldIdx, hash, MilitaryFormationTypes.STANDARD_MILITARY_FORMATION)
@@ -45,14 +60,19 @@ local function CityProductionOptions(cityId)
     -- PurchaseYield is YIELD_FAITH or the city has faith purchase enabled
     -- for it (IsUnitFaithPurchaseEnabled / IsBuildingFaithPurchaseEnabled),
     -- AND the PURCHASE command passes its exclusion test
-    -- (CanStartCommand(..., true, params, false)). Affordability is not
-    -- checked: the cost is shown either way, like the gold cost.
+    -- (CanStartCommand(..., true, params, false)). The cost is shown
+    -- whether or not it is affordable, like the gold cost.
     -- kind is "UNIT", "BUILDING" or "DISTRICT". Lookup errors are collected
     -- in faithErrors and reported once below the tables.
+    -- The second return value is nil when the purchase could be made right
+    -- now (affordability aside), otherwise the engine's failure reasons from
+    -- the strict check CanStartCommand(..., false, params, true), joined
+    -- with "; " (the same reasons the panel shows on a greyed-out item).
     local faithIdx = GameInfo.Yields["YIELD_FAITH"].Index
     local faithErrors = {}
     local function getFaithCost(kind, row)
         local cost = -1
+        local blocked = nil
         local ok, err = pcall(function()
             local params = {}
             params[CityCommandTypes.PARAM_YIELD_TYPE] = faithIdx
@@ -73,6 +93,25 @@ local function CityProductionOptions(cityId)
                 c = cityGold:GetPurchaseCost(faithIdx, row.Hash)
             end
             if c and c > 0 then cost = math.floor(c) end
+            local canNow, results = CityManager.CanStartCommand(pCity, CityCommandTypes.PURCHASE, false, params, true)
+            if not canNow then
+                local reasons = {}
+                local list = results and results[CityCommandResults.FAILURE_REASONS]
+                if list then
+                    for _, v in ipairs(list) do reasons[#reasons + 1] = cleanText(v) end
+                end
+                if #reasons == 0 then
+                    -- The strict check also fails on price, without a
+                    -- reason (the panel tests CanAfford separately).
+                    local balance = Players[me]:GetReligion():GetFaithBalance()
+                    if cost > balance then
+                        reasons[1] = "not enough faith (have " .. math.floor(balance) .. ")"
+                    else
+                        reasons[1] = "the game gives no reason"
+                    end
+                end
+                blocked = table.concat(reasons, "; ")
+            end
         end)
         if not ok then
             local rowName = row.DistrictType
@@ -80,14 +119,14 @@ local function CityProductionOptions(cityId)
             elseif kind == "BUILDING" then rowName = row.BuildingType end
             table.insert(faithErrors, tostring(rowName) .. ": " .. tostring(err))
         end
-        return cost
+        return cost, blocked
     end
     -- A purchase cost for display: "-" when the item cannot be bought.
     local function costStr(c)
         if c == nil or c < 0 then return "-" end
         return tostring(c)
     end
-    local FAITH_ONLY = "FAITH PURCHASE ONLY (cannot be produced; buy with purchase_item, yield_type YIELD_FAITH):"
+    local FAITH_ONLY = "FAITH PURCHASE ONLY (not in the tables above; buy with purchase_item, yield_type YIELD_FAITH):"
     local listed = {}  -- type name -> true for items in the production tables
     -- Actual production cost of an item in this city: the cost the game's own
     -- ProductionPanel shows, including scaling (settlers/builders get dearer
@@ -111,8 +150,12 @@ local function CityProductionOptions(cityId)
     end
     local routeCap = pTrade:GetOutgoingRouteCapacity()
     local traderCapped = (traderCount >= routeCap)
+    -- MustPurchase items (religious units, worship buildings) are never
+    -- built with production: the game's ProductionPanel leaves them out of
+    -- its build lists even though CanProduce accepts them. They are listed
+    -- under FAITH PURCHASE ONLY below instead.
     for unit in GameInfo.Units() do
-        if bq:CanProduce(unit.Hash, true) then
+        if not unit.MustPurchase and bq:CanProduce(unit.Hash, true) then
             if unit.UnitType == "UNIT_TRADER" and traderCapped then
                 -- skip: game will silently reject (traders >= route capacity)
             else
@@ -122,16 +165,17 @@ local function CityProductionOptions(cityId)
                 local canStart = CityManager.CanStartOperation(pCity, CityOperationTypes.BUILD, unitCheck, true)
                 if canStart then
                     local t = bq:GetTurnsLeft(unit.Hash)
-                    local gc = getGoldCost(unit.Hash, true)
+                    local gc = getGoldCost(unit, true)
                     local adjCost = prodCost("GetUnitCost", unit)
-                    registerOutput("UNITS:", unit.UnitType .. "|" .. adjCost .. "|" .. t .. "|" .. costStr(gc) .. "|" .. costStr(getFaithCost("UNIT", unit)))
+                    local fc = getFaithCost("UNIT", unit)
+                    registerOutput("UNITS:", unit.UnitType .. "|" .. adjCost .. "|" .. t .. "|" .. costStr(gc) .. "|" .. costStr(fc))
                     listed[unit.UnitType] = true
                 end
             end
         end
     end
     for bldg in GameInfo.Buildings() do
-        if bq:CanProduce(bldg.Hash, true) then
+        if not bldg.MustPurchase and bq:CanProduce(bldg.Hash, true) then
             -- CanStartOperation catches pillaged-district prerequisites that CanProduce misses
             local bldgCheck = {}
             bldgCheck[CityOperationTypes.PARAM_BUILDING_TYPE] = bldg.Hash
@@ -140,7 +184,7 @@ local function CityProductionOptions(cityId)
                 local t = bq:GetTurnsLeft(bldg.Hash)
                 local gc = -1
                 if not bldg.IsWonder then
-                    gc = getGoldCost(bldg.Hash, false)
+                    gc = getGoldCost(bldg, false)
                 end
                 local adjCost = prodCost("GetBuildingCost", bldg)
                 local fc = -1
@@ -161,23 +205,37 @@ local function CityProductionOptions(cityId)
         if bq:CanProduce(proj.Hash, true) then
             local t = bq:GetTurnsLeft(proj.Hash)
             local adjCost = prodCost("GetProjectCost", proj)
-            registerOutput("PROJECTS:", proj.ProjectType .. "|" .. adjCost .. "|" .. t)
+            registerOutput("PROJECTS:", proj.ProjectType .. "|" .. adjCost .. "|" .. t .. "|" .. cleanText(proj.Name) .. "|" .. cleanText(proj.Description))
         end
     end
-    -- Items that can be bought with faith but are not in the tables above
-    -- because the city cannot produce them: religious units (missionary,
-    -- apostle, ...), worship buildings, and whatever a belief, governor or
-    -- civ ability opens up for faith.
+    -- Items that can be bought with faith but are not in the tables above:
+    -- MustPurchase items (missionary, apostle, worship buildings, ...) and
+    -- items the city cannot produce right now but a belief, governor,
+    -- dedication or civ ability offers for faith. An item the game refuses
+    -- to sell right now stays listed, marked with the game's reason.
+    local function faithOnlyLine(name, fc, blocked)
+        local line = name .. "|" .. fc
+        if blocked then line = line .. "|CANNOT BUY NOW: " .. blocked end
+        return line
+    end
     for unit in GameInfo.Units() do
         if not listed[unit.UnitType] then
-            local fc = getFaithCost("UNIT", unit)
-            if fc > 0 then registerOutput(FAITH_ONLY, unit.UnitType .. "|" .. fc) end
+            local fc, blocked = getFaithCost("UNIT", unit)
+            if fc > 0 then
+                -- The game accepts a Trader purchase beyond the trade route
+                -- capacity in its checks and then silently rejects it (see
+                -- the Trader cap above), so that reason is added here.
+                if unit.UnitType == "UNIT_TRADER" and traderCapped and not blocked then
+                    blocked = "trade route capacity is full (" .. traderCount .. " Traders, capacity " .. routeCap .. ")"
+                end
+                registerOutput(FAITH_ONLY, faithOnlyLine(unit.UnitType, fc, blocked))
+            end
         end
     end
     for bldg in GameInfo.Buildings() do
         if not listed[bldg.BuildingType] and not bldg.IsWonder then
-            local fc = getFaithCost("BUILDING", bldg)
-            if fc > 0 then registerOutput(FAITH_ONLY, bldg.BuildingType .. "|" .. fc) end
+            local fc, blocked = getFaithCost("BUILDING", bldg)
+            if fc > 0 then registerOutput(FAITH_ONLY, faithOnlyLine(bldg.BuildingType, fc, blocked)) end
         end
     end
     -- Pillaged districts/buildings that can be repaired via production queue

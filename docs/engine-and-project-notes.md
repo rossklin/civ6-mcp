@@ -261,7 +261,18 @@ The shared helpers in `lua/religion_beliefs.lua` build the belief lines and the 
 
 ### Faith purchase costs
 
-Read from the game's `ProductionPanel.lua` on 2026-12-01 (`ComposeUnitForPurchase`, `ComposeBldgForPurchase`, `ComposeDistrictForPurchase`). An item is offered for faith when its `PurchaseYield` is `YIELD_FAITH` or `city:GetGold():IsUnitFaithPurchaseEnabled(hash)` / `IsBuildingFaithPurchaseEnabled(hash)` is true, and `CityManager.CanStartCommand(city, CityCommandTypes.PURCHASE, true, params, false)` passes. The cost is `city:GetGold():GetPurchaseCost(yieldIndex, hash, formation)` for units and without the formation for buildings and districts. `cities.lua` follows this. The calls ran without error at T85, but no city could buy anything with faith, so a real faith cost is not yet observed.
+Read from the game's `ProductionPanel.lua` on 2026-12-01 (`ComposeUnitForPurchase`, `ComposeBldgForPurchase`, `ComposeDistrictForPurchase`). An item is offered for faith when its `PurchaseYield` is `YIELD_FAITH` or `city:GetGold():IsUnitFaithPurchaseEnabled(hash)` / `IsBuildingFaithPurchaseEnabled(hash)` is true, and `CityManager.CanStartCommand(city, CityCommandTypes.PURCHASE, true, params, false)` passes. The cost is `city:GetGold():GetPurchaseCost(yieldIndex, hash, formation)` for units and without the formation for buildings and districts. `cities.lua` follows this.
+
+Verified live on 2026-12-02 (Sumeria, T42, with faith purchase of civilians enabled): the listed faith costs appeared (Settler 180, Builder 55, Missionary 70), and buying a Builder with `purchase_item` and `YIELD_FAITH` charged exactly the listed 55.
+
+Two more rules from the same panel, found when that game listed the Missionary as a producible unit with a gold cost:
+
+- `bq:CanProduce` returns true for `MustPurchase` items (Missionary and the other religious units, worship buildings). The panel leaves them out of its build lists with `not row.MustPurchase`, so we do too and list them under "FAITH PURCHASE ONLY".
+- `GetPurchaseCost(goldIndex, hash)` returns a number for any item. The panel only offers a gold price when `row.PurchaseYield == "YIELD_GOLD"`.
+
+The exclusion test (`CanStartCommand(..., true, params, false)`) decides whether an item is shown at all; it passed for a Trader with the trade route capacity full and for a Settler in a population 1 city. The strict test (`CanStartCommand(..., false, params, true)`) decides whether it can be bought now, with reasons in `results[CityCommandResults.FAILURE_REASONS]`. The faith-only table shows those reasons. Seen live on 2026-12-02: "Your Civilization needs more Trade Route capacity." for the Trader and "This city needs at least 2 Population." for the Settler. An item that is only unaffordable fails the strict test with no reason, so `cities.lua` compares the cost with the faith balance itself.
+
+The `PurchaseYield` rule also removed the gold cost we used to show for Ancient Walls (160): `BUILDING_WALLS` has no gold purchase yield, so it cannot be bought with gold.
 
 ### Civ and leader unique abilities
 
