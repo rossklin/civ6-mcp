@@ -287,7 +287,8 @@ for i, c in Players[me]:GetCities():Members() do
             if d >= 1 and d <= 3 then
                 local pu = Map.GetUnitsAt(tx, ty)
                 if pu then for other in pu:Units() do
-                    if other:GetOwner() ~= me then
+                    -- Skip units we cannot see (stealth), as the map does.
+                    if other:GetOwner() ~= me and PlayersVisibility[me]:IsUnitVisible(other) then
                         local eInfo = GameInfo.Units[other:GetType()]
                         local eName = eInfo and eInfo.UnitType or "UNKNOWN"
                         local eHP = other:GetMaxDamage() - other:GetDamage()

@@ -290,6 +290,15 @@ class GameState:
                         lq.build_describe_tiles_query(new_tiles + unit_tiles)
                     )
                     described = lq.parse_described_tiles(desc_lines)
+                    # The diff runs in GameCore, which has no IsUnitVisible,
+                    # so it also reports tiles whose only foreign unit is one
+                    # we cannot see (stealth). The describing query does
+                    # filter those; drop a tile it shows no foreign unit on.
+                    unit_tiles = [
+                        xy
+                        for xy in unit_tiles
+                        if xy not in described or "**[" in described[xy]
+                    ]
                     result += _format_move_visibility(new_tiles, unit_tiles, described)
                 if new_tiles and self.spatial is not None:
                     now_match = re.search(r"now_at:(\d+),(\d+)", result)

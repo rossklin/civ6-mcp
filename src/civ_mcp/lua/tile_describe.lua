@@ -23,33 +23,39 @@ local function strip(s, prefix)
     return (s:gsub(prefix, ""))
 end
 
--- Build enemy unit lookup table (avoid O(tiles*players*units))
+-- Build enemy unit lookup table (avoid O(tiles*players*units)).
+-- Units the local player cannot see (stealth units such as submarines) are
+-- left out with the game's own test, PlayersVisibility:IsUnitVisible
+-- (MapSearchPanel.lua, WorldInput.lua). describeTile additionally requires
+-- the tile itself to be visible before it shows a unit.
 local enemyLookup = {}
+local function addEnemyUnit(i, u)
+    if not vis:IsUnitVisible(u) then return end
+    local key = u:GetX() .. "," .. u:GetY()
+    local entry = GameInfo.Units[u:GetType()]
+    local ut = entry and entry.UnitType or "UNKNOWN"
+    local label = ""
+    if i == 63 then label = "Barbarian"
+    else
+        local oCfg = PlayerConfigurations[i]
+        if oCfg then
+            label = Locale.Lookup(oCfg:GetCivilizationShortDescription())
+        end
+    end
+    local hp = u:GetMaxDamage() - u:GetDamage()
+    local maxHp = u:GetMaxDamage()
+    local val = label .. " " .. strip(ut, "UNIT_") .. "(" .. hp .. "/" .. maxHp .. "hp)"
+    if enemyLookup[key] then
+        enemyLookup[key] = enemyLookup[key] .. ", " .. val
+    else
+        enemyLookup[key] = val
+    end
+end
 for i = 0, 63 do
     if i ~= me and Players[i] and Players[i]:IsAlive() then
         local units = Players[i]:GetUnits()
         if units then
-            for _, u in units:Members() do
-                local key = u:GetX() .. "," .. u:GetY()
-                local entry = GameInfo.Units[u:GetType()]
-                local ut = entry and entry.UnitType or "UNKNOWN"
-                local label = ""
-                if i == 63 then label = "Barbarian"
-                else
-                    local oCfg = PlayerConfigurations[i]
-                    if oCfg then
-                        label = Locale.Lookup(oCfg:GetCivilizationShortDescription())
-                    end
-                end
-                local hp = u:GetMaxDamage() - u:GetDamage()
-                local maxHp = u:GetMaxDamage()
-                local val = label .. " " .. strip(ut, "UNIT_") .. "(" .. hp .. "/" .. maxHp .. "hp)"
-                if enemyLookup[key] then
-                    enemyLookup[key] = enemyLookup[key] .. ", " .. val
-                else
-                    enemyLookup[key] = val
-                end
-            end
+            for _, u in units:Members() do addEnemyUnit(i, u) end
         end
     end
 end
