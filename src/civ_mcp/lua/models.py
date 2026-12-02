@@ -312,6 +312,10 @@ class UnitInfo:
     # Destination of a queued multi-turn move (the unit keeps walking there
     # at end of turn), None when nothing is queued.
     queued_destination: tuple[int, int] | None = None
+    # Name of the city-state this unit is levied from ("" when it is our own)
+    # and the turns left until the levy ends and the unit goes back.
+    levied_from: str = ""
+    levy_turns_left: int | None = None
     formation_linked_to: int | None = (
         None  # unit_id of the other unit in the formation, if any
     )
@@ -707,6 +711,10 @@ class CityStateInfo:
     suzerain_id: int  # player ID of suzerain (-1 = none)
     suzerain_name: str  # "None" or civ name
     can_send_envoy: bool
+    at_war: bool = False  # we are at war with it
+    can_levy: bool = False  # levy_military is possible right now
+    levy_cost: int = -1  # gold cost of levying its military, -1 = unknown
+    levy_turns_left: int = -1  # turns left on a running levy, -1 = none
 
 
 @dataclass

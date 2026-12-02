@@ -793,6 +793,22 @@ class GameState:
                 request_items=[{"type": "AGREEMENT", "subtype": "OPEN_BORDERS"}],
             )
         is_war = action.endswith("_WAR") and action.startswith("DECLARE_")
+
+        # City-states take no diplomacy session: the game sends them a plain
+        # player operation, and only a surprise war exists for them.
+        kind, detail = await self._player_kind(other_player_id)
+        if kind == "CITY_STATE":
+            if action != "DECLARE_SURPRISE_WAR":
+                return (
+                    f"Error: NOT_FOR_CITY_STATES|{action} cannot be used on a "
+                    f"city-state ({detail}). Toward a city-state you can use "
+                    "send_diplomatic_action with DECLARE_SURPRISE_WAR, "
+                    "propose_peace, send_envoy and levy_military."
+                )
+            return await self._city_state_war(other_player_id)
+        if kind != "MAJOR":
+            return f"Error: INVALID_TARGET|{detail}"
+
         lua = lq.build_send_diplo_action(other_player_id, action)
         lines = await self.conn.execute_write(lua)
         result = _action_result(lines)
@@ -1082,7 +1098,142 @@ class GameState:
         asyncio.create_task(self._cleanup_diplo_screen())
         return result
 
+    # ------------------------------------------------------------------
+    # City-state operations (InGame context). City-states take plain player
+    # operations, not diplomacy sessions; a request's effect only shows on a
+    # later round-trip, so each one is confirmed by polling the state.
+    # ------------------------------------------------------------------
+
+    async def _player_kind(self, player_id: int) -> tuple[str, str]:
+        """Classify a player: ``("MAJOR", "")``, ``("CITY_STATE", name)`` or
+        ``("OTHER", reason)`` (unknown, unmet, ourselves, free cities,
+        barbarians)."""
+        lines = await self.conn.execute_write(
+            lq.build_city_state_op(player_id, "KIND")
+        )
+        for line in lines:
+            if line.startswith("KIND|"):
+                parts = line.split("|", 2)
+                return parts[1], parts[2] if len(parts) > 2 else ""
+            if line.startswith("ERR:"):
+                log.warning("player kind query failed: %s", line)
+                return "OTHER", line[4:]
+        log.warning("player kind query returned no KIND line: %r", lines)
+        return "OTHER", f"could not classify player {player_id}"
+
+    async def _city_state_request(self, player_id: int, op: str) -> str:
+        """Send one city-state operation; returns the rendered result line
+        (``"..._REQUESTED|name|..."`` or ``"Error: ..."``)."""
+        lines = await self.conn.execute_write(
+            lq.build_city_state_op(player_id, op)
+        )
+        for line in lines:
+            if line.startswith("KIND|"):
+                # The op was sent for a player that is not a city-state.
+                parts = line.split("|", 2)
+                why = parts[2] if len(parts) > 2 else "it is a major civilization"
+                return f"Error: NOT_A_CITY_STATE|Player {player_id}: {why}"
+        return _action_result(lines)
+
+    async def _await_city_state(self, player_id: int, done) -> "lq.CityStateState | None":
+        """Poll the city-state's state until ``done(state)`` holds.
+
+        Returns the last state read (check it again with ``done``), or None
+        when no read succeeded.
+        """
+        last = None
+        for _ in range(8):
+            await asyncio.sleep(0.25)
+            try:
+                lines = await self.conn.execute_write(
+                    lq.build_city_state_status(player_id)
+                )
+            except Exception:
+                log.warning("city-state status read failed", exc_info=True)
+                continue
+            state = lq.parse_city_state_status(lines)
+            if state.error or not state.seen:
+                log.warning("city-state status query: %s", state.error or lines)
+                continue
+            last = state
+            if done(state):
+                break
+        return last
+
+    async def levy_military(self, city_state_player_id: int) -> str:
+        """Levy a city-state's military: pay gold to control its military
+        units for a number of turns. Only its suzerain can."""
+        result = await self._city_state_request(city_state_player_id, "LEVY")
+        if not result.startswith("LEVY_REQUESTED|"):
+            return result
+        parts = result.split("|")
+        name = parts[1]
+        cost = parts[2] if len(parts) > 2 else "?"
+        turns = parts[3] if len(parts) > 3 else "?"
+        state = await self._await_city_state(
+            city_state_player_id, lambda s: s.levy_counter >= 0
+        )
+        if state is None:
+            return (
+                f"Error: LEVY_UNCONFIRMED|The levy of {name} was requested "
+                "but its state could not be read back. Check the City-States "
+                "section of get_full_game_state."
+            )
+        if state.levy_counter < 0:
+            log.warning("levy of player %d did not take effect", city_state_player_id)
+            return (
+                f"Error: LEVY_FAILED|The game did not start the levy of "
+                f"{name}; no gold was spent as far as the game reports "
+                f"(gold now {state.gold})."
+            )
+        units = "".join(
+            f"\n  {utype} [id:{uid}] at ({x},{y})"
+            for uid, utype, x, y in state.levied_units
+        )
+        return (
+            f"LEVIED|{name}'s military is yours for {turns} turns, for {cost} "
+            f"gold (gold now {state.gold}). The units cannot move this turn. "
+            f"{len(state.levied_units)} unit(s):{units}"
+        )
+
+    async def _city_state_war(self, city_state_player_id: int) -> str:
+        result = await self._city_state_request(city_state_player_id, "WAR")
+        if not result.startswith("WAR_REQUESTED|"):
+            return result
+        name = result.split("|", 1)[1]
+        state = await self._await_city_state(
+            city_state_player_id, lambda s: s.at_war
+        )
+        if state is not None and state.at_war:
+            return f"WAR_DECLARED|Surprise war on the city-state {name} — now at war"
+        log.warning("war on city-state %d did not take effect", city_state_player_id)
+        return (
+            f"Error: WAR_NOT_DECLARED|War on {name} was requested but the "
+            "game does not report a state of war."
+        )
+
+    async def _city_state_peace(self, city_state_player_id: int) -> str:
+        result = await self._city_state_request(city_state_player_id, "PEACE")
+        if not result.startswith("PEACE_REQUESTED|"):
+            return result
+        name = result.split("|", 1)[1]
+        state = await self._await_city_state(
+            city_state_player_id, lambda s: not s.at_war
+        )
+        if state is not None and not state.at_war:
+            return f"ACCEPTED|Peace established with the city-state {name}"
+        log.warning("peace with city-state %d did not take effect", city_state_player_id)
+        return (
+            f"Error: PEACE_NOT_MADE|Peace with {name} was requested but the "
+            "game still reports a state of war."
+        )
+
     async def propose_peace(self, other_player_id: int) -> str:
+        kind, detail = await self._player_kind(other_player_id)
+        if kind == "CITY_STATE":
+            return await self._city_state_peace(other_player_id)
+        if kind != "MAJOR":
+            return f"Error: INVALID_TARGET|{detail}"
         lua = lq.build_propose_peace(other_player_id)
         lines = await self.conn.execute_write(lua)
         result = _action_result(lines)

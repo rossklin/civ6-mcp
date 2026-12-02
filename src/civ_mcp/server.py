@@ -2418,7 +2418,7 @@ async def execute_commands(ctx: Context, commands_json: str) -> str:
             # Governance
             "set_policies", "change_government", "appoint_governor",
             "assign_governor", "promote_governor", "send_envoy",
-            "choose_dedication",
+            "levy_military", "choose_dedication",
             # Religion & Great People
             "choose_pantheon", "found_religion", "recruit_great_person",
             "patronize_great_person", "reject_great_person",

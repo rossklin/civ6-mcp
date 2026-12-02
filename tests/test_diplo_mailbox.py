@@ -740,7 +740,17 @@ def _zero_ai_answer_timings(monkeypatch):
 
 class TestSendResponseableToUnmanagedAI:
     def _gs(self, conn):
-        return game_state.GameState(conn)
+        gs = game_state.GameState(conn)
+
+        # The target in these tests is a major civ. send_diplomatic_action
+        # first asks the game what kind of player it is (city-states take a
+        # different path); answer that here so the scripted writes below
+        # stay the session recipe only.
+        async def _major(player_id):
+            return "MAJOR", ""
+
+        gs._player_kind = _major
+        return gs
 
     def test_accepted_flips_validity_and_tears_down(self, monkeypatch):
         """Open-only chunk (native button equivalent) → validity-flip poll →

@@ -167,6 +167,164 @@ class TestSharedBeliefHelpers:
         assert "mcpTakenBeliefs()" in build_religion_beliefs_query()
 
 
+class TestCityStateOps:
+    def test_op_template_is_filled(self):
+        import pytest
+
+        from civ_mcp.lua.governance import (
+            build_city_state_op,
+            build_city_state_status,
+        )
+
+        for op in ("KIND", "LEVY", "WAR", "PEACE"):
+            lua = build_city_state_op(4, op)
+            assert "local target = 4" in lua
+            assert f'local op = "{op}"' in lua
+            assert "__MCP_" not in lua
+        assert "__MCP_" not in build_city_state_status(4)
+        with pytest.raises(ValueError):
+            build_city_state_op(4, "RAZE")
+
+    def test_status_parse(self):
+        from civ_mcp.lua.governance import parse_city_state_status
+
+        state = parse_city_state_status(
+            [
+                "CSSTATE|0|0|15|124",
+                "LEVIED|2293782|UNIT_ARCHER|16|10",
+                "LEVIED|bad|UNIT_WARRIOR|1|2",
+            ]
+        )
+        assert state.seen and not state.at_war
+        assert (state.levy_counter, state.levy_limit, state.gold) == (0, 15, 124)
+        assert state.levied_units == [(2293782, "UNIT_ARCHER", 16, 10)]
+
+    def test_city_states_section_shows_levy_and_war(self):
+        from civ_mcp.lua.governance import parse_city_states_response
+
+        status = parse_city_states_response(
+            [
+                "TOKENS|0",
+                "CS|3|Cardiff|Industrial|3|-1|None|0|1|0|76|-1",
+                "CS|4|Nalanda|Scientific|4|1|Sumeria|0|0|1|45|-1",
+                "CS|5|Geneva|Scientific|6|1|Sumeria|0|0|0|45|12",
+                "CS|6|Old|Trade|1|-1|None|0",
+            ]
+        )
+        text = nr.narrate_city_states(status)
+        assert "Cardiff (Industrial) — 3 envoys [AT WAR with us] [player 3]" in text
+        assert "[can levy military: 45 gold] [player 4]" in text
+        assert "[military levied, 12 turns left] [player 5]" in text
+        assert "Old (Trade) — 1 envoys [player 6]" in text
+        assert "levy_military(city_state_player_id)" in text
+
+    class _Conn:
+        """Answers execute_write from a queue of line lists."""
+
+        def __init__(self, *scripts):
+            self.scripts = [list(s) for s in scripts]
+            self.calls: list[str] = []
+
+        async def execute_write(self, lua, *args, **kwargs):
+            self.calls.append(lua)
+            return self.scripts.pop(0) if self.scripts else []
+
+    def _gs(self, conn, monkeypatch):
+        import asyncio
+
+        from civ_mcp import game_state
+
+        async def _no_sleep(_seconds):
+            return None
+
+        monkeypatch.setattr(asyncio, "sleep", _no_sleep)
+        return game_state.GameState(conn)
+
+    def test_levy_reports_units(self, monkeypatch):
+        import asyncio
+
+        conn = self._Conn(
+            ["OK:LEVY_REQUESTED|Nalanda|45|15"],
+            ["CSSTATE|0|-1|15|169"],  # not landed yet
+            ["CSSTATE|0|0|15|124", "LEVIED|2293782|UNIT_ARCHER|16|10"],
+        )
+        run = asyncio.new_event_loop().run_until_complete
+        result = run(self._gs(conn, monkeypatch).levy_military(4))
+        assert result.startswith("LEVIED|Nalanda's military is yours for 15 turns, for 45 gold")
+        assert "UNIT_ARCHER [id:2293782] at (16,10)" in result
+
+    def test_levy_error_is_passed_on(self, monkeypatch):
+        import asyncio
+
+        conn = self._Conn(["ERR:NOT_SUZERAIN|Only the suzerain can levy Cardiff's military, and you are not its suzerain."])
+        run = asyncio.new_event_loop().run_until_complete
+        result = run(self._gs(conn, monkeypatch).levy_military(3))
+        assert result.startswith("Error: NOT_SUZERAIN|")
+        assert len(conn.calls) == 1
+
+    def test_war_on_city_state_uses_operation_and_confirms(self, monkeypatch):
+        import asyncio
+
+        conn = self._Conn(
+            ["KIND|CITY_STATE|Cardiff"],
+            ["OK:WAR_REQUESTED|Cardiff"],
+            ["CSSTATE|1|-1|15|124"],
+        )
+        run = asyncio.new_event_loop().run_until_complete
+        result = run(
+            self._gs(conn, monkeypatch).send_diplomatic_action(3, "DECLARE_SURPRISE_WAR")
+        )
+        assert result.startswith("WAR_DECLARED|Surprise war on the city-state Cardiff")
+        assert "RequestSession" not in "".join(conn.calls)
+
+    def test_other_actions_are_refused_for_city_states(self, monkeypatch):
+        import asyncio
+
+        run = asyncio.new_event_loop().run_until_complete
+        for action in ("DECLARE_FORMAL_WAR", "DENOUNCE", "DIPLOMATIC_DELEGATION"):
+            conn = self._Conn(["KIND|CITY_STATE|Cardiff"])
+            result = run(self._gs(conn, monkeypatch).send_diplomatic_action(3, action))
+            assert result.startswith("Error: NOT_FOR_CITY_STATES|"), action
+            assert len(conn.calls) == 1
+
+    def test_unconfirmed_war_is_an_error(self, monkeypatch):
+        import asyncio
+
+        conn = self._Conn(["KIND|CITY_STATE|Cardiff"], ["OK:WAR_REQUESTED|Cardiff"])
+        run = asyncio.new_event_loop().run_until_complete
+        result = run(
+            self._gs(conn, monkeypatch).send_diplomatic_action(3, "DECLARE_SURPRISE_WAR")
+        )
+        assert result.startswith("Error: WAR_NOT_DECLARED|")
+
+    def test_peace_with_city_state(self, monkeypatch):
+        import asyncio
+
+        conn = self._Conn(
+            ["KIND|CITY_STATE|Cardiff"],
+            ["OK:PEACE_REQUESTED|Cardiff"],
+            ["CSSTATE|0|-1|15|124"],
+        )
+        run = asyncio.new_event_loop().run_until_complete
+        result = run(self._gs(conn, monkeypatch).propose_peace(3))
+        assert result == "ACCEPTED|Peace established with the city-state Cardiff"
+
+    def test_levied_unit_is_marked(self):
+        from civ_mcp.lua.units import parse_units_response
+
+        line = (
+            "2293782|Archer|UNIT_ARCHER|16,10|0/2|100/100|15|25|0||0|0||0|||"
+            "|Nalanda~15"
+        )
+        own = "131073|Warrior|UNIT_WARRIOR|8,8|2/2|100/100|20|0|0||0|0||0||||"
+        units = parse_units_response([line, own])
+        assert units[0].levied_from == "Nalanda" and units[0].levy_turns_left == 15
+        assert units[1].levied_from == ""
+        text = nr.narrate_units(units)
+        assert "[LEVIED from Nalanda, 15 turns left]" in text
+        assert text.count("LEVIED") == 1
+
+
 class TestForeignUnitsSection:
     def test_section_follows_units(self):
         text = narrate_full_state(

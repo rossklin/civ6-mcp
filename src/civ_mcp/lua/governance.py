@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import logging
+from dataclasses import dataclass, field
+
 from civ_mcp.lua._helpers import (
     SENTINEL,
     _bail,
@@ -16,6 +19,8 @@ from civ_mcp.lua.models import (
     DedicationStatus,
     EnvoyStatus,
 )
+
+log = logging.getLogger(__name__)
 
 
 def build_policies_query(slots_only: bool = False) -> str:
@@ -214,11 +219,93 @@ for i = 0, 61 do
             if sCfg then suzName = Locale.Lookup(sCfg:GetCivilizationShortDescription()) end
         end
         local canSend = pInfluence:CanGiveTokensToPlayer(i) and "1" or "0"
-        print("CS|" .. i .. "|" .. name:gsub("|","/") .. "|" .. csType .. "|" .. envoys .. "|" .. suzID .. "|" .. suzName:gsub("|","/") .. "|" .. canSend)
+        -- War and levy state, as the game's CityStates.lua reads them.
+        -- levyLeft is the turns left on a running levy, -1 when none runs.
+        local atWar, canLevy, levyCost, levyLeft = "0", "0", -1, -1
+        local okLevy, errLevy = pcall(function()
+            atWar = pDiplo:IsAtWarWith(i) and "1" or "0"
+            canLevy = pInfluence:CanLevyMilitary(i) and "1" or "0"
+            levyCost = pInfluence:GetLevyMilitaryCost(i)
+            local counter = csInfluence:GetLevyTurnCounter()
+            if counter ~= nil and counter >= 0 then
+                levyLeft = csInfluence:GetLevyTurnLimit() - counter
+            end
+        end)
+        if not okLevy then print("WARN|levy lookup failed for player " .. i .. ": " .. tostring(errLevy):gsub("|", "/")) end
+        print("CS|" .. i .. "|" .. name:gsub("|","/") .. "|" .. csType .. "|" .. envoys .. "|" .. suzID .. "|" .. suzName:gsub("|","/") .. "|" .. canSend .. "|" .. atWar .. "|" .. canLevy .. "|" .. levyCost .. "|" .. levyLeft)
     end
 end
 print("{SENTINEL}")
 """.replace("{SENTINEL}", SENTINEL)
+
+
+CITY_STATE_OPS = ("KIND", "LEVY", "WAR", "PEACE")
+
+
+def build_city_state_op(player_id: int, op: str) -> str:
+    """InGame context: one city-state operation, or a player classification.
+
+    ``op`` is ``KIND`` (is this player a major civ, a city-state or neither),
+    ``LEVY`` (levy its military), ``WAR`` (declare war) or ``PEACE`` (make
+    peace). City-states take plain player operations, not diplomacy
+    sessions; see ``city_state_op.lua`` for the operations and the output
+    lines. The request's effect is confirmed with
+    :func:`build_city_state_status` on a later round-trip.
+    """
+    if op not in CITY_STATE_OPS:
+        raise ValueError(f"Unknown city-state op: {op!r}")
+    return (
+        load_lua_template("city_state_op.lua")
+        .replace("__MCP_PLAYER_ID__", str(int(player_id)))
+        .replace("__MCP_OP__", op)
+        .replace("__MCP_SENTINEL_TAG__", SENTINEL)
+    )
+
+
+def build_city_state_status(player_id: int) -> str:
+    """InGame context: war state, levy state and levied units for one
+    city-state (``city_state_status.lua``)."""
+    return (
+        load_lua_template("city_state_status.lua")
+        .replace("__MCP_PLAYER_ID__", str(int(player_id)))
+        .replace("__MCP_SENTINEL_TAG__", SENTINEL)
+    )
+
+
+@dataclass
+class CityStateState:
+    """Parsed output of :func:`build_city_state_status`."""
+
+    at_war: bool = False
+    levy_counter: int = -1  # -1 = no levy running
+    levy_limit: int = 0
+    gold: int = 0
+    # (unit id, unit type, x, y) of our units levied from the city-state
+    levied_units: list[tuple[int, str, int, int]] = field(default_factory=list)
+    error: str = ""
+    seen: bool = False  # a CSSTATE line was parsed
+
+
+def parse_city_state_status(lines: list[str]) -> CityStateState:
+    state = CityStateState()
+    for line in lines:
+        parts = line.split("|")
+        try:
+            if line.startswith("CSSTATE|") and len(parts) >= 5:
+                state.at_war = parts[1] == "1"
+                state.levy_counter = int(float(parts[2]))
+                state.levy_limit = int(float(parts[3]))
+                state.gold = int(float(parts[4]))
+                state.seen = True
+            elif line.startswith("LEVIED|") and len(parts) >= 5:
+                state.levied_units.append(
+                    (int(parts[1]), parts[2], int(parts[3]), int(parts[4]))
+                )
+            elif line.startswith("ERR:"):
+                state.error = line[4:]
+        except ValueError:
+            log.warning("parse_city_state_status: malformed line: %s", line)
+    return state
 
 
 def build_send_envoy(city_state_player_id: int) -> str:
@@ -333,8 +420,14 @@ def parse_city_states_response(lines: list[str]) -> EnvoyStatus:
                         suzerain_id=int(parts[5]),
                         suzerain_name=parts[6],
                         can_send_envoy=parts[7] == "1",
+                        at_war=len(parts) > 8 and parts[8] == "1",
+                        can_levy=len(parts) > 9 and parts[9] == "1",
+                        levy_cost=_int(parts[10]) if len(parts) > 10 else -1,
+                        levy_turns_left=_int(parts[11]) if len(parts) > 11 else -1,
                     )
                 )
+        elif line.startswith("WARN|"):
+            log.warning("city-states query: %s", line[5:])
 
     return EnvoyStatus(tokens_available=tokens, city_states=city_states)
 

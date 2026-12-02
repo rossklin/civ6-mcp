@@ -128,6 +128,7 @@ Governance:
 - `{"action": "assign_governor", "params": {"governor_type": "GOVERNOR_THE_CARDINAL", "city_id": 3}}`
 - `{"action": "promote_governor", "params": {"governor_type": "GOVERNOR_THE_CARDINAL", "promotion_type": "PROMOTION_..."}}`
 - `{"action": "send_envoy", "params": {"city_state_player_id": 5}}`
+- `{"action": "levy_military", "params": {"city_state_player_id": 5}}` — pay gold to take control of a city-state's military units for a number of turns. Only its suzerain can; the City-States section shows `[can levy military: N gold]` when it is possible. The result lists the units you gained with their ids; they cannot move on the turn they are levied.
 - `{"action": "choose_dedication", "params": {"dedication_index": 0}}`
 
 Religion & Great People:
@@ -334,6 +335,11 @@ tool for replying to an AI leader dialogue — do not look for one.
 1 envoy => +1 yield per corresponding level 1 building (eg library for science)
 3 envoys => +2 yield per corresponding level 2 building (eg university for science)
 6 envoys => +3 yield per corresponding level 3 building (eg research lab for science)
+
+Other actions toward a city-state, all taking its player id from the City-States section:
+- Levy its military (suzerain only): `{"action": "levy_military", "params": {"city_state_player_id": 5}}`. Levied units show `[LEVIED from <city-state>, N turns left]` in the Units section and go back when the levy ends.
+- Declare war: `{"action": "send_diplomatic_action", "params": {"other_player_id": 5, "action": "DECLARE_SURPRISE_WAR"}}`. A surprise war is the only kind of war against a city-state, and the other diplomatic actions (delegation, friendship, denounce, ...) do not exist for city-states. Declaring war removes all the envoys you have sent to that city-state.
+- Make peace: `{"action": "propose_peace", "params": {"other_player_id": 5}}`. It takes effect at once; it is refused for some turns after war is declared.
 
 ## Production & Research
 

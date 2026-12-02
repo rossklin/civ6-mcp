@@ -430,7 +430,25 @@ for i, u in Players[id]:GetUnits():Members() do
                 end
             end
         end)
-        print(uid .. "|" .. nm .. "|" .. ut .. "|" .. x .. "," .. y .. "|" .. u:GetMovesRemaining() .. "/" .. u:GetMaxMoves() .. "|" .. (u:GetMaxDamage() - u:GetDamage()) .. "/" .. u:GetMaxDamage() .. "|" .. cs .. "|" .. rs .. "|" .. charges .. "|" .. targets .. "|" .. promo .. "|" .. canUp .. "|" .. upName .. "|" .. upCost .. "|" .. validImps .. "|" .. relName .. "|" .. queued)
+        -- Levied from a city-state: the unit's original owner is a
+        -- city-state whose levy is running (live-verified T42: a levied
+        -- unit keeps GetOriginalOwner() = the city-state, and the
+        -- city-state's GetLevyTurnCounter() is >= 0 while the levy lasts).
+        -- Emitted as "<city-state name>~<turns left>", empty otherwise.
+        local levied = ""
+        local okLevy, errLevy = pcall(function()
+            local orig = u:GetOriginalOwner()
+            if orig == nil or orig == id or orig < 0 or orig >= 62 then return end
+            local op = Players[orig]
+            if op == nil or op:IsMajor() then return end
+            local oi = op:GetInfluence()
+            local counter = oi:GetLevyTurnCounter()
+            if counter == nil or counter < 0 then return end
+            local csName = Locale.Lookup(PlayerConfigurations[orig]:GetCivilizationShortDescription()):gsub("[|~]", "/")
+            levied = csName .. "~" .. (oi:GetLevyTurnLimit() - counter)
+        end)
+        if not okLevy then levied = "?~" .. tostring(errLevy):gsub("[|~]", "/") end
+        print(uid .. "|" .. nm .. "|" .. ut .. "|" .. x .. "," .. y .. "|" .. u:GetMovesRemaining() .. "/" .. u:GetMaxMoves() .. "|" .. (u:GetMaxDamage() - u:GetDamage()) .. "/" .. u:GetMaxDamage() .. "|" .. cs .. "|" .. rs .. "|" .. charges .. "|" .. targets .. "|" .. promo .. "|" .. canUp .. "|" .. upName .. "|" .. upCost .. "|" .. validImps .. "|" .. relName .. "|" .. queued .. "|" .. levied)
         -- Track tile occupancy + formation state (checked via game API, not heuristic)
         local key = x .. "," .. y
         if not tileUnits[key] then tileUnits[key] = {} end

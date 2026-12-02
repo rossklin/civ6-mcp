@@ -138,6 +138,31 @@ Only the DAV-context `Close()` global releases the input block. `handoff.build_d
 
 The agent-facing `get_diplomacy_sessions`, `diplomacy_respond` and `respond_to_deal` tools were removed. The methods are internal.
 
+### City-states take player operations, not sessions
+
+Read from the game's `CityStates.lua` and `DeclareWarPopup.lua` and verified live at T42 on 2026-12-02 (Sumeria, suzerain of Nalanda).
+
+`DeclareWarPopup.DeclareWar` only opens a session when the target's `GetCivilizationLevelTypeID()` is `CIVILIZATION_LEVEL_FULL_CIV`. For a city-state the game sends a player operation instead, and so do we (`city_state_op.lua`):
+
+| Action | Operation | Parameters | Gate |
+|---|---|---|---|
+| Levy military | `PlayerOperations.LEVY_MILITARY` | `PARAM_PLAYER_ONE` = city-state | `Players[me]:GetInfluence():CanLevyMilitary(cs)` |
+| Declare war | `PlayerOperations.DIPLOMACY_DECLARE_WAR` | `PARAM_PLAYER_ONE` = us, `PARAM_PLAYER_TWO` = city-state | `GetDiplomacy():CanDeclareWarOn(cs)` |
+| Make peace | `PlayerOperations.DIPLOMACY_MAKE_PEACE` | same two | `IsAtWarWith(cs)` and `CanMakePeaceWith(cs)` |
+
+Observed:
+
+- **Levy.** Cost came from `GetInfluence():GetLevyMilitaryCost(cs)` (45 gold) and was charged. The city-state's `GetInfluence():GetLevyTurnCounter()` went from -1 to 0, with `GetLevyTurnLimit()` 15. Its four military units became ours with new unit ids and 0 moves; its trader stayed. A levied unit keeps `GetOriginalOwner()` = the city-state, which is how `units.lua` marks it.
+- **War.** `IsAtWarWith` turned true, no session was opened, and relations with the major civs did not change. Our envoys at the city-state dropped from 3 to 0.
+- **Peace.** Not yet verified: right after the declaration `CanMakePeaceWith` is false, and `propose_peace` reports that as `CANNOT_MAKE_PEACE`.
+- **Through the commands.** `levy_military` and `send_diplomatic_action` with `DECLARE_SURPRISE_WAR` were then run through `execute_commands` on a reloaded save and gave the same results, with the City-States and Units sections showing the levy and the war.
+- **Both requests land on a later round-trip**, like every player operation. `game_state` polls `city_state_status.lua` to confirm.
+- **`CanMakePeaceWith` is true while at peace**, so it only means something together with `IsAtWarWith`.
+- **`CanDeclareWarOn` is true for a city-state we are suzerain of.**
+- **Player 62 (free cities) is a non-major that is not a city-state.** It reports as already at war with us. The city-state code excludes ids 62 and 63.
+
+The typed wars (formal, holy, ...) exist only as session strings, and the operation carries no war type, so wars on major civs stay on the session path. `Players[a]:GetDiplomacy():DeclareWarOn(b, warType, true)` is used by scenario scripts in the simulation context; it was not tried, since it likely bypasses the rule checks.
+
 ### Deal item durations
 
 Read from the game's `DiplomacyDealView.lua` on 2026-11-28. Not live-verified.

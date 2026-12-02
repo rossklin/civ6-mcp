@@ -902,6 +902,19 @@ def parse_units_response(lines: list[str]) -> list[UnitInfo]:
         if len(parts) > 16 and "," in parts[16]:
             qx, qy = parts[16].split(",")
             queued_destination = (int(qx), int(qy))
+        # parts[17]: "<city-state name>~<turns left>" for a levied unit
+        levied_from = ""
+        levy_turns_left: int | None = None
+        if len(parts) > 17 and "~" in parts[17]:
+            levied_from, _, turns_raw = parts[17].partition("~")
+            try:
+                levy_turns_left = int(float(turns_raw))
+            except ValueError:
+                # units.lua reports a failed levy lookup as "?~<error>"
+                log.warning(
+                    "levy lookup failed for unit %s: %s", parts[0], turns_raw
+                )
+                levied_from = ""
         fm = formations.get(int(parts[0]))
         units.append(
             UnitInfo(
@@ -926,6 +939,8 @@ def parse_units_response(lines: list[str]) -> list[UnitInfo]:
                 available_actions=actions.get(int(parts[0]), []),
                 religion=religion,
                 queued_destination=queued_destination,
+                levied_from=levied_from,
+                levy_turns_left=levy_turns_left,
                 formation_linked_to=fm[0] if fm else None,
                 formation_linked_type=fm[1] if fm else "",
             )

@@ -264,6 +264,15 @@ def narrate_units(
             qx, qy = u.queued_destination
             queued_flag = f" [MOVING TO ({qx},{qy})]"
         charges = f" charges:{u.build_charges}" if u.build_charges > 0 else ""
+        # A unit levied from a city-state goes back when the levy ends.
+        levy_flag = ""
+        if u.levied_from:
+            left = (
+                f", {u.levy_turns_left} turns left"
+                if u.levy_turns_left is not None
+                else ""
+            )
+            levy_flag = f" [LEVIED from {u.levied_from}{left}]"
         religion_flag = ""
         if u.religion:
             short = u.religion.replace("RELIGION_", "")
@@ -279,7 +288,7 @@ def narrate_units(
         )
         lines.append(
             f"  {u.name} ({u.unit_type}) at ({u.x},{u.y}) —{strength} "
-            f"moves {moves_disp}{charges}{religion_flag}{status}{route_flag}{queued_flag}{promo_flag}{upgrade_flag} "
+            f"moves {moves_disp}{charges}{religion_flag}{status}{route_flag}{queued_flag}{levy_flag}{promo_flag}{upgrade_flag} "
             f"[id:{u.unit_id}]"
         )
         if u.formation_linked_to is not None:
@@ -642,11 +651,22 @@ def narrate_city_states(status: lq.EnvoyStatus) -> str:
                 if cs.can_send_envoy and status.tokens_available > 0
                 else ""
             )
+            war = " [AT WAR with us]" if cs.at_war else ""
+            levy = ""
+            if cs.levy_turns_left >= 0:
+                levy = f" [military levied, {cs.levy_turns_left} turns left]"
+            elif cs.can_levy:
+                levy = f" [can levy military: {cs.levy_cost} gold]"
             lines.append(
-                f"  {cs.name} ({cs.city_state_type}) — {cs.envoys_sent} envoys{suz}{can} [player {cs.player_id}]"
+                f"  {cs.name} ({cs.city_state_type}) — {cs.envoys_sent} envoys{suz}{can}{war}{levy} [player {cs.player_id}]"
             )
     if status.tokens_available > 0:
         lines.append("\nUse send_envoy to send an envoy.")
+    if any(cs.can_levy for cs in status.city_states):
+        lines.append(
+            "Use levy_military(city_state_player_id) to take control of a"
+            " city-state's military units for a number of turns."
+        )
     return "\n".join(lines)
 
 
