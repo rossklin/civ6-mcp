@@ -379,6 +379,19 @@ for i = 0, 62 do
         end
     end
 end
+-- Every founded religion is tracked, also one that is the majority in no
+-- civilization yet (it used to be left out, which hid our own religion).
+local okS, errS = pcall(function()
+    local gameRel = Game.GetReligion()
+    for _, rel in ipairs(gameRel:GetReligions()) do
+        local r = GameInfo.Religions[rel.Religion]
+        if r and not r.Pantheon and gameRel:HasBeenFounded(rel.Religion) then
+            local rName = Locale.Lookup(r.Name)
+            relTotals[rName] = relTotals[rName] or 0
+        end
+    end
+end)
+if not okS then print("RWARN|victory tracker may omit religions with no majority: " .. tostring(errS):gsub("|", "/")) end
 for rName, count in pairs(relTotals) do
     print("RSUMMARY|" .. rName .. "|" .. count .. "|" .. nMajors)
 end

@@ -76,6 +76,21 @@ class TestReligionBeliefs:
         assert "Catholicism (founded by Rome)" in text
         assert "[Founder] Tithe: Gold per follower" in text
 
+    def test_tracker_lists_religion_with_no_majority(self):
+        rs = parse_religion_status_response(
+            [
+                "RSUMMARY|Zoroastrianism|0|3",
+                "RSUMMARY|Eastern Orthodoxy|1|3",
+                "RFOUNDED|1|Sumeria|Zoroastrianism|1",
+            ]
+        )
+        text = nr.narrate_religion_status(rs)
+        assert "\n\nReligious Victory Tracker:" in text
+        assert "Zoroastrianism: majority in 0/3 civilizations" in text
+        assert text.index("Eastern Orthodoxy: majority") < text.index(
+            "Zoroastrianism: majority"
+        )
+
     def test_status_warning_is_shown(self):
         rs = parse_religion_status_response(["RWARN|founded religions lookup failed: x"])
         assert "WARNING: founded religions lookup failed: x" in nr.narrate_religion_status(rs)

@@ -888,8 +888,10 @@ def narrate_religion_status(rs: lq.ReligionStatus) -> str:
         lines.append(f"WARNING: {w}")
     # Summary — religious victory proximity
     if rs.summary:
+        if lines:
+            lines.append("")
         lines.append("Religious Victory Tracker:")
-        for s in rs.summary:
+        for s in sorted(rs.summary, key=lambda s: -s.civs_with_majority):
             warning = ""
             if s.civs_with_majority >= s.total_majors:
                 warning = " !! VICTORY ACHIEVED"
