@@ -36,6 +36,18 @@ The game-over checks in `src/civ_mcp/lua/overview.py` use `Game.GetWinningTeam()
 
 Diplomacy session reads need the InGame context.
 
+### Unit lookups resolve an id by its low bits
+
+Verified at T85 on 2026-12-02, in both contexts. `UnitManager.GetUnit(me, 0)` (InGame) and `Players[me]:GetUnits():FindID(0)` (GameCore) returned the Hul'che whose real id is 589824, and `FindID(3)` returned the unit with id 655363. An id far out of range (999999) returned nil. So a wrong or stale id does not reliably give nil: it can return a different unit. An agent that passed `unit_id` 0 got `NO_MOVES` from a unit it had not meant.
+
+Every unit lookup therefore compares `unit:GetID()` with the requested id and reports `UNIT_NOT_FOUND` on a mismatch: `_lua_get_unit` and `_lua_get_unit_gamecore` in `lua/_helpers.py`, and the move, attack, unit action and pathing templates. Keep that check in any new lookup.
+
+### `PlayersVisibility:IsUnitVisible` exists only in InGame
+
+Verified at T85 on 2026-12-02. `PlayersVisibility[me]:IsUnitVisible(unit)` is a function in InGame and nil in GameCore. The game's UI uses it together with tile visibility to decide whether to show a foreign unit (`MapSearchPanel.lua`, `WorldInput.lua`). In the test game it agreed with tile visibility for all 37 foreign units; no stealth unit was present, so the filtering of an unseen unit is not yet observed.
+
+The Foreign Units section (`foreign_units.lua`), the map lines (`tile_describe.lua`) and the city attack targets (`cities.lua`) use it. The GameCore queries cannot: the threat scan (`build_threat_scan_query`) still goes by tile visibility alone, and `visibility_diff.lua` relies on `game_state.move_unit` dropping tiles that the InGame describer shows no foreign unit on.
+
 ### Player and city operations land asynchronously
 
 The effects of `UI.RequestPlayerOperation` and `CityManager.RequestOperation` are not visible in the same script round-trip. Verifying there gives false negatives. Verify on the following round-trip.
@@ -240,6 +252,16 @@ The fix is a per-tool annotation, with a hard ceiling of 500,000 characters:
 ### Which city a tile is allocated to
 
 `Cities.GetPlotPurchaseCity(plot)` returns the city a tile belongs to, or nil for an unowned tile. The native plot tooltip uses it (`PlotToolTip.lua`). Verified from InGame at T85 on 2026-11-30 for our own tiles and for foreign tiles, including cities still in fog. Only that city can place a district on the tile. Distance to the nearest city centre is not a substitute: the horses at (17,17) are nearer Coba's scan but belong to Uxmal. The map lines (`tile_describe.lua`) and the builder tasks query (`units.py`) both use this call.
+
+### Religions and their beliefs
+
+Verified from InGame at T85 on 2026-12-02. `Game.GetReligion():GetReligions()` returns one entry per founded religion with `Religion` (a `GameInfo.Religions` index), `Founder` (player id) and `Beliefs` (a list of `GameInfo.Beliefs` indices). The game's `ReligionScreen.lua` reads the same table. Pantheons were not in the list, although that screen guards against them with `GameInfo.Religions[...].Pantheon`; a player's pantheon comes from `Players[p]:GetReligion():GetPantheon()`.
+
+The shared helpers in `lua/religion_beliefs.lua` build the belief lines and the set of taken beliefs for both religion queries. Faith income per turn is `Players[p]:GetReligion():GetFaithYield()`.
+
+### Faith purchase costs
+
+Read from the game's `ProductionPanel.lua` on 2026-12-01 (`ComposeUnitForPurchase`, `ComposeBldgForPurchase`, `ComposeDistrictForPurchase`). An item is offered for faith when its `PurchaseYield` is `YIELD_FAITH` or `city:GetGold():IsUnitFaithPurchaseEnabled(hash)` / `IsBuildingFaithPurchaseEnabled(hash)` is true, and `CityManager.CanStartCommand(city, CityCommandTypes.PURCHASE, true, params, false)` passes. The cost is `city:GetGold():GetPurchaseCost(yieldIndex, hash, formation)` for units and without the formation for buildings and districts. `cities.lua` follows this. The calls ran without error at T85, but no city could buy anything with faith, so a real faith cost is not yet observed.
 
 ### Civ and leader unique abilities
 
