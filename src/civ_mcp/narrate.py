@@ -884,7 +884,6 @@ def narrate_religion_status(rs: lq.ReligionStatus) -> str:
             for b in rel.beliefs:
                 cls = b.belief_class.replace("BELIEF_CLASS_", "").title()
                 lines.append(f"    [{cls}] {b.name}: {b.description}")
-        lines.append("")
     for w in rs.warnings:
         lines.append(f"WARNING: {w}")
     # Summary — religious victory proximity

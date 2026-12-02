@@ -137,6 +137,21 @@ class TestUnitIdCheck:
 
         assert build_pathing_estimate_query(7, 1, 2).rstrip().endswith('print("---END---")')
 
+
+class TestSharedBeliefHelpers:
+    def test_both_religion_queries_include_the_helpers(self):
+        from civ_mcp.lua.religion import (
+            build_religion_beliefs_query,
+            build_religion_status_query,
+        )
+
+        for lua in (build_religion_beliefs_query(), build_religion_status_query()):
+            assert "{BELIEF_HELPERS}" not in lua
+            assert lua.count("local function mcpBeliefLines") == 1
+            assert "mcpBeliefLines(rel)" in lua
+        assert "mcpTakenBeliefs()" in build_religion_beliefs_query()
+
+
 class TestForeignUnitsSection:
     def test_section_follows_units(self):
         text = narrate_full_state(

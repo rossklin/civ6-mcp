@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 
-from civ_mcp.lua._helpers import SENTINEL, _bail
+from civ_mcp.lua._helpers import SENTINEL, _bail, load_lua_template
 from civ_mcp.lua.models import (
     BeliefInfo,
     CityReligionInfo,
@@ -17,6 +17,17 @@ from civ_mcp.lua.models import (
 )
 
 log = logging.getLogger(__name__)
+
+
+def _belief_option(fields: list[str]) -> ReligionBeliefOption:
+    """Build a belief from the ``class|BELIEF_TYPE|name|description`` fields
+    that ``mcpBeliefLines`` (religion_beliefs.lua) emits."""
+    return ReligionBeliefOption(
+        belief_class=fields[0],
+        belief_type=fields[1],
+        name=fields[2],
+        description=fields[3],
+    )
 
 
 def build_pantheon_status_query() -> str:
@@ -90,45 +101,29 @@ if relCreated >= 0 then
     end
 end
 print("STATUS|relCreated=" .. relCreated .. "|pantheon=" .. pantheon .. "|faith=" .. string.format("%.0f", faith))
+{BELIEF_HELPERS}
 if pantheon >= 0 then
     local pRow = GameInfo.Beliefs[pantheon]
     if pRow then
-        print("PANTHEON|" .. pRow.BeliefType .. "|" .. Locale.Lookup(pRow.Name):gsub("|", "/"))
+        print("PANTHEON|" .. pRow.BeliefType .. "|" .. mcpBeliefText(pRow.Name))
     end
 end
--- Beliefs of our own religion, as the game's ReligionScreen reads them:
--- Game.GetReligion():GetReligions() entries carry Religion, Founder and a
--- Beliefs list of GameInfo.Beliefs indices.
+-- Beliefs of our own religion
 if relCreated >= 0 then
     local okB, errB = pcall(function()
         for _, rel in ipairs(Game.GetReligion():GetReligions()) do
             if rel.Founder == me and rel.Religion == relCreated then
-                for _, bIdx in ipairs(rel.Beliefs) do
-                    local b = GameInfo.Beliefs[bIdx]
-                    if b then
-                        local desc = b.Description and Locale.Lookup(b.Description):gsub("|", "/"):gsub("\\n", " ") or ""
-                        print("MYBELIEF|" .. b.BeliefClassType .. "|" .. b.BeliefType .. "|" .. Locale.Lookup(b.Name):gsub("|", "/") .. "|" .. desc)
-                    end
-                end
+                for _, line in ipairs(mcpBeliefLines(rel)) do print("MYBELIEF|" .. line) end
             end
         end
     end)
     if not okB then print("WARN|own beliefs lookup failed: " .. tostring(errB):gsub("|", "/")) end
 end
 
--- Collect taken beliefs across all players
+-- Beliefs already held by any pantheon or founded religion
 local takenBeliefs = {}
-for i = 0, 62 do
-    if Players[i] and Players[i]:IsAlive() then
-        pcall(function()
-            local pr = Players[i]:GetReligion()
-            if pr then
-                local pan = pr:GetPantheon()
-                if pan >= 0 then takenBeliefs[pan] = true end
-            end
-        end)
-    end
-end
+local okT, errT = pcall(function() takenBeliefs = mcpTakenBeliefs() end)
+if not okT then print("WARN|taken beliefs lookup failed, the lists below may include taken beliefs: " .. tostring(errT):gsub("|", "/")) end
 
 -- Collect taken religions
 local takenReligions = {}
@@ -156,14 +151,14 @@ local classes = {"BELIEF_CLASS_FOLLOWER", "BELIEF_CLASS_FOUNDER", "BELIEF_CLASS_
 for _, cls in ipairs(classes) do
     for belief in GameInfo.Beliefs() do
         if belief.BeliefClassType == cls and not takenBeliefs[belief.Index] then
-            local name = Locale.Lookup(belief.Name):gsub("|", "/")
-            local desc = Locale.Lookup(belief.Description):gsub("|", "/"):gsub("\\n", " ")
-            print("BELIEF|" .. cls .. "|" .. belief.BeliefType .. "|" .. name .. "|" .. desc)
+            print("BELIEF|" .. cls .. "|" .. belief.BeliefType .. "|" .. mcpBeliefText(belief.Name) .. "|" .. mcpBeliefText(belief.Description))
         end
     end
 end
 print("{SENTINEL}")
-""".replace("{SENTINEL}", SENTINEL)
+""".replace("{SENTINEL}", SENTINEL).replace(
+        "{BELIEF_HELPERS}", load_lua_template("religion_beliefs.lua")
+    )
 
 
 def parse_religion_beliefs_response(lines: list[str]) -> ReligionFoundingStatus:
@@ -199,14 +194,7 @@ def parse_religion_beliefs_response(lines: list[str]) -> ReligionFoundingStatus:
         elif line.startswith("MYBELIEF|"):
             parts = line.split("|", 4)
             if len(parts) >= 5:
-                status.own_beliefs.append(
-                    ReligionBeliefOption(
-                        belief_class=parts[1],
-                        belief_type=parts[2],
-                        name=parts[3],
-                        description=parts[4],
-                    )
-                )
+                status.own_beliefs.append(_belief_option(parts[1:]))
         elif line.startswith("WARN|"):
             log.warning("religion beliefs query: %s", line[5:])
             status.warnings.append(line[5:])
@@ -217,14 +205,8 @@ def parse_religion_beliefs_response(lines: list[str]) -> ReligionFoundingStatus:
         elif line.startswith("BELIEF|"):
             parts = line.split("|", 4)
             if len(parts) >= 5:
-                cls = parts[1]
-                opt = ReligionBeliefOption(
-                    belief_class=cls,
-                    belief_type=parts[2],
-                    name=parts[3],
-                    description=parts[4],
-                )
-                status.beliefs_by_class.setdefault(cls, []).append(opt)
+                opt = _belief_option(parts[1:])
+                status.beliefs_by_class.setdefault(opt.belief_class, []).append(opt)
     return status
 
 
@@ -400,10 +382,9 @@ end
 for rName, count in pairs(relTotals) do
     print("RSUMMARY|" .. rName .. "|" .. count .. "|" .. nMajors)
 end
--- Founded religions and their beliefs, as the game's ReligionScreen reads
--- them: Game.GetReligion():GetReligions() entries carry Religion, Founder
--- and a Beliefs list of GameInfo.Beliefs indices. Pantheons are skipped
--- (ours is in the Pantheon section); founders we have not met are skipped.
+-- Founded religions and their beliefs. Pantheons are skipped (ours is in
+-- the Pantheon section); founders we have not met are skipped.
+{BELIEF_HELPERS}
 local okR, errR = pcall(function()
     local gameRel = Game.GetReligion()
     for _, rel in ipairs(gameRel:GetReligions()) do
@@ -415,19 +396,15 @@ local okR, errR = pcall(function()
             local fName = fCfg and Locale.Lookup(fCfg:GetCivilizationShortDescription()) or ("player " .. founder)
             local rName = Locale.Lookup(gameRel:GetName(rel.Religion)):gsub("|", "/")
             print("RFOUNDED|" .. founder .. "|" .. fName:gsub("|", "/") .. "|" .. rName .. "|" .. ((founder == me) and "1" or "0"))
-            for _, bIdx in ipairs(rel.Beliefs) do
-                local b = GameInfo.Beliefs[bIdx]
-                if b then
-                    local desc = b.Description and Locale.Lookup(b.Description):gsub("|", "/"):gsub("\\n", " ") or ""
-                    print("RBELIEF|" .. founder .. "|" .. b.BeliefClassType .. "|" .. b.BeliefType .. "|" .. Locale.Lookup(b.Name):gsub("|", "/") .. "|" .. desc)
-                end
-            end
+            for _, line in ipairs(mcpBeliefLines(rel)) do print("RBELIEF|" .. founder .. "|" .. line) end
         end
     end
 end)
 if not okR then print("RWARN|founded religions lookup failed: " .. tostring(errR):gsub("|", "/")) end
 print("{SENTINEL}")
-""".replace("{SENTINEL}", SENTINEL)
+""".replace("{SENTINEL}", SENTINEL).replace(
+        "{BELIEF_HELPERS}", load_lua_template("religion_beliefs.lua")
+    )
 
 
 def parse_religion_status_response(lines: list[str]) -> ReligionStatus:
@@ -485,14 +462,7 @@ def parse_religion_status_response(lines: list[str]) -> ReligionStatus:
                 founder_id = int(parts[1])
                 for rel in religions:
                     if rel.founder_id == founder_id:
-                        rel.beliefs.append(
-                            ReligionBeliefOption(
-                                belief_class=parts[2],
-                                belief_type=parts[3],
-                                name=parts[4],
-                                description=parts[5],
-                            )
-                        )
+                        rel.beliefs.append(_belief_option(parts[2:]))
                         break
         elif line.startswith("RWARN|"):
             log.warning("religion status query: %s", line[6:])
