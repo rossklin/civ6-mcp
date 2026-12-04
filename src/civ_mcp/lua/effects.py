@@ -32,11 +32,15 @@ _NOISE_NOTIFICATIONS: frozenset[str] = frozenset(
 _COLOR_TAG_RE = re.compile(r"\[(?:COLOR[_:][^\]]*|ENDCOLOR)\]", re.IGNORECASE)
 _NEWLINE_TAG_RE = re.compile(r"\[NEWLINE\]", re.IGNORECASE)
 _ICON_TAG_RE = re.compile(r"\[ICON_([A-Za-z0-9_]+)\]", re.IGNORECASE)
-_REPEATED_WORD_RE = re.compile(r"\b(\w+)(\s+\1\b)+", re.IGNORECASE)
+# An icon's word followed by the same word, possibly in the plural
+# ("Citizen Citizens"): the second one is the game's own wording and is kept.
+_REPEATED_WORD_RE = re.compile(r"\b(\w+)\s+(\1(?:s|es)?)\b", re.IGNORECASE)
 
 
 def _icon_word(match: re.Match[str]) -> str:
     name = match.group(1)
+    if name.upper() == "GOINGTO":  # the arrow in "You [ICON_GoingTo] Trajan"
+        return " -> "
     if name.upper().startswith("RESOURCE_"):
         name = name[len("RESOURCE_") :]
     return " " + name.replace("_", " ").title() + " "
@@ -52,9 +56,9 @@ def clean_game_text(text: str) -> str:
     them both ``[ICON_Science]`` and ``[Icon_Science]``.
     """
     text = _COLOR_TAG_RE.sub("", text)
-    text = _NEWLINE_TAG_RE.sub(" ", text)
+    text = _NEWLINE_TAG_RE.sub("; ", text)
     text = _ICON_TAG_RE.sub(_icon_word, text)
-    text = _REPEATED_WORD_RE.sub(r"\1", text)
+    text = _REPEATED_WORD_RE.sub(r"\2", text)
     return " ".join(text.split())
 
 
@@ -133,10 +137,40 @@ def format_effect(effect: GameEffect) -> str | None:
     return None
 
 
-def format_effects(effects: list[GameEffect]) -> list[str]:
-    """Text lines for a batch of entries, without repeats or hidden ones."""
+_PLAIN_NUMBER_RE = re.compile(r"[+-]\d+")
+
+
+def _covered_by_rollover_report(effect: GameEffect) -> bool:
+    """True for entries the turn rollover report already has a better
+    source for.
+
+    Notifications: the Notifications section of the game state lists the
+    open ones with their text.
+
+    Damage and healing of the seat's own units (a bare ``-36`` or ``+15`` on
+    a tile with one of its units): the snapshot diff reports these from the
+    units' real HP. The floating text is not a complete record, because the
+    game's UI only raises it when the unit is in view of whoever is the
+    local player at that moment.
+    """
+    if effect.kind == "N":
+        return True
+    return (
+        effect.kind == "F"
+        and _PLAIN_NUMBER_RE.fullmatch(effect.text) is not None
+        and "your " in effect.detail
+    )
+
+
+def format_effects(effects: list[GameEffect], rollover: bool = False) -> list[str]:
+    """Text lines for a batch of entries, without repeats or hidden ones.
+
+    ``rollover`` leaves out what the turn rollover report covers elsewhere.
+    """
     out: list[str] = []
     for effect in effects:
+        if rollover and _covered_by_rollover_report(effect):
+            continue
         text = format_effect(effect)
         if text and text not in out:
             out.append(text)

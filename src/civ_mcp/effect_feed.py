@@ -41,8 +41,11 @@ async def mark_effects(gs: Any) -> bool:
     return True
 
 
-async def collect_effects(gs: Any) -> list[str] | None:
+async def collect_effects(gs: Any, rollover: bool = False) -> list[str] | None:
     """Text lines for what was logged since this seat last asked.
+
+    ``rollover`` is for the turn rollover report, which has better sources
+    for some entries (see ``effects.format_effects``).
 
     A seat that has never asked only marks its place: what is in the log
     from before it started watching is not its news.
@@ -63,4 +66,4 @@ async def collect_effects(gs: Any) -> list[str] | None:
         log.warning("Game feedback log returned no sequence: %r", lines)
         return None
     gs._effect_seq = seq
-    return lq.format_effects(effects)
+    return lq.format_effects(effects, rollover=rollover)

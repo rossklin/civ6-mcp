@@ -37,7 +37,9 @@
 --           N: a = notification type name, b = summary text
 --           F: a = the units on the tile, e.g. "your Warrior, Cree Scout"
 
-local FX_VERSION = 1
+-- Raise this when the listeners change: a game that still has the old ones
+-- installed then replaces them on the next call.
+local FX_VERSION = 2
 local FX_CAP = 300
 
 if __MCP_fx == nil or __MCP_fx.version ~= FX_VERSION then
@@ -48,7 +50,10 @@ if __MCP_fx == nil or __MCP_fx.version ~= FX_VERSION then
             pcall(function() Events[name].Remove(fn) end)
         end
     end
-    __MCP_fx = { version = FX_VERSION, seq = oldSeq, log = {}, seenNotes = {}, handlers = {} }
+    __MCP_fx = {
+        version = FX_VERSION, seq = oldSeq, log = {}, seenNotes = {}, handlers = {},
+        pendingDamage = {},
+    }
 
     local realLocalPlayer = Game["GetLocalPlayer"]
 
@@ -103,6 +108,50 @@ if __MCP_fx == nil or __MCP_fx.version ~= FX_VERSION then
         push({ kind = "S", player = realLocalPlayer(), text = clean(message) })
     end)
 
+    -- Which unit a damage or heal number belongs to. The number floats up a
+    -- moment after the HP change, and by then the tile may hold someone
+    -- else: a unit killed in melee is gone and its killer stands there
+    -- (seen live: "-36" on our dead warrior's tile was labelled with the
+    -- Cree warrior that had moved in). This event fires first, while the
+    -- unit is still on its tile, so it is remembered here per tile and
+    -- picked up by the floating text that shows the same number.
+    handlers.UnitDamageChanged = guarded("D", function(playerID, unitID, newDamage, oldDamage)
+        local player = Players[playerID]
+        local unit = player and player:GetUnits():FindID(unitID)
+        if unit == nil then return end
+        local key = unit:GetX() .. "," .. unit:GetY()
+        local pending = __MCP_fx.pendingDamage
+        pending[key] = pending[key] or {}
+        local list = pending[key]
+        list[#list + 1] = {
+            amount = math.abs(newDamage - oldDamage),
+            turn = Game.GetCurrentGameTurn(),
+            owner = unit:GetOwner(),
+            type = unit:GetType(),
+        }
+        while #list > 8 do table.remove(list, 1) end
+    end)
+
+    -- The remembered unit for a damage number on this tile, if there is one
+    -- from this turn. No floating text is raised for a unit the local player
+    -- cannot see, so records can be left over; older turns' are dropped.
+    local function takeDamagedUnit(x, y, text)
+        local list = __MCP_fx.pendingDamage[x .. "," .. y]
+        if list == nil then return nil end
+        local amount = tonumber((tostring(text):gsub("%b[]", ""):match("%d+")))
+        local turn = Game.GetCurrentGameTurn()
+        for i = #list, 1, -1 do
+            if list[i].turn ~= turn then table.remove(list, i) end
+        end
+        for i, rec in ipairs(list) do
+            if rec.amount == amount then
+                table.remove(list, i)
+                return rec
+            end
+        end
+        return nil
+    end
+
     -- Who can see the tile, and which units stand on it, are recorded now:
     -- by the time the log is read the unit may have moved or died.
     handlers.WorldTextMessage = guarded("F", function(messageType, delay, x, y, text, visibility, targetID)
@@ -112,10 +161,16 @@ if __MCP_fx == nil or __MCP_fx.version ~= FX_VERSION then
             if pv and pv:IsVisible(x, y) then vis[pid] = true end
         end
         local units = {}
-        local plot = Map.GetPlot(x, y)
-        if plot then
-            for _, u in ipairs(Units.GetUnitsInPlot(plot) or {}) do
-                units[#units + 1] = { owner = u:GetOwner(), type = u:GetType() }
+        local damaged = nil
+        if messageType == EventSubTypes.DAMAGE then damaged = takeDamagedUnit(x, y, text) end
+        if damaged then
+            units[1] = { owner = damaged.owner, type = damaged.type }
+        else
+            local plot = Map.GetPlot(x, y)
+            if plot then
+                for _, u in ipairs(Units.GetUnitsInPlot(plot) or {}) do
+                    units[#units + 1] = { owner = u:GetOwner(), type = u:GetType() }
+                end
             end
         end
         push({ kind = "F", x = x, y = y, text = clean(text), target = targetID, vis = vis, units = units })

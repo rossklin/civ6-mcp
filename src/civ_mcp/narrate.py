@@ -1362,6 +1362,12 @@ def narrate_notifications(notifs: list[lq.GameNotification]) -> str:
         for n in info_notifs:
             hint = f"  -> {n.resolution_hint}" if n.resolution_hint else ""
             loc = f" at ({n.x},{n.y})" if n.x >= 0 else ""
-            lines.append(f"  - {n.message}{loc}{hint}")
+            # The title alone often says too little ("Wonder Completed");
+            # the summary says what happened. A notification with a hint is
+            # a to-do item whose summary only repeats the title.
+            detail = ""
+            if n.summary and n.summary != n.message and not n.resolution_hint:
+                detail = f": {n.summary}"
+            lines.append(f"  - {n.message}{detail}{loc}{hint}")
 
     return "\n".join(lines)

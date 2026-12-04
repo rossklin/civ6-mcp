@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from civ_mcp.lua._helpers import SENTINEL, load_lua_template
+from civ_mcp.lua.effects import clean_game_text
 from civ_mcp.lua.models import GameNotification
 
 
@@ -132,7 +133,14 @@ if list then
                 pcall(function() x, y = entry:GetLocation() end)
                 if x == nil then x = -1 end
                 if y == nil then y = -1 end
-                print("NOTIF|" .. typeName .. "|" .. msg .. "|" .. turn .. "|" .. x .. "," .. y)
+                -- The longer text under the title, e.g. which wonder was
+                -- completed and by whom. Last field, so older parsers of
+                -- this line are unaffected.
+                local summary = ""
+                pcall(function()
+                    summary = (entry:GetSummary() or ""):gsub("|", "/"):gsub("%c+", " ")
+                end)
+                print("NOTIF|" .. typeName .. "|" .. msg .. "|" .. turn .. "|" .. x .. "," .. y .. "|" .. summary)
                 emitted = emitted + 1
             end
         end)
@@ -165,6 +173,7 @@ def parse_notifications_response(lines: list[str]) -> list[GameNotification]:
                 y=int(y_str),
                 is_action_required=is_action,
                 resolution_hint=hint,
+                summary=clean_game_text(parts[5]) if len(parts) > 5 else "",
             )
         )
     return notifs

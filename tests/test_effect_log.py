@@ -75,8 +75,15 @@ def test_clean_game_text_handles_the_tags_seen_live():
     assert lq.clean_game_text(
         "You received 58 [ICON_Faith] Faith in plunder from your pillaging."
     ) == "You received 58 Faith in plunder from your pillaging."
-    assert lq.clean_game_text("[Icon_Housing] Housing[NEWLINE]low") == "Housing low"
+    assert lq.clean_game_text("[Icon_Housing] Housing[NEWLINE]low") == "Housing; low"
+    assert lq.clean_game_text(
+        "You [ICON_GoingTo] Trajan [ICON_RESOURCE_COTTON]Cotton[NEWLINE]"
+        "You [ICON_GoingTo] Pedro II [ICON_RESOURCE_COTTON]Cotton"
+    ) == "You -> Trajan Cotton; You -> Pedro II Cotton"
     assert lq.clean_game_text("[ICON_RESOURCE_IVORY]Ivory") == "Ivory"
+    assert lq.clean_game_text(
+        "difficulty gaining new [ICON_Citizen] Citizens."
+    ) == "difficulty gaining new Citizens."
 
 
 def test_parse_and_format_each_kind():
@@ -98,6 +105,56 @@ def test_parse_and_format_each_kind():
         "Villagers bring gifts. (+1 Era Score)",
         "Your Hul'che (0 damage) destroyed an enemy Scout!",
     ]
+
+
+def test_rollover_leaves_out_what_the_report_covers_elsewhere():
+    """Lines taken from the live T85 -> T86 rollover."""
+    _, effects = lq.parse_effect_log(
+        [
+            "FX|1|85|F|10|20|[COLOR_GREEN]+10[ENDCOLOR]|Cree Warrior|",
+            "FX|2|85|F|23|20|[COLOR_GREEN]+15[ENDCOLOR]|your Warrior|",
+            "FX|3|86|F|10|20|[COLOR_LIGHTBLUE]+4XP[ENDCOLOR]|Cree Warrior|",
+            "FX|4|86|F|10|19|[COLOR_RED]-36[ENDCOLOR]|your Warrior|",
+            "FX|5|86|F|10|20|[COLOR_RED]-21[ENDCOLOR]|Cree Warrior|",
+            "FX|6|86|N|-1|-1|Choose a Civic|NOTIFICATION_CHOOSE_CIVIC|Choose one.",
+            "FX|7|86|F|17|17|+54 [ICON_Faith]||",
+            "FX|8|86|F|14|13|+5XP|your Scout|",
+            "FX_SEQ|8",
+        ]
+    )
+    assert lq.format_effects(effects, rollover=True) == [
+        "+10 at (10,20) [Cree Warrior]",
+        "+4XP at (10,20) [Cree Warrior]",
+        "-21 at (10,20) [Cree Warrior]",
+        "+54 Faith at (17,17)",
+        "+5XP at (14,13) [your Scout]",
+    ]
+    # Under a command nothing is left out.
+    assert len(lq.format_effects(effects)) == 8
+
+
+def test_notifications_section_shows_the_summary_of_news_only():
+    from civ_mcp.narrate import narrate_notifications
+
+    notifs = lq.parse_notifications_response(
+        [
+            "NOTIF|NOTIFICATION_WONDER_COMPLETED|Wonder Completed|86|-1,-1"
+            "|Trajan has finished building the world wonder Oracle.",
+            "NOTIF|NOTIFICATION_CHOOSE_CIVIC|Choose a Civic|86|-1,-1"
+            "|Choose a new civic to begin developing.",
+            "NOTIF|NOTIFICATION_HOUSING_PREVENTING_GROWTH|Need More Housing|86|-1,-1"
+            "|Coba needs more [ICON_Housing] Housing to keep growing.",
+            "NOTIF|NOTIFICATION_OLD_FORMAT|No summary field|86|3,4",
+        ]
+    )
+    text = narrate_notifications(notifs)
+    assert (
+        "  - Wonder Completed: Trajan has finished building the world wonder Oracle."
+        in text
+    )
+    assert "  - Need More Housing: Coba needs more Housing to keep growing." in text
+    assert "  - No summary field at (3,4)" in text
+    assert "Choose a new civic to begin developing" not in text
 
 
 def test_parse_reports_a_missing_sequence_and_skips_bad_lines():
