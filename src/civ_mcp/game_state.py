@@ -28,6 +28,12 @@ from civ_mcp.lua.diplomacy import (
     build_diplo_close_step,
     build_diplo_effect_check,
 )
+from civ_mcp.lua.civilopedia import (
+    CIVILOPEDIA_STATE,
+    build_civilopedia_page,
+    build_civilopedia_search,
+    format_civilopedia_lines,
+)
 from civ_mcp.lua.map_tacks import (
     build_map_tack_create,
     build_map_tack_remove,
@@ -1432,6 +1438,24 @@ class GameState:
         lua = lq.build_purchase_tile(city_id, x, y)
         lines = await self.conn.execute_write(lua)
         return _action_result(lines)
+
+    # ------------------------------------------------------------------
+    # Civilopedia (CivilopediaScreen Lua state; see lua/civilopedia.py)
+    # ------------------------------------------------------------------
+
+    async def civilopedia_search(self, query: str = "", section: str = "") -> str:
+        """Pages matching ``query``, a section's pages, or the sections."""
+        lines = await self.conn.execute_in_named_state(
+            CIVILOPEDIA_STATE, build_civilopedia_search(query, section)
+        )
+        return format_civilopedia_lines(lines)
+
+    async def civilopedia_page(self, page_id: str, section: str = "") -> str:
+        """One Civilopedia page as text."""
+        lines = await self.conn.execute_in_named_state(
+            CIVILOPEDIA_STATE, build_civilopedia_page(page_id, section)
+        )
+        return format_civilopedia_lines(lines)
 
     # ------------------------------------------------------------------
     # Map tacks (InGame context; needs the Detailed Map Tacks mod)

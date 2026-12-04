@@ -3049,6 +3049,61 @@ async def get_dedications(ctx: Context) -> str:
 
     return await _logged(ctx, "get_dedications", {}, _run)
 
+
+@mcp.tool(annotations={"readOnlyHint": True})
+async def civilopedia_search(ctx: Context, query: str = "", section: str = "") -> str:
+    """Find pages in the game's Civilopedia, its built-in rules encyclopedia.
+
+    Args:
+        query: Words to look for in page titles, e.g. "zone of control",
+            "amenities" or "campus". Partial words work. The text of the
+            pages is not searched, so prefer a single keyword.
+        section: A section id to limit the search to, e.g. "CONCEPTS" or
+            "UNITS".
+
+    Three uses:
+      - query given: the matching pages, each as "SECTION / PAGE_ID: Title".
+      - only section given: every page of that section.
+      - neither given: the list of sections.
+
+    Read a page with civilopedia_page(page_id). The CONCEPTS section explains
+    the game rules (movement, combat, loyalty, ...); the other sections have
+    one page per unit, building, district, technology and so on.
+    """
+    gs = _get_game(ctx)
+
+    async def _run():
+        return await gs.civilopedia_search(query, section)
+
+    return await _logged(
+        ctx, "civilopedia_search", {"query": query, "section": section}, _run
+    )
+
+
+@mcp.tool(annotations={"readOnlyHint": True})
+async def civilopedia_page(ctx: Context, page_id: str, section: str = "") -> str:
+    """Read one page of the game's Civilopedia.
+
+    Args:
+        page_id: The page id from civilopedia_search, e.g. "MOVEMENT_3". For
+            game items it is the GameInfo type name used everywhere else,
+            e.g. "UNIT_ARCHER", "DISTRICT_CAMPUS", "TECH_WRITING".
+        section: Only needed when the same page id exists in several
+            sections (every section has an "INTRO" page).
+
+    Returns the page's stats, requirements and rules text. A name followed by
+    an id in braces, like "Writing {TECH_WRITING}", links to another page:
+    pass that id to civilopedia_page to read it.
+    """
+    gs = _get_game(ctx)
+
+    async def _run():
+        return await gs.civilopedia_page(page_id, section)
+
+    return await _logged(
+        ctx, "civilopedia_page", {"page_id": page_id, "section": section}, _run
+    )
+
 @mcp.tool(annotations={"destructiveHint": True})
 async def end_turn(ctx: Context, force: bool = False) -> str:
     """End the current turn.

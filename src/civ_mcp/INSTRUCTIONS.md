@@ -239,20 +239,19 @@ Each leader and civilization has unique abilities. Consider yours and your oppon
 
 ## Game Rules Reference
 
-The in-game Civilopedia is available at: https://www.civilopedia.net/en-US/gathering-storm/concepts/intro/
+The game's own Civilopedia is available through two tools. They read the encyclopedia of the running game, so the content matches its rules, expansions and mods.
 
-Key URL patterns for looking up rules:
-- Movement: `concepts/movement_1/` through `movement_5/`
-- Combat: `concepts/combat_1/` through `combat_13/`
-- Terrain & Features: `features/terrain_grass_hills/`, `features/feature_forest/`
-- Technologies: `technologies/` (full enum index)
-- Civics: `civics/` (full enum index)
-- Units: `units/` (full enum index)
-- Improvements: `improvements/` (full enum index)
+- `civilopedia_search(query, section)` finds pages. With a query it lists the pages whose title matches, each as `SECTION / PAGE_ID: Title`. With only a section it lists every page of that section, and with no arguments it lists the sections. The search covers page titles, not the text of the pages, so use a single keyword ("loyalty", "amenities", "siege") and not a question.
+- `civilopedia_page(page_id)` shows one page: stats, requirements and rules text.
 
-When unsure about game mechanics, use `WebFetch` to look up the relevant page. The concept pages provide overviews; individual item pages have specific stats. You should also use this if you get error messages when trying to execute commands, unless you are sure you understand what went wrong and how to fix it. Write down what you learn in the notes section of the diary.
+Where to look:
+- The `CONCEPTS` section explains the rules: movement (`MOVEMENT_1` to `MOVEMENT_5`), combat (`COMBAT_1` to `COMBAT_13`), cities, loyalty, religion, trade and so on. `civilopedia_search(section="CONCEPTS")` lists them all.
+- Every unit, building, district, wonder, technology, civic, policy, improvement, resource, terrain, feature, governor and belief has a page whose id is its type name, the same name used in the game state and in commands. So `civilopedia_page("UNIT_CROSSBOWMAN")` or `civilopedia_page("DISTRICT_AQUEDUCT")` works without a search.
+- On a page, a name followed by an id in braces, such as `Writing {TECH_WRITING}`, links to another page. Pass that id to `civilopedia_page`.
 
-Do not `WebFetch` any domains other than www.civilopedia.net, doing so would cause a blocking permission check which the human would likely not see since they are immersed in the game.
+When unsure about game mechanics, look up the relevant page. You should also do this if you get error messages when trying to execute commands, unless you are sure you understand what went wrong and how to fix it. Write down what you learn in the notes section of the diary.
+
+Do not use `WebFetch` or web search to look up rules. It would cause a blocking permission check which the human would likely not see since they are immersed in the game.
 
 ## Combat Quick Reference
 
@@ -445,6 +444,8 @@ get_pantheon_beliefs
 get_religion_beliefs
 get_dedications
 get_trade_destinations
+civilopedia_search
+civilopedia_page
 
 ## Note on a development issue
 There is currently an issue where if the built in AI sends a deal proposal to a managed player when that player is off the clock, the built in AI will also respond to the deal in place of the managed player. If you notice for example that your notes indicate you are in the middle of launching an attack against a built in AI player, but the game state says you are at peace, that means the built in AI brokered a peace deal with your civ behind your back when it was not your turn. Currently there is no solution for this issue so you will just have to accept it as part of the game.

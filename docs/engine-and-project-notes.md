@@ -306,6 +306,22 @@ Every player's subjects are readable from any seat, so our scripts only read the
 
 `CanPlace` covers terrain, features, resources, existing districts and wonders, distance to city centres, and aqueduct and dam rules. It does not check which city the tile is allocated to or the population limit on districts. The engine's answer comes from `set_city_production`.
 
+## Civilopedia
+
+Read from the game's `Base/Assets/UI/Civilopedia/CivilopediaSupport.lua` and the `CivilopediaPage_*.lua` layout files (more in `DLC/Expansion1` and `DLC/Expansion2` under `UI/Civilopedia`), and verified live at T85 on 2026-12-04. Used by the `civilopedia_search` and `civilopedia_page` tools (`lua/civilopedia.py` and the `civilopedia_*.lua` templates).
+
+- **The Civilopedia is its own Lua state, `CivilopediaScreen`**, reached with `execute_in_named_state`. It is loaded with the game, also when the screen has never been opened. It held 1775 pages in 18 sections.
+- **The page index is in globals of that state**: `_Sections` (ordered, each with `SectionId` and `TabName`), `_PagesBySection[sectionId]` (ordered, each page with `PageId`, `PageGroupId`, `PageLayoutId` and a localized `Title`), `_PageGroupsBySection` (nil for a section without groups) and `GetPage(sectionId, pageId)`.
+- **Page ids of game items are their type names** (`UNIT_ARCHER`, `TECH_WRITING`, `DISTRICT_CAMPUS`). Concept pages have ids like `MOVEMENT_3`. An id is only unique within a section: almost every section has an `INTRO` page. All ids seen were upper case.
+- **Search.** `Search.Search("Civilopedia", query)` returns a list of `{ "SECTION|PAGE", highlightedTitle, "" }`, or nil when nothing matches. The index only holds page titles and curated search terms, not page text. It matches whole words with some stemming: "amenities" found "Amenity Sources", "amenit" and "amenit*" found nothing. Odd characters (quotes, brackets, `*`) gave nil and no error. Our search adds a substring match on titles and page ids.
+- **Turning a page into text.** A layout function (`PageLayouts[_PageLayoutScriptTemplates[page.PageLayoutId]]`) computes the page content and hands it to global functions such as `AddChapter`, `AddHeaderBody` and `AddRightColumnStatBox`, which create the controls. `civilopedia_page.lua` replaces those globals with text collectors, calls the layout function and restores them within one script. The screen is not touched, and the content is exactly the game's, including DLC and mod pages. A layout that called a function we do not replace would draw into the hidden screen.
+- **This state has no `_G`, `getfenv` or `setfenv`.** `loadstring` exists and its chunks see the globals, so a global is read by name with `loadstring("return " .. name)()` and assigned with `loadstring(name .. " = ...")(value)`.
+- **Verified through the tools** on 2026-12-04 for the Unit, Simple, FrontPage, Civilization, Governor and Government layouts. Afterwards the game's own `NavigateTo` still drew a page with its header and both columns, so the originals were restored.
+- **Icons precede the term they illustrate** (`[ICON_Strength] Combat Strength`, `[ICON_GreatPerson] Great People`). `civilopedia.py` drops such an icon and only turns an icon into a word when the following words do not name it.
+- **Links.** Icons are passed as `{icon, tooltip, searchTerm}`; the third element is the page id the native screen navigates to on a click. We print it in braces after the name.
+- **Historical Context chapters** have the header key `LOC_PEDIA_PAGE_CHAPTER_HISTORY_TITLE` (chapter id `HISTORY`). They and the quotes are left out as flavour text.
+- Text arguments are either text keys or already localized text. `Locale.Lookup` returns the latter unchanged, as the game's `LocalizeAndSetText` does.
+
 ## MCP tool output size
 
 Claude Code moves MCP tool results larger than about 50 KB to a file and inlines only a 2 KB preview. `MAX_MCP_OUTPUT_TOKENS` does not change this; it caps the token stream, which is a separate mechanism. Setting it to 100000 had no effect.
