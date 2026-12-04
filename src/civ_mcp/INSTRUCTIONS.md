@@ -84,7 +84,7 @@ Units:
 - `{"action": "attack_unit", "params": {"unit_id": 0, "target_x": 10, "target_y": 20}}` — attack enemy at tile
 - `{"action": "unit_action", "params": {"unit_id": 0, "unit_action": "UNITCOMMAND_PLUNDER_TRADE_ROUTE"}}` — generic executor for any action shown in the unit's ">> unit_action:" list in the Units section (e.g. UNITCOMMAND_CONDEMN_HERETIC, UNITCOMMAND_PLUNDER_TRADE_ROUTE, UNITOPERATION_COASTAL_RAID). `unit_action` (the param) is the full action id exactly as listed. Add extra params to `params` only when the action needs them: `target_x`/`target_y`, `target_unit_id`, `improvement`, `promotion_type`, `wmd_type` — e.g. `{"action": "unit_action", "params": {"unit_id": 0, "unit_action": "UNITOPERATION_BUILD_IMPROVEMENT", "improvement": "IMPROVEMENT_MINE"}}`. The suffix in the list tells you which params it needs: `(x,y)` -> target_x/target_y; `(target_unit_id)` -> the partner unit (formations, corps/army — valid partner ids are in [partners:..]); `(improvement)` -> improvement=IMPROVEMENT_X (types shown in the unit's "Can build" list); `(promotion_type)` -> promotion_type=PROMOTION_X (options shown as CAN PROMOTE); `(wmd_type,x,y)` -> wmd_type (WMD_NUCLEAR_DEVICE | WMD_THERMONUCLEAR_DEVICE, types shown in [types:..]) plus the target tile. No suffix -> no extra params.
 - `{"action": "skip_unit", "params": {"unit_id": 0}}` — end the unit's turn (always works)
-- `{"action": "skip_remaining_units", "params": {}}` — fortify combat units, then skip the rest
+- `{"action": "skip_remaining_units", "params": {}}` — fortify combat units, then skip the rest. This will also skip units with queued moves that were not issued this turn.
 
 Settling & cities:
 - `{"action": "found_city", "params": {"unit_id": 0}}` — settle; must be at least 4 steps away from any other city
@@ -178,7 +178,7 @@ Common reasons unit movement does not go as expected:
 - zone of control (ZOC): when your unit moves adjacent to an object which exerts ZOC, it can't move further that turn except to attack the ZOC object. Melee units (land and naval), cities, encampments and units with a ZOC promotion exert ZOC. However cavalry units ignore ZOC.
 
 ### Builder Management
-Idle builders are wasted production. The builder tasks section shows all tiles needing improvements across your empire with the nearest idle builder for each task. These tasks are naive recommendations and you need to make your own judgement. For instance they may recommend you to build a mine when it is better to keep the forest on the hill, or to place an improvement that you do not have the required tech to place.
+Idle builders are wasted production. The builder tasks section shows all tiles needing improvements across your empire with the nearest idle builder for each task. These tasks are naive recommendations and you need to make your own judgement. For instance they may recommend you to build a mine when it is better to keep the forest on the hill, or to place an improvement that you do not have the required tech to place. Note also that builders with a queued move command from a previous turn are still considered idle.
 
 Before building an improvement, consider whether it actually improves the yields of the city. For instance if your city is currently working a grassland hill with forest (2 food, 2 production), building a farm on a plains would create a 2 food 1 production tile which would not be worthwhile for the city to work.
 
@@ -317,7 +317,7 @@ Note that if any production, research or similar has 1 turn left, that is not a 
 **Reactive (AI-initiated):** handled automatically — you never interact with
 AI-initiated diplomacy. Incoming proposals and trade offers toward you are
 silently declined/dismissed when your turn ends; war declarations against
-you cannot be declined and are reported in your turn report. There is no
+you cannot be declined and are reported in your turn rollover report. There is no
 tool for replying to an AI leader dialogue — do not look for one.
 
 **Proactive:**
@@ -433,7 +433,7 @@ WC fires synchronously inside `end_turn()` — register votes **before** calling
 
 All victories trigger immediately when the condition is met — they do not wait for a turn boundary or WC session. A rival reaching 20 DVP wins before your next turn. The only counter is stripping DVP at a World Congress *before* they reach 20.
 
-`end_turn` runs a victory proximity scan every turn and warns in the turn report when a rival is close to winning. These warnings are the primary signal for invisible victories — worth paying attention to. Full standings are in the Victory Progress section of `get_full_game_state`.
+`end_turn` runs a victory proximity scan every turn and warns when a rival is close to winning. The warnings will be part of the turn rollover report next turn when you fetch the game state. These warnings are the primary signal for invisible victories — worth paying attention to. Full standings are in the Victory Progress section of `get_full_game_state`.
 
 ## Additional getters
 Some parts of the game state were deemed rarely needed and kept in separate getters:

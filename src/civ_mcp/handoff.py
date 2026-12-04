@@ -619,7 +619,7 @@ async def wait_for_turn(
     if seat.pending_report is not None:
         return (
             f"Your turn — P{seat.player_id}, turn {own.turn}. "
-            "Call get_full_game_state to orient: it includes the turn report "
+            "Call get_full_game_state to orient: it includes the turn rollover report "
             "for the round that just finished (what changed, threats, warnings)."
         )
     return (
