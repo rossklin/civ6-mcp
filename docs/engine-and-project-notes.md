@@ -80,6 +80,10 @@ Verified at T53 on 2026-12-04 (our Apostle against a Russian Apostle, at peace).
 - `CombatManager.SimulateAttackInto(unit:GetComponentID(), nil, x, y)` returns `COMBAT_TYPE == CombatTypes.RELIGIOUS`. It estimated 34 dealt and 27 taken; the fight gave 28 and 31.
 - `unit:GetReligiousStrength()` (InGame) is the strength the unit panel shows: 110 for an Apostle, 0 for a Warrior.
 - The game raised the usual attack popup and a damage floater on both tiles.
+- Four attacks over T53 to T56 dealt 28, 34, 31 and 7 (the kill) and cost our Apostle 31, 23, 28 and 17. The Units section estimates were close each time (33 dealt and 27 taken before the second attack, which gave 34 and 23).
+- **A kill** (T56): the popup read "Your Apostle (17 damage) destroyed an enemy Apostle!". Our Apostle survived on 1 HP and advanced onto the defender's tile with 0 moves, as a melee winner does. `attack_outcome_query.lua` reported `enemy:KILLED`.
+- **The kill changes religious pressure in nearby cities.** Floaters `-250 Eastern Orthodoxy` and `+250 Zoroastrianism` appeared on the city centre tiles of Tula, Lagash, Shuruppak and Ur. The same kill raised a "Civic Boost" notification for Reformed Church. All of it arrived in the feedback of the `attack_unit` command.
+- The feedback labels those pressure floaters with whatever unit stands on the city tile (`-250 Eastern Orthodoxy at (8,8) [your Warrior]`), although they belong to the city. Not fixed.
 - `move_unit` always carries the `ATTACK` modifier, so moving a religious unit onto a foreign religious unit's tile would start the same fight. `build_move_unit.lua` refuses that move and points to `attack_unit` (seen live at T54).
 
 ### `PlayersVisibility:IsUnitVisible` exists only in InGame
