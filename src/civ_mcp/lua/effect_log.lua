@@ -39,7 +39,7 @@
 
 -- Raise this when the listeners change: a game that still has the old ones
 -- installed then replaces them on the next call.
-local FX_VERSION = 2
+local FX_VERSION = 3
 local FX_CAP = 300
 
 if __MCP_fx == nil or __MCP_fx.version ~= FX_VERSION then
@@ -166,11 +166,11 @@ if __MCP_fx == nil or __MCP_fx.version ~= FX_VERSION then
         if damaged then
             units[1] = { owner = damaged.owner, type = damaged.type }
         else
-            local plot = Map.GetPlot(x, y)
-            if plot then
-                for _, u in ipairs(Units.GetUnitsInPlot(plot) or {}) do
-                    units[#units + 1] = { owner = u:GetOwner(), type = u:GetType() }
-                end
+            -- Every map layer: Units.GetUnitsInPlot only returns the default
+            -- layer and misses religious units and traders (live-verified
+            -- T53), which is where theological combat floaters appear.
+            for _, u in ipairs(Units.GetUnitsInPlotLayerID(x, y, MapLayers.ANY) or {}) do
+                units[#units + 1] = { owner = u:GetOwner(), type = u:GetType() }
             end
         end
         push({ kind = "F", x = x, y = y, text = clean(text), target = targetID, vis = vis, units = units })

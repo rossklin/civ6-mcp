@@ -42,6 +42,46 @@ Verified at T85 on 2026-12-02, in both contexts. `UnitManager.GetUnit(me, 0)` (I
 
 Every unit lookup therefore compares `unit:GetID()` with the requested id and reports `UNIT_NOT_FOUND` on a mismatch: `_lua_get_unit` and `_lua_get_unit_gamecore` in `lua/_helpers.py`, and the move, attack, unit action and pathing templates. Keep that check in any new lookup.
 
+### `Map.GetUnitsAt` misses religious units and traders
+
+Verified at T53 on 2026-12-04, in both contexts, on a tile holding a Russian Apostle and a city-state Trader.
+
+| Call | Result |
+|---|---|
+| `Map.GetUnitsAt(x, y)` (InGame), `Map.GetUnitsAt(plot)` (GameCore) | a list with 0 units |
+| `Units.GetUnitsInPlot(plot)` | empty |
+| `Units.GetUnitsInPlotLayerID(x, y, MapLayers.ANY)` | both units, as a plain table for `ipairs` |
+
+The first two only return the default map layer, which holds military units and ordinary civilians. Religious units and traders are on other layers. On a tile with a Galley and a Trader, `Map.GetUnitsAt` returned only the Galley. For a tile with no units the layer call returns an empty table, not nil.
+
+Because of this the Units section never listed a theological combat target, and `attack_unit` answered `WRONG_ATTACKER_TYPE` for one. With the all-layer scan, the Apostle attack at peace worked and reported both HP changes.
+
+Which call to use:
+
+- All layers when religious units matter: the attack listing in `units.lua`, `attack_unit.lua`, `attack_outcome_query.lua` and the floater labels in `effect_log.lua`. A trader then appears as a `FORMATION_CLASS_CIVILIAN` unit, so the capture logic skips rows with `MakeTradeRoute`.
+- `Map.GetUnitsAt` where only the military defender or a capturable civilian matters: city ranged attacks, garrisons, the capture check.
+
+`build_move_unit.lua` scans all layers too. It skips traders, and it refuses a religious mover whose destination holds a foreign religious unit (`ERR:RELIGIOUS_UNIT_ON_TILE`), because the move would become theological combat.
+
+### Religious units do not share a tile
+
+Verified at T54 on 2026-12-04, each time by sending the raw `MOVE_TO` and reading the position from GameCore.
+
+- **Two of our own.** A Missionary ordered onto the tile of another of our Missionaries (which had no moves) stayed where it was and kept its movement. `CanStartOperation(SWAP_UNITS)` was false. `move_unit` reports this as `STACKING_CONFLICT`.
+- **Ours and a foreign one.** An Apostle ordered onto a Russian Apostle's tile without the `ATTACK` modifier did not move, no combat happened and no movement was charged. With the modifier the same order is theological combat (see below). `move_unit` refuses with `RELIGIOUS_UNIT_ON_TILE`.
+- **`CanStartOperation(MOVE_TO)` was true in both cases**, so it cannot be used to predict either refusal.
+- A religious unit bought while another stands next to the Holy Site appears on the Holy Site as usual. What happens when the Holy Site itself is occupied by a religious unit was not tried.
+
+### Theological combat
+
+Verified at T53 on 2026-12-04 (our Apostle against a Russian Apostle, at peace).
+
+- There is no dedicated operation. A `MOVE_TO` with the `ATTACK` modifier onto the other religious unit's tile is resolved as theological combat, and `CanStartOperation` for it is true without a war.
+- `CombatManager.SimulateAttackInto(unit:GetComponentID(), nil, x, y)` returns `COMBAT_TYPE == CombatTypes.RELIGIOUS`. It estimated 34 dealt and 27 taken; the fight gave 28 and 31.
+- `unit:GetReligiousStrength()` (InGame) is the strength the unit panel shows: 110 for an Apostle, 0 for a Warrior.
+- The game raised the usual attack popup and a damage floater on both tiles.
+- `move_unit` always carries the `ATTACK` modifier, so moving a religious unit onto a foreign religious unit's tile would start the same fight. `build_move_unit.lua` refuses that move and points to `attack_unit` (seen live at T54).
+
 ### `PlayersVisibility:IsUnitVisible` exists only in InGame
 
 Verified at T85 on 2026-12-02. `PlayersVisibility[me]:IsUnitVisible(unit)` is a function in InGame and nil in GameCore. The game's UI uses it together with tile visibility to decide whether to show a foreign unit (`MapSearchPanel.lua`, `WorldInput.lua`). In the test game it agreed with tile visibility for all 37 foreign units; no stealth unit was present, so the filtering of an unseen unit is not yet observed.
@@ -110,7 +150,7 @@ Details that the implementation depends on:
 - **Gossip uses `StatusMessage` too**, with `type == ReportingStatusTypes.GOSSIP`. Combat and plunder popups have `ReportingStatusTypes.DEFAULT`. Only the latter are logged.
 - **`NotificationAdded` repeats.** The engine raises it again for every open notification at the start of a turn, and "Command Units" gets a new id after almost every command. The listener logs each (player, id) pair once, and `effects.py` drops the notification types that carry no news.
 - **Text is marked up** with `[COLOR_*]`, `[ENDCOLOR]`, `[NEWLINE]` and `[ICON_*]` tags. `clean_game_text` in `effects.py` removes them.
-- **`Units.GetUnitsInPlot(plot)` works in InGame** and is how the listener notes which units stand on a floater's tile.
+- **The listener notes which units stand on a floater's tile** with `Units.GetUnitsInPlotLayerID(x, y, MapLayers.ANY)`. `Units.GetUnitsInPlot(plot)` works in InGame too, but leaves out religious units and traders (see "`Map.GetUnitsAt` misses religious units and traders").
 - **The listeners must read the real local player.** `connection.apply_perspective` replaces the text `Game.GetLocalPlayer()` with the seat's id in every script, including function bodies that are installed once and then run during other players' turns. `effect_log.lua` therefore calls `Game["GetLocalPlayer"]()` inside its listeners. The same applies to anything run through `run_lua`.
 - `Events.GoodyHutReward(playerID, unitID, rewardType, rewardSubType)` and `Events.ImprovementActivated` also fire in InGame for a tribal village, but carry only type hashes. The floating text has the finished wording.
 

@@ -411,6 +411,38 @@ class TestBuildAttackUnit:
         # The old unconditional war gate is gone
         assert "enemyOwner ~= 63" not in lua
 
+    def test_target_scan_reads_every_map_layer(self):
+        """Map.GetUnitsAt only returns the default map layer and misses
+        religious units and traders (live-verified T53: a foreign Apostle
+        next to ours was never listed and could not be attacked). The
+        listing, the attack and its outcome poll read every layer."""
+        scan = "Units.GetUnitsInPlotLayerID(tx, ty, MapLayers.ANY)"
+        for lua in (
+            lq.build_attack_unit(7, 12, 4),
+            lq.build_units_query(),
+            lq.build_attack_outcome_query(7, 12, 4),
+        ):
+            assert scan in lua
+            assert ":Units() do" not in lua
+        # A trader shows up on the all-layer scan but is not a capture target
+        assert "ERR:TRADER_TARGET" in lq.build_attack_unit(7, 12, 4)
+        assert "oInfo.MakeTradeRoute" in lq.build_units_query()
+
+    def test_move_sees_religious_units_and_refuses_accidental_combat(self):
+        """move_unit always carries the ATTACK modifier, so a religious unit
+        moved onto a foreign religious unit's tile would start theological
+        combat. The move scan reads every layer, refuses that case and skips
+        traders, which block nobody."""
+        lua = lq.build_move_unit(7, 12, 4)
+        assert "Units.GetUnitsInPlotLayerID(targetX, targetY, MapLayers.ANY)" in lua
+        assert ":Units() do" not in lua
+        assert "ERR:RELIGIOUS_UNIT_ON_TILE" in lua
+        assert "if info and info.MakeTradeRoute then" in lua
+        # The refusal comes before any operation is requested
+        assert lua.index("ERR:RELIGIOUS_UNIT_ON_TILE") < lua.index(
+            "UnitManager.RequestOperation"
+        )
+
     def test_tile_classification_by_occupancy_class(self):
         lua = lq.build_attack_unit(7, 12, 4)
         assert 'occupancyClass(entry) == "RELIGIOUS"' in lua

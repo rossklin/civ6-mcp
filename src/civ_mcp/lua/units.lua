@@ -77,7 +77,11 @@ for i, u in Players[id]:GetUnits():Members() do
                     local tx, ty = x + dx, y + dy
                     local d = Map.GetPlotDistance(x, y, tx, ty)
                     if d >= 1 and d <= rng then
-                        local plotUnits = Map.GetUnitsAt(tx, ty)
+                        -- Every map layer: Map.GetUnitsAt only returns the
+                        -- default layer and so misses religious units and
+                        -- traders (live-verified T53 - a foreign Apostle
+                        -- next to ours was never listed as a target).
+                        local plotUnits = Units.GetUnitsInPlotLayerID(tx, ty, MapLayers.ANY)
                         do
                             -- Classify the tile's hostile units. Occupancy
                             -- rules allow one military defender plus one
@@ -90,10 +94,10 @@ for i, u in Players[id]:GetUnits():Members() do
                             local civ, civHP = nil, 0
                             local sup, supHP = nil, 0
                             local rel, relHP = nil, 0
-                            -- Map.GetUnitsAt returns nil for a tile with no
-                            -- units; a district can still be there (below).
+                            -- The list is empty for a tile with no units; a
+                            -- district can still be there (below).
                             if plotUnits then
-                                for other in plotUnits:Units() do
+                                for _, other in ipairs(plotUnits) do
                                     local otherOwner = other:GetOwner()
                                     if otherOwner ~= id then
                                         local oInfo = GameInfo.Units[other:GetType()]
@@ -109,6 +113,11 @@ for i, u in Players[id]:GetUnits():Members() do
                                             local oHP = other:GetMaxDamage() - other:GetDamage()
                                             if oClass == "RELIGIOUS" then
                                                 if rel == nil then rel, relHP = oName, oHP end
+                                            elseif oInfo and oInfo.MakeTradeRoute then
+                                                -- A trader is not a capture
+                                                -- target (its route is
+                                                -- plundered with
+                                                -- UNITCOMMAND_PLUNDER_TRADE_ROUTE).
                                             elseif oClass == "FORMATION_CLASS_CIVILIAN" then
                                                 if civ == nil then civ, civHP = oName, oHP end
                                             elseif oClass == "FORMATION_CLASS_SUPPORT" then
@@ -448,7 +457,17 @@ for i, u in Players[id]:GetUnits():Members() do
             levied = csName .. "~" .. (oi:GetLevyTurnLimit() - counter)
         end)
         if not okLevy then levied = "?~" .. tostring(errLevy):gsub("[|~]", "/") end
-        print(uid .. "|" .. nm .. "|" .. ut .. "|" .. x .. "," .. y .. "|" .. u:GetMovesRemaining() .. "/" .. u:GetMaxMoves() .. "|" .. (u:GetMaxDamage() - u:GetDamage()) .. "/" .. u:GetMaxDamage() .. "|" .. cs .. "|" .. rs .. "|" .. charges .. "|" .. targets .. "|" .. promo .. "|" .. canUp .. "|" .. upName .. "|" .. upCost .. "|" .. validImps .. "|" .. relName .. "|" .. queued .. "|" .. levied)
+        -- Religious (theological combat) strength: the unit's own value as
+        -- the unit panel shows it (live-verified T53: 110 for an Apostle, 0
+        -- for a Warrior), else the GameInfo base value.
+        local relStr = entry and entry.ReligiousStrength or 0
+        local okRS, liveRS = pcall(function() return u:GetReligiousStrength() end)
+        if okRS and liveRS ~= nil then
+            relStr = liveRS
+        elseif not okRS then
+            print("MCP_TRACE|units|GetReligiousStrength failed: " .. tostring(liveRS))
+        end
+        print(uid .. "|" .. nm .. "|" .. ut .. "|" .. x .. "," .. y .. "|" .. u:GetMovesRemaining() .. "/" .. u:GetMaxMoves() .. "|" .. (u:GetMaxDamage() - u:GetDamage()) .. "/" .. u:GetMaxDamage() .. "|" .. cs .. "|" .. rs .. "|" .. charges .. "|" .. targets .. "|" .. promo .. "|" .. canUp .. "|" .. upName .. "|" .. upCost .. "|" .. validImps .. "|" .. relName .. "|" .. queued .. "|" .. levied .. "|" .. relStr)
         -- Track tile occupancy + formation state (checked via game API, not heuristic)
         local key = x .. "," .. y
         if not tileUnits[key] then tileUnits[key] = {} end

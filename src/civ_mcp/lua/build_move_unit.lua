@@ -33,9 +33,9 @@
 --     the game's UI uses in UnitFlagManager.lua) are
 --     FORMATION_CLASS_CIVILIAN in the data but treated as their own class:
 --     they co-locate with civilians and military but conflict with each
---     other. Not yet verified live (no religious units in the test game) -
---     verify with the first missionary/apostle and record the outcome in
---     the diary notes.
+--     other (live-verified T54: the engine left a Missionary in place
+--     when it was ordered onto another of our Missionaries, and an
+--     Apostle ordered onto a foreign Apostle without the ATTACK modifier).
 --   * No MOVE_TO pre-check on the common path: the UI fire-and-forgets the
 --     final MOVE_TO too; move_unit's GameCore position readback is the
 --     verification. A rejected MOVE_TO was verified live to charge NO
@@ -46,7 +46,9 @@
 -- not handled here, same as before this template existed.
 --
 -- Emits OK:SWAPPING|<x>,<y>|from:<fx>,<fy>, OK:CAPTURE_MOVE|... or
--- OK:MOVING_TO|... on success; ERR:* lines otherwise.
+-- OK:MOVING_TO|... on success; ERR:* lines otherwise
+-- (ERR:RELIGIOUS_UNIT_ON_TILE when a religious mover targets a tile held by
+-- a foreign religious unit).
 
 local me = Game.GetLocalPlayer()
 local unit = UnitManager.GetUnit(me, __UNIT_ID__)
@@ -84,21 +86,50 @@ params[UnitOperationTypes.PARAM_MODIFIERS] = UnitOperationMoveModifiers.ATTACK
 -- destination makes the order an attack-move (tag only - the ATTACK
 -- modifier above is what actually arms it).
 __LUA_OCCUPANCY_CLASS__
+--
+-- The scan reads every map layer: Map.GetUnitsAt only returns the default
+-- layer and misses religious units and traders (live-verified T53). Two
+-- consequences of seeing them:
+--   * A trader is on a layer of its own and blocks nobody, so it is skipped
+--     (in the data it is FORMATION_CLASS_CIVILIAN and would otherwise read
+--     as blocking our civilians and as a capture target).
+--   * A foreign religious unit on the destination stops a religious mover:
+--     the ATTACK modifier would turn the move into theological combat,
+--     which needs no war. That has to be asked for with attack_unit, so the
+--     move is refused. For any other mover a foreign religious unit is no
+--     obstacle and no capture target.
 local moverClass = occupancyClass(GameInfo.Units[unit:GetType()])
 local blockedBy = nil
+local foreignReligious = nil
 local hasHostile = false
-local tgtUnits = Map.GetUnitsAt(targetX, targetY)
+local tgtUnits = Units.GetUnitsInPlotLayerID(targetX, targetY, MapLayers.ANY)
 if tgtUnits then
-    for other in tgtUnits:Units() do
-        if other:GetOwner() == me then
-            local info = GameInfo.Units[other:GetType()]
-            if moverClass ~= nil and occupancyClass(info) == moverClass then
+    for _, other in ipairs(tgtUnits) do
+        local info = GameInfo.Units[other:GetType()]
+        local otherClass = occupancyClass(info)
+        if info and info.MakeTradeRoute then
+            -- trader: own layer, see above
+        elseif other:GetOwner() == me then
+            if moverClass ~= nil and otherClass == moverClass then
                 blockedBy = info.UnitType
+            end
+        elseif otherClass == "RELIGIOUS" then
+            if moverClass == "RELIGIOUS" and foreignReligious == nil then
+                foreignReligious = info.UnitType
             end
         else
             hasHostile = true
         end
     end
+end
+
+if foreignReligious ~= nil then
+    print("ERR:RELIGIOUS_UNIT_ON_TILE|A foreign " .. foreignReligious
+        .. " stands at (" .. targetX .. "," .. targetY
+        .. "). Religious units cannot share a tile, and moving onto it would start theological combat."
+        .. " Move to a different tile, or use attack_unit to fight it (Apostles and Inquisitors only; no war needed).")
+    print("__MCP_SENTINEL_TAG__")
+    return
 end
 
 if blockedBy ~= nil then

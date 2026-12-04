@@ -301,6 +301,8 @@ class UnitInfo:
     max_health: int
     combat_strength: int = 0
     ranged_strength: int = 0
+    # Strength in theological combat (Apostle, Inquisitor, ...), 0 otherwise
+    religious_strength: int = 0
     build_charges: int = 0
     available_promotions: list[PromotionOption] = field(default_factory=list)
     can_upgrade: bool = False

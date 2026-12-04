@@ -115,9 +115,13 @@ local relName, relHP, relMax = nil, 0, 0
 local relUnit = nil
 local sawForeignName, sawForeignOwner = nil, -1
 local sawRelName = nil
-local tgtUnits = Map.GetUnitsAt(tx, ty)
+local sawHostileTrader = nil
+-- Every map layer: Map.GetUnitsAt only returns the default layer and so
+-- misses religious units and traders (live-verified T53), which made every
+-- theological attack fail with WRONG_ATTACKER_TYPE.
+local tgtUnits = Units.GetUnitsInPlotLayerID(tx, ty, MapLayers.ANY)
 if tgtUnits then
-    for other in tgtUnits:Units() do
+    for _, other in ipairs(tgtUnits) do
         local otherOwner = other:GetOwner()
         if otherOwner ~= me then
             local oInfo = GameInfo.Units[other:GetType()]
@@ -140,6 +144,10 @@ if tgtUnits then
                     if relName == nil then
                         relName, relHP, relMax, relUnit = oName, oHP, oMax, other
                     end
+                elseif oInfo and oInfo.MakeTradeRoute then
+                    -- A trader is not a capture target: its route is
+                    -- plundered with UNITCOMMAND_PLUNDER_TRADE_ROUTE.
+                    sawHostileTrader = oName
                 elseif oClass == "FORMATION_CLASS_CIVILIAN" then
                     if civName == nil then
                         civName, civHP, civMax = oName, oHP, oMax
@@ -262,6 +270,8 @@ if simName == nil then
         else
             print("ERR:ATTACK_BLOCKED|Cannot move onto (" .. tx .. "," .. ty .. ") to capture " .. civName .. ".")
         end
+    elseif sawHostileTrader ~= nil then
+        print("ERR:TRADER_TARGET|" .. sawHostileTrader .. " at (" .. tx .. "," .. ty .. ") is a trader - it cannot be attacked or captured. Move a military unit onto its tile and use unit_action UNITCOMMAND_PLUNDER_TRADE_ROUTE.")
     else
         print("ERR:NOT_AT_WAR|Cannot attack " .. sawForeignName .. " - you are at peace with " .. ownerDisplayName(sawForeignOwner) .. ". Declare war first or target a different unit.")
     end

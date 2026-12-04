@@ -745,7 +745,7 @@ def parse_units_response(lines: list[str]) -> list[UnitInfo]:
                     )
                 )
     # Pass 2: parse unit lines with formation lookup
-    # Line format: id|name|type|x,y|moves/max|hp/max|cs|rs|charges|targets|promo|canUp|upName|upCost|imps|religion|queuedX,queuedY
+    # Line format: id|name|type|x,y|moves/max|hp/max|cs|rs|charges|targets|promo|canUp|upName|upCost|imps|religion|queuedX,queuedY|levy|religiousStrength
     for line in lines:
         if line.startswith(("FORMATION|", "UACTION|")):
             continue
@@ -804,6 +804,16 @@ def parse_units_response(lines: list[str]) -> list[UnitInfo]:
                     "levy lookup failed for unit %s: %s", parts[0], turns_raw
                 )
                 levied_from = ""
+        # parts[18]: religious (theological combat) strength, 0 for
+        # non-religious units
+        religious_strength = 0
+        if len(parts) > 18 and parts[18]:
+            try:
+                religious_strength = int(float(parts[18]))
+            except ValueError:
+                log.warning(
+                    "bad religious strength for unit %s: %r", parts[0], parts[18]
+                )
         fm = formations.get(int(parts[0]))
         units.append(
             UnitInfo(
@@ -818,6 +828,7 @@ def parse_units_response(lines: list[str]) -> list[UnitInfo]:
                 max_health=int(hp_max),
                 combat_strength=cs,
                 ranged_strength=rs,
+                religious_strength=religious_strength,
                 build_charges=charges,
                 targets=targets,
                 available_promotions=available_promotions,

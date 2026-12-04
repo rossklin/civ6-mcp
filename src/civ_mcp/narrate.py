@@ -244,6 +244,8 @@ def narrate_units(
             strength = f" CS:{u.combat_strength}"
             if u.ranged_strength > 0:
                 strength += f" RS:{u.ranged_strength}"
+        if u.religious_strength > 0:
+            strength += f" religious:{u.religious_strength}"
         status = ""
         if u.health < u.max_health:
             status = f" [HP: {u.health}/{u.max_health}]"

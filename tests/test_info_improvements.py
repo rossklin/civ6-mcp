@@ -334,6 +334,21 @@ class TestCityStateOps:
         assert "[LEVIED from Nalanda, 15 turns left]" in text
         assert text.count("LEVIED") == 1
 
+    def test_religious_strength_is_shown(self):
+        from civ_mcp.lua.units import parse_units_response
+
+        apostle = (
+            "2228243|Apostle|UNIT_APOSTLE|12,10|4/4|100/100|0|0|5||0|0||0||"
+            "RELIGION_ZOROASTRIANISM|||110"
+        )
+        warrior = "131073|Warrior|UNIT_WARRIOR|8,8|2/2|100/100|20|0|0||0|0||0|||||0"
+        units = parse_units_response([apostle, warrior])
+        assert units[0].religious_strength == 110
+        assert units[1].religious_strength == 0
+        text = nr.narrate_units(units)
+        assert "at (12,10) — religious:110 moves 4/4" in text
+        assert text.count("religious:") == 1
+
 
 class TestForeignUnitsSection:
     def test_section_follows_units(self):

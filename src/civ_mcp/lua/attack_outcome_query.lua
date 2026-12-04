@@ -107,8 +107,11 @@ end
 -- unit stacked with the defender is never the combat target, so it must not
 -- be read as the enemy - when the defender dies the tile reports KILLED
 -- even if its civilian is still there.
--- (Map.GetUnitsAt takes the plot object in GameCore, as the game's own
--- Maps/Utility/PlotFiltering.lua calls it.)
+-- Units are read on every map layer: Map.GetUnitsAt only returns the default
+-- layer and misses religious units and traders, so the defender of a
+-- theological attack would always read as KILLED (live-verified T53, in
+-- GameCore too: Units.GetUnitsInPlotLayerID(x, y, MapLayers.ANY) returned
+-- the Apostle and the Trader that Map.GetUnitsAt(plot) did not).
 __LUA_OCCUPANCY_CLASS__
 local function targetCategory(info)
     local class = occupancyClass(info)
@@ -118,9 +121,9 @@ local function targetCategory(info)
     return "MILITARY"
 end
 if not enemyFound and plot then
-    local tileUnits = Map.GetUnitsAt(plot)
+    local tileUnits = Units.GetUnitsInPlotLayerID(tx, ty, MapLayers.ANY)
     if tileUnits then
-        for u in tileUnits:Units() do
+        for _, u in ipairs(tileUnits) do
             if u:GetOwner() ~= me then
                 local entry = GameInfo.Units[u:GetType()]
                 if targetCategory(entry) == targetClass then
