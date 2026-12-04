@@ -41,24 +41,26 @@ async def mark_effects(gs: Any) -> bool:
     return True
 
 
-async def collect_effects(gs: Any) -> list[str]:
+async def collect_effects(gs: Any) -> list[str] | None:
     """Text lines for what was logged since this seat last asked.
 
     A seat that has never asked only marks its place: what is in the log
     from before it started watching is not its news.
+
+    Returns None when the log cannot be reached, so a caller that reads
+    repeatedly can stop asking.
     """
     since = getattr(gs, "_effect_seq", None)
     if since is None:
-        await mark_effects(gs)
-        return []
+        return [] if await mark_effects(gs) else None
     try:
         lines = await gs.conn.execute_write(lq.build_effect_log_query(since))
         seq, effects = lq.parse_effect_log(lines)
     except Exception:
         log.warning("Could not read the game feedback log", exc_info=True)
-        return []
+        return None
     if seq is None:
         log.warning("Game feedback log returned no sequence: %r", lines)
-        return []
+        return None
     gs._effect_seq = seq
     return lq.format_effects(effects)

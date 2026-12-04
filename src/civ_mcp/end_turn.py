@@ -1763,7 +1763,7 @@ async def build_post_turn_report(
     # What the game showed since this seat last looked: its own notifications
     # and the floating text on tiles it could see, from the end of its turn
     # and from the other players' turns (effect_feed.py).
-    for line in await collect_effects(gs):
+    for line in await collect_effects(gs) or []:
         events.append(lq.TurnEvent(priority=3, category="feedback", message=line))
 
     # Auto-resolve any diplomacy that arrived in the meantime (deals are

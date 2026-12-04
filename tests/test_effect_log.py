@@ -123,11 +123,40 @@ def test_later_reads_ask_for_what_is_newer():
     assert gs._effect_seq == 41
 
 
-def test_a_failed_read_returns_nothing_and_keeps_the_place():
+def test_a_failed_read_returns_none_and_keeps_the_place():
     gs = _FakeGame([])  # no responses: execute_write raises IndexError
     gs._effect_seq = 12
-    assert asyncio.run(collect_effects(gs)) == []
+    assert asyncio.run(collect_effects(gs)) is None
     assert gs._effect_seq == 12
+
+
+def test_feedback_that_landed_after_the_last_batch_opens_the_next(monkeypatch):
+    """Seen live: the notification for a war declaration arrived after its
+    batch had returned. It must not be skipped by the next batch."""
+    monkeypatch.setattr(command_executor, "_FEEDBACK_SETTLE_SECONDS", 0)
+    gs = _FakeGame(
+        [
+            [
+                "FX|21|85|N|-1|-1|Declaration of War|NOTIFICATION_DECLARE_WAR"
+                "|Lady Six Sky has declared war on Trajan.",
+                "FX_SEQ|21",
+            ],
+            ["FX_SEQ|21"],
+            ["FX_SEQ|21"],
+        ]
+    )
+    gs._effect_seq = 20
+    out = _run(
+        gs,
+        [{"action": "unit_action", "params": {"unit_id": 1, "unit_action": "X"}}],
+    )
+    assert out.splitlines() == [
+        "Since your last command:",
+        "    game: Notification: Declaration of War - "
+        "Lady Six Sky has declared war on Trajan.",
+        "[1/1] unit_action: ACTION|X done",
+    ]
+    assert gs.conn.since == [20, 21, 21]
 
 
 # --- execute_commands ------------------------------------------------------

@@ -34,7 +34,7 @@ import math
 import re
 from typing import TYPE_CHECKING, Any
 
-from civ_mcp.effect_feed import collect_effects, mark_effects
+from civ_mcp.effect_feed import collect_effects
 from civ_mcp.lua._helpers import FreeText
 
 if TYPE_CHECKING:
@@ -290,10 +290,17 @@ async def execute_commands(gs: GameState, commands_json: str) -> str:
     results: list[str] = []
     total = len(commands)
 
-    # Game feedback (notifications, popups, floating text): skip what is
-    # already in the log, then report what each command adds. If the log
-    # cannot be reached the batch runs without it.
-    feedback_on = await mark_effects(gs)
+    # Game feedback (notifications, popups, floating text): report what each
+    # command adds to the log. Some of it lands seconds late (a war
+    # declaration's notification, a ranged attack's popup), after the batch
+    # that caused it has returned, so what arrived since this seat's last
+    # read is listed first. If the log cannot be reached the batch runs
+    # without it.
+    earlier = await collect_effects(gs)
+    feedback_on = earlier is not None
+    if earlier:
+        results.append("Since your last command:")
+        results.extend(_feedback_block(earlier))
     ran_any = False
 
     for i, cmd in enumerate(commands):
@@ -362,14 +369,14 @@ async def execute_commands(gs: GameState, commands_json: str) -> str:
                 f"[{i + 1}/{total}] {action}: ERROR — {e}"
             )
         if feedback_on:
-            results.extend(_feedback_block(await collect_effects(gs)))
+            results.extend(_feedback_block(await collect_effects(gs) or []))
 
     # Feedback lands on later frames than the command that caused it, so
     # look once more after a short wait. What turns up then cannot be tied
     # to one command; floating text carries its tile.
     if feedback_on and ran_any:
         await asyncio.sleep(_FEEDBACK_SETTLE_SECONDS)
-        late = _feedback_block(await collect_effects(gs))
+        late = _feedback_block(await collect_effects(gs) or [])
         if late:
             results.append("After the batch:")
             results.extend(late)
