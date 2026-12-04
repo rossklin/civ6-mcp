@@ -1,13 +1,13 @@
 ---@diagnostic disable: lowercase-global
 -- Pre-move visibility snapshot (GameCore context).
 --
--- NOT a standalone query: build_pre_move_snapshot_query() in units.py
--- prepends this to the tribal-village snapshot so both ride one round trip
--- (that query prints the sentinel).
+-- This file is a TEMPLATE loaded by build_pre_move_snapshot_query() in
+-- units.py.
+--   __MCP_SENTINEL_TAG__  the response sentinel (see _helpers.SENTINEL)
 --
 -- Records which plots the local player has revealed and which are currently
--- visible, in the persistent global __civmcp_vis (same persistence pattern
--- as __civmcp_goody). After the move, visibility_diff.lua compares the
+-- visible, in the persistent global __civmcp_vis. After the move,
+-- visibility_diff.lua compares the
 -- current state against it. Diffing before/after inside the game means no
 -- sight range or radius has to be assumed, whatever the unit can see.
 --
@@ -26,3 +26,4 @@ pcall(function()
     end
     __civmcp_vis = { player = me, turn = Game.GetCurrentGameTurn(), rev = rev, seen = seen }
 end)
+print("__MCP_SENTINEL_TAG__")

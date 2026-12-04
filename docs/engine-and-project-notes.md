@@ -75,6 +75,47 @@ After a diplomatic effect registers, such as a completed friendship, a GameCore 
 
 Read diplomacy outcomes through InGame, as `_await_diplo_ai_answer` and `build_diplo_effect_check` do. Same-frame staleness still applies in InGame, so re-read in a separate round-trip after about 0.5 s.
 
+## Game feedback: notifications, popups and floating text
+
+Verified live on 2026-12-04 in two handoff games (Maya T85 to T89, Arabia T1 to T3), with listeners added from the InGame context. Used by `lua/effect_log.lua`, `lua/effects.py` and `effect_feed.py`, which list this feedback under each command of `execute_commands` and in the turn rollover report.
+
+The game tells a human what an action did in three ways. Each is an engine event that a script in InGame can listen to with `Events.<name>.Add`, alongside the game's own handlers:
+
+| What the human sees | Event | Arguments |
+|---|---|---|
+| Icons on the right | `Events.NotificationAdded` | `playerID, notificationID`; read the text with `NotificationManager.Find` |
+| Auto-closing popup at the top | `Events.StatusMessage` | `message, displayTime, type, subType` |
+| Text floating over a tile | `Events.WorldTextMessage` | `messageType, delay, x, y, text, visibility, targetID` |
+
+What each action raised:
+
+| Action | Notification | Popup | Floating text |
+|---|---|---|---|
+| Enter a tribal village | "Tribal Village Contacted" (+1 era score) | none | the reward, e.g. `+1 New Population` |
+| Attack | none | "Your Warrior (38 damage) attacked an enemy Warrior (32 damage)!" | damage on both tiles, XP on the attacker's |
+| Pillage | none | "You received 58 [ICON_Faith] Faith in plunder from your pillaging." | `+58 [ICON_Faith]` on the tile |
+| Heal at end of turn | none | none | `+10` on the unit's tile |
+| Declare war | "Declaration of War" | none | none |
+| Capture a civilian, either direction | none | none | none |
+| Build an improvement | none | none | none |
+
+Details that the implementation depends on:
+
+- **Popups are worded for the local player.** When the human attacked an agent's unit, the popup read "Your Warrior attacked an enemy Warrior" from the human's side. No "your unit was attacked" text is produced for the other player. So a popup is only shown to the seat that was the local player when it was raised.
+- **Floating text has no perspective**, only a tile, and it is raised for fights anywhere on the map, including ones the seat cannot see. The listener records which players could see the tile at that moment and the reader filters on it. In every case seen, the `visibility` argument was 0 and `targetID` was -1.
+- **Damage floaters come from Lua, and still raise the event.** `UnitFlagManager.lua` creates them with `UI.AddWorldViewText` on `Events.UnitDamageChanged`; that call raises `WorldTextMessage` like the engine's own floaters (XP, yields, rewards). One listener covers both. Lua-raised ones carry `EventSubTypes.DAMAGE` as message type.
+- **The event arrives on a later frame.** A script that calls `UI.AddWorldViewText` does not see its own event before it returns. After a real command the feedback was in the log by the next round-trip, but `execute_commands` still reads once more after a short wait.
+- **Gossip uses `StatusMessage` too**, with `type == ReportingStatusTypes.GOSSIP`. Combat and plunder popups have `ReportingStatusTypes.DEFAULT`. Only the latter are logged.
+- **`NotificationAdded` repeats.** The engine raises it again for every open notification at the start of a turn, and "Command Units" gets a new id after almost every command. The listener logs each (player, id) pair once, and `effects.py` drops the notification types that carry no news.
+- **Text is marked up** with `[COLOR_*]`, `[ENDCOLOR]`, `[NEWLINE]` and `[ICON_*]` tags. `clean_game_text` in `effects.py` removes them.
+- **`Units.GetUnitsInPlot(plot)` works in InGame** and is how the listener notes which units stand on a floater's tile.
+- **The listeners must read the real local player.** `connection.apply_perspective` replaces the text `Game.GetLocalPlayer()` with the seat's id in every script, including function bodies that are installed once and then run during other players' turns. `effect_log.lua` therefore calls `Game["GetLocalPlayer"]()` inside its listeners. The same applies to anything run through `run_lua`.
+- `Events.GoodyHutReward(playerID, unitID, rewardType, rewardSubType)` and `Events.ImprovementActivated` also fire in InGame for a tribal village, but carry only type hashes. The floating text has the finished wording.
+
+Only one tribal village reward (population) was observed. Gold, units and boosts are expected to arrive the same way, because no Lua file in the install builds that text, but they are not yet seen.
+
+The capture of a civilian raises none of the three, so it is reported from the command result (`attack_unit`) on the capturing side. On the losing side the rollover report's snapshot diff calls the unit "killed".
+
 ## Handoff: only the local player is human
 
 In the human-vs-agent handoff, the keeper makes one managed civ the local player at the start of its turn. The engine treats that civ as human and every other player as built-in AI for the whole turn. That includes the other managed civs.

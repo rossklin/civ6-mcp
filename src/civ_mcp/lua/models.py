@@ -252,21 +252,21 @@ class AttackOutcome:
     attacker_dist: int = -1
 
 @dataclass
-class GoodyReward:
-    """One tribal-village (goody hut) reward, captured from GameCore events.
+class GameEffect:
+    """One piece of feedback the game showed, read from effect_log.lua.
 
-    Recorded by the persistent ``GameEvents.UnitTriggerGoodyHut`` handler and
-    diffed against the pre-move sequence number so ``move_unit`` can report
-    exactly what reward a unit received when it stepped on a tribal village.
+    ``kind`` is ``N`` (notification), ``S`` (auto-closing popup) or ``F``
+    (text floating over a tile).
     """
 
     seq: int  # monotonic sequence assigned by the listener
     turn: int
-    player_id: int
-    unit_id: int
-    subtype: str  # SubTypeGoodyHut, e.g. GOODYHUT_SMALL_GOLD
-    category: str  # parent GoodyHutType, e.g. GOODYHUT_GOLD
-    description: str = ""  # best-effort LOC float-text (tokens stripped)
+    kind: str
+    x: int  # tile of a floating text, -1 otherwise
+    y: int
+    text: str  # markup already removed
+    detail: str = ""  # N: notification type name. F: the units on the tile.
+    summary: str = ""  # N: the notification's longer text
 
 
 @dataclass

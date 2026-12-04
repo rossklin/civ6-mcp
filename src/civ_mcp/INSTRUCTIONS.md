@@ -60,6 +60,8 @@ Example:
 
 Commands execute in order. Movement/attack commands return visibility intel (newly revealed tiles, enemy units) and combat results inline, so you can call this tool multiple times per turn to scout first, then act on what you learn. Prefer fewer, larger batches where possible.
 
+Under a command's result, lines starting with `game:` repeat what the game itself showed in response: new notifications, the short popup messages ("You received 58 Faith in plunder from your pillaging.") and the text that floats over a tile, given with its coordinates and the units standing there ("+1 New Population at (23,23) [your Warrior]", "-36 at (10,19) [your Warrior]"). This is how you learn what a tribal village gave you, what a pillage yielded and how much damage or healing a unit took. Feedback that arrives a moment late is listed under "After the batch:" at the end. The turn rollover report lists the same kind of lines for what happened on tiles you could see during the other players' turns.
+
 Conventions:
     - Coordinates: ``target_x``/``target_y`` are map tiles.
     - ``unit_id``: the unit's ID — the ``[id:N]`` value shown for each unit

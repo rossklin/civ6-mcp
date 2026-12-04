@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 from civ_mcp import handoff, lua as lq
 from civ_mcp.connection import LuaError
+from civ_mcp.effect_feed import collect_effects
 from civ_mcp.game_lifecycle import cleanup_old_autosaves, save_game
 
 if TYPE_CHECKING:
@@ -1758,6 +1759,12 @@ async def build_post_turn_report(
     events: list[lq.TurnEvent] = []
     if snap_before and snap_after:
         events = gs._diff_snapshots(snap_before, snap_after)
+
+    # What the game showed since this seat last looked: its own notifications
+    # and the floating text on tiles it could see, from the end of its turn
+    # and from the other players' turns (effect_feed.py).
+    for line in await collect_effects(gs):
+        events.append(lq.TurnEvent(priority=3, category="feedback", message=line))
 
     # Auto-resolve any diplomacy that arrived in the meantime (deals are
     # declined, sessions closed — silently), then drain the informational

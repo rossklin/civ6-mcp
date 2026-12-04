@@ -35,10 +35,7 @@ from civ_mcp.lua.map_tacks import (
     build_map_tacks_query,
     normalize_tack_type,
 )
-from civ_mcp.narrate import (
-    narrate_goody_rewards,
-    narrate_settle_candidates,
-)
+from civ_mcp.narrate import narrate_settle_candidates
 from civ_mcp.narrate_unified import narrate_full_state
 
 if TYPE_CHECKING:
@@ -112,6 +109,10 @@ class GameState:
         # deals are auto-resolved SILENTLY — they expect a reaction the
         # agent has no path to give, and surfacing them invites hunting.
         self._diplo_auto_notes: list[str] = []
+        # Last sequence number of the game feedback log (effect_log.lua)
+        # already reported to this seat; None until it first asks. See
+        # effect_feed.py.
+        self._effect_seq: int | None = None
         # Diplomatic-state watch (pid -> last seen state name, e.g. "WAR"):
         # transitions into WAR/DENOUNCED are reported as turn-report notes
         # (end_turn._auto_clear_diplomacy).  Pre-marked by our own
@@ -180,26 +181,14 @@ class GameState:
     # ------------------------------------------------------------------
 
     async def move_unit(self, unit_id: int, target_x: int, target_y: int) -> str:
-        # Pre-move, in one round trip: snapshot what is revealed/visible (for
-        # the post-move discovery report), and install the tribal-village
-        # (goody hut) reward listener + snapshot its reward sequence.
-        # Best-effort — never blocks the move. The listener is idempotent and
-        # re-installs after a save load, so this also recovers from a recycled
-        # Lua state.
-        goody_before_seq: int = -1
-        goody_expect: bool = False
+        # Pre-move: snapshot what is revealed/visible, for the post-move
+        # discovery report. Best-effort — never blocks the move. What the
+        # move earned (tribal village rewards and the like) is reported by
+        # the game feedback log, see effect_feed.py.
         try:
-            snap_lines = await self.conn.execute_read(
-                lq.build_pre_move_snapshot_query(target_x, target_y)
-            )
-            for sline in snap_lines:
-                if sline.startswith("GOODY_SEQ|"):
-                    sp = sline.split("|")
-                    goody_before_seq = int(sp[1])
-                    goody_expect = len(sp) > 2 and sp[2] == "1"
-                    break
+            await self.conn.execute_read(lq.build_pre_move_snapshot_query())
         except Exception:
-            log.debug("Goody snapshot failed", exc_info=True)
+            log.warning("Pre-move visibility snapshot failed", exc_info=True)
         lua = lq.build_move_unit(unit_id, target_x, target_y)
         lines = await self.conn.execute_write(lua)
         result = _action_result(lines)
@@ -245,35 +234,6 @@ class GameState:
                         break
             except Exception:
                 pass
-        # Post-move: capture any tribal-village (goody hut) reward the unit
-        # received. The listener (installed above) logs each reward with a
-        # monotonic seq; we diff against the pre-move snapshot. The reward
-        # event fires during sim resolution and can lag the position read by a
-        # frame, so when the unit moved onto a known goody hut we poll briefly.
-        if goody_before_seq >= 0 and "|BLOCKED" not in result and (
-            result.startswith(("MOVING_TO", "CAPTURE_MOVE", "SWAPPING"))
-        ):
-            try:
-                rewards: list[lq.GoodyReward] = []
-                attempts = 4 if goody_expect else 1
-                for _ in range(attempts):
-                    glog_lines = await self.conn.execute_read(
-                        lq.build_read_goody_log(goody_before_seq)
-                    )
-                    rewards = lq.parse_goody_log(glog_lines)
-                    if rewards or not goody_expect:
-                        break
-                    await asyncio.sleep(0.15)
-                # Attribute to this unit by id. The event log carries the
-                # engine's (playerID, unitID) pair; per-player unit ids are
-                # unique, and during our turn only the commanded unit is
-                # moving. Fall back to all new rewards if none match.
-                mine = [r for r in rewards if r.unit_id == unit_id]
-                reward_text = narrate_goody_rewards(mine if mine else rewards)
-                if reward_text:
-                    result += "\n" + reward_text
-            except Exception:
-                log.debug("Goody reward capture failed", exc_info=True)
         # Post-move: report what the move made visible. The game itself diffs
         # visibility against the pre-move snapshot (GameCore, which is fresh
         # right after a move), so no sight range has to be assumed. Only when

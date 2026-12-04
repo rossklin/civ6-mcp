@@ -10,13 +10,11 @@ from civ_mcp.game_state import _format_move_visibility
 from civ_mcp.lua._helpers import SENTINEL
 
 
-def test_pre_move_snapshot_is_one_query_ending_in_the_goody_snapshot():
-    q = lq.build_pre_move_snapshot_query(3, 4)
-    assert "__civmcp_vis = {" in q  # visibility snapshot is included
-    assert "GOODY_SEQ|" in q  # ...followed by the tribal-village snapshot
-    assert q.index("__civmcp_vis = {") < q.index("GOODY_SEQ|")
+def test_pre_move_snapshot_is_a_complete_query():
+    q = lq.build_pre_move_snapshot_query()
+    assert "__civmcp_vis = {" in q
     assert q.count(f'print("{SENTINEL}")') == 1  # a single terminator
-    assert "__MCP" not in q and "__TARGET" not in q
+    assert "__MCP" not in q
 
 
 def test_visibility_diff_query_has_no_placeholders():

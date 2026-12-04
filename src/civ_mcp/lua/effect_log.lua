@@ -1,0 +1,176 @@
+---@diagnostic disable: lowercase-global
+-- Game feedback log: installer + reader (InGame context).
+--
+-- This file is a TEMPLATE loaded by build_effect_log_query() in effects.py.
+-- Tags substituted before the Lua is sent to the game:
+--   __SINCE_SEQ__          -> list entries with a higher sequence number;
+--                             -1 lists nothing (only reports the sequence)
+--   __MCP_SENTINEL_TAG__   -> the response sentinel (see _helpers.SENTINEL)
+--
+-- The game tells a human what an action did in three ways, and each is an
+-- engine event we can listen to (live-verified, see
+-- docs/engine-and-project-notes.md):
+--   N  Events.NotificationAdded  - the icons on the right of the screen
+--   S  Events.StatusMessage      - the auto-closing popups ("You received 58
+--                                  Faith in plunder from your pillaging.")
+--   F  Events.WorldTextMessage   - the text floating over a tile ("+40 Gold",
+--                                  "-36", "+1 New Population")
+-- The listeners append to the persistent global __MCP_fx with a monotonic
+-- sequence number. Callers remember the last sequence they saw and ask for
+-- what is newer. A save load recycles the Lua state, so every call installs
+-- the listeners again when the global is gone.
+--
+-- Two different players matter here and must not be confused:
+--   * The listeners run for every player's turn. They record the REAL local
+--     player with Game["GetLocalPlayer"](), a spelling the seat perspective
+--     rewrite (connection.apply_perspective) does not touch.
+--   * The reader below uses the plain call, which the rewrite binds to the
+--     seat that is asking. It lists only what that seat may see:
+--       N  notifications addressed to the seat's player
+--       S  popups raised while the seat was the local player. A popup is
+--          worded for whoever is local ("Your Warrior attacked an enemy
+--          Warrior"), so another player's popup would read backwards.
+--       F  floating text on a tile the seat could see when it appeared
+--
+-- Emits  FX_SEQ|<last sequence>
+--        FX|seq|turn|kind|x|y|text|a|b      (x,y are -1 unless kind is F)
+--           N: a = notification type name, b = summary text
+--           F: a = the units on the tile, e.g. "your Warrior, Cree Scout"
+
+local FX_VERSION = 1
+local FX_CAP = 300
+
+if __MCP_fx == nil or __MCP_fx.version ~= FX_VERSION then
+    local oldSeq = 0
+    if __MCP_fx then
+        oldSeq = __MCP_fx.seq or 0
+        for name, fn in pairs(__MCP_fx.handlers or {}) do
+            pcall(function() Events[name].Remove(fn) end)
+        end
+    end
+    __MCP_fx = { version = FX_VERSION, seq = oldSeq, log = {}, seenNotes = {}, handlers = {} }
+
+    local realLocalPlayer = Game["GetLocalPlayer"]
+
+    local function clean(s)
+        if s == nil then return "" end
+        return (tostring(s):gsub("|", "/"):gsub("[\r\n]+", " "))
+    end
+
+    local function push(entry)
+        local fx = __MCP_fx
+        fx.seq = fx.seq + 1
+        entry.seq = fx.seq
+        entry.turn = Game.GetCurrentGameTurn()
+        fx.log[#fx.log + 1] = entry
+        while #fx.log > FX_CAP do table.remove(fx.log, 1) end
+    end
+
+    -- A handler that raises would be reported by the engine on every event,
+    -- so each body runs in pcall and logs its own failure once per kind.
+    local function guarded(kind, body)
+        return function(...)
+            local ok, err = pcall(body, ...)
+            if not ok and not __MCP_fx["warned" .. kind] then
+                __MCP_fx["warned" .. kind] = true
+                print("MCP_TRACE|effect_log|" .. kind .. " handler failed: " .. tostring(err))
+            end
+        end
+    end
+
+    local handlers = {}
+
+    -- The engine re-adds every open notification at the start of a turn, so
+    -- each (player, id) pair is logged once.
+    handlers.NotificationAdded = guarded("N", function(playerID, notificationID)
+        local key = tostring(playerID) .. ":" .. tostring(notificationID)
+        if __MCP_fx.seenNotes[key] then return end
+        local entry = NotificationManager.Find(playerID, notificationID)
+        if entry == nil then return end
+        __MCP_fx.seenNotes[key] = true
+        push({
+            kind = "N",
+            player = playerID,
+            text = clean(entry:GetMessage()),
+            a = clean(entry:GetTypeName()),
+            b = clean(entry:GetSummary()),
+        })
+    end)
+
+    -- Gossip uses the same event with another type and is left out.
+    handlers.StatusMessage = guarded("S", function(message, displayTime, statusType)
+        if statusType ~= ReportingStatusTypes.DEFAULT then return end
+        push({ kind = "S", player = realLocalPlayer(), text = clean(message) })
+    end)
+
+    -- Who can see the tile, and which units stand on it, are recorded now:
+    -- by the time the log is read the unit may have moved or died.
+    handlers.WorldTextMessage = guarded("F", function(messageType, delay, x, y, text, visibility, targetID)
+        local vis = {}
+        for _, pid in ipairs(PlayerManager.GetAliveMajorIDs()) do
+            local pv = PlayersVisibility[pid]
+            if pv and pv:IsVisible(x, y) then vis[pid] = true end
+        end
+        local units = {}
+        local plot = Map.GetPlot(x, y)
+        if plot then
+            for _, u in ipairs(Units.GetUnitsInPlot(plot) or {}) do
+                units[#units + 1] = { owner = u:GetOwner(), type = u:GetType() }
+            end
+        end
+        push({ kind = "F", x = x, y = y, text = clean(text), target = targetID, vis = vis, units = units })
+    end)
+
+    for name, fn in pairs(handlers) do
+        Events[name].Add(fn)
+    end
+    __MCP_fx.handlers = handlers
+    print("MCP_TRACE|effect_log|installed|version=" .. FX_VERSION)
+end
+
+local fx = __MCP_fx
+local me = Game.GetLocalPlayer()
+local since = __SINCE_SEQ__
+local listing = since >= 0
+-- A caller whose sequence is ahead of ours last read a Lua state that has
+-- since been recycled (save load). Everything in the new log is new to it.
+if since > fx.seq then since = 0 end
+
+local function unitLabel(u)
+    local name = "unit"
+    pcall(function()
+        local info = GameInfo.Units[u.type]
+        if info and info.Name then name = Locale.Lookup(info.Name) end
+    end)
+    if u.owner == me then return "your " .. name end
+    local owner = "P" .. tostring(u.owner)
+    pcall(function()
+        local cfg = PlayerConfigurations[u.owner]
+        local desc = cfg and cfg:GetCivilizationShortDescription()
+        if desc then owner = Locale.Lookup(desc) end
+    end)
+    return owner .. " " .. name
+end
+
+if listing then
+    for _, e in ipairs(fx.log) do
+        if e.seq > since then
+            local keep, x, y, a, b = false, -1, -1, e.a or "", e.b or ""
+            if e.kind == "N" or e.kind == "S" then
+                keep = (e.player == me)
+            elseif e.kind == "F" then
+                keep = (e.vis[me] == true) and (e.target == -1 or e.target == me)
+                x, y = e.x, e.y
+                local labels = {}
+                for _, u in ipairs(e.units) do labels[#labels + 1] = unitLabel(u) end
+                a = (table.concat(labels, ", "):gsub("|", "/"))
+            end
+            if keep then
+                print("FX|" .. e.seq .. "|" .. e.turn .. "|" .. e.kind .. "|" .. x .. "|" .. y
+                    .. "|" .. e.text .. "|" .. a .. "|" .. b)
+            end
+        end
+    end
+end
+print("FX_SEQ|" .. fx.seq)
+print("__MCP_SENTINEL_TAG__")
