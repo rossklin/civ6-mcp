@@ -26,6 +26,35 @@ local function _loc(rawKey)
 end
 ```
 
+### `print()` formats its text, and a `%` can crash the game
+
+Verified on 2026-12-05 (Sumeria, T55, first turn of a Dark Age), with two crashes and a probe through `run_lua` in InGame.
+
+The game's `print` passes the text to a printf-style formatter when it writes `Lua.log`. No arguments are behind it, so every conversion in the text reads garbage:
+
+| Printed from Lua | Returned over the tuner | Written to `Lua.log` |
+|---|---|---|
+| `probeA %d end` | `probeA %d end` | `probeA 1090494808 end` |
+| `probeB 100%% end` | `probeB 100%% end` | `probeB 100% end` |
+| `probeC 50% Production end` | `probeC 50% Production end` | `probeC 50Production end` |
+
+Only the log is formatted. The text sent back over the tuner is the text as printed.
+
+A conversion that dereferences its argument can crash the game: `EXCEPTION_ACCESS_VIOLATION`, "Error reading address 0x5", with a call stack going from HavokScript into the exe and then `ucrtbase.dll`. The first crash was the Policies section of `get_full_game_state`. Dark Age cards were listed for the first time, and Monasticism's text is `+75% [ICON_Science] Science`, which becomes `+75% Science` once the icon tag is removed. `% S` is a wide-string conversion. Printing a cut-down copy of that Policies text (governments, cards and Dark Age cards in one `print`) through `run_lua` reproduced the same crash.
+
+It is not deterministic per conversion. A single line `+75% Science in cities with a Holy Site. BUT: -25% Culture in all cities.` did not crash; the line was only missing from `Lua.log`. Which garbage argument `%S` picks up is assumed to depend on the conversions before it in the text; that was not isolated. Text with `% P`, `% C`, `% G` or `% F` had been printed for many turns without a crash.
+
+A line that fails to format is dropped from `Lua.log` without an error, so a missing line there does not mean the script did not print it.
+
+The fix is in `connection.py`. `LUA_PRINT_PREFIX` is put in front of every script sent through `GameConnection`. It shadows `print` with a local wrapper that doubles each `%`, and `_parse_output` collapses `%%` back to `%` in every received line. What follows from that:
+
+- Verified live on the same save after the fix: `get_full_game_state` returned the Policies section with the Dark Age cards (`+75% Science` with a single `%`), and `Lua.log` showed the governors, policies and diplomacy text with single `%` signs. Before the fix those multi-line prints were missing from the log altogether.
+- `Lua.log` cuts a long `print` off after roughly 2 KB (the Policies text ended mid-word at "coast"). The tuner output is complete.
+- The wrapper is a local of the chunk, so a listener function defined in a script keeps using it when it runs later.
+- A chunk compiled with `loadstring` inside a script only sees globals, so a `print` in it is the raw one. The current uses (`civilopedia_page.lua`, `map_tack_common.lua`) do not print.
+- The standalone REPL in `tuner_client.py` sends scripts without the prefix.
+- A listener installed by a server version from before the fix keeps the raw `print` until the game is restarted.
+
 ### `Game.GetWinningTeam()` returns nil when nobody has won
 
 It returns nil, not -1, in both the InGame and GameCore contexts (verified 2026-09-09). Wrapping the call in `pcall` does not protect a later `winTeam < 0` comparison, which fails with "attempt to compare nil with number" and ends the script with no output.

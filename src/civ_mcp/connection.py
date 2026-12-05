@@ -46,6 +46,31 @@ _TRAILING_DRAIN_SECONDS = 0.02
 _PROMOTE_LUA_TIMING = bool(os.environ.get("CIV_MCP_PROFILE"))
 
 
+# The game's print() passes its text to a printf-style formatter when it
+# writes Lua.log, so a "%" in printed text is read as a conversion with no
+# argument behind it. Game text like "+75% Science" ("% S" = wide string)
+# then dereferences garbage and crashes the game with an access violation
+# (see "print() formats its text" in docs/engine-and-project-notes.md).
+#
+# Every script we send therefore starts with this prefix, which shadows
+# print with a wrapper that doubles each "%". It is a local of the chunk, so
+# functions the script defines (event listeners that run later) keep using
+# it. It stays on the script's first line so that line numbers in Lua error
+# messages do not shift. The text sent back over the tuner is not formatted,
+# so the doubled "%%" arrives as written and _parse_output collapses it.
+LUA_PRINT_PREFIX = (
+    "local print = (function(p) return function(...) "
+    "local a = {...} local n = select('#', ...) "
+    "for i = 1, n do a[i] = (tostring(a[i]):gsub('%%', '%%%%')) end "
+    "return p(unpack(a, 1, n)) end end)(print); "
+)
+
+
+def unescape_print_text(text: str) -> str:
+    """Undo the "%" doubling of LUA_PRINT_PREFIX in a received line."""
+    return text.replace("%%", "%")
+
+
 class LuaError(Exception):
     """Raised when Lua code execution returns an error."""
 
@@ -397,7 +422,9 @@ class GameConnection:
 
             sent_at = time.perf_counter()
             await tuner_client.send_message(
-                self._writer, tuner_client.TAG_COMMAND, f"CMD:{state_index}:{lua_code}"
+                self._writer,
+                tuner_client.TAG_COMMAND,
+                f"CMD:{state_index}:{LUA_PRINT_PREFIX}{lua_code}",
             )
 
             deadline = asyncio.get_running_loop().time() + timeout
@@ -461,7 +488,9 @@ def _parse_output(payload: str) -> str | None:
     """Extract value from a print() output message.
 
     Format: O\\x00<context_name>: <value>
-    Returns the value part, or None if not an output message.
+    Returns the value part, or None if not an output message. The "%"
+    doubling added by LUA_PRINT_PREFIX is undone here, for command output
+    and unsolicited listener prints alike.
     """
     if not payload.startswith("O"):
         return None
@@ -469,10 +498,10 @@ def _parse_output(payload: str) -> str | None:
     # Find the ': ' separator after the context name
     sep = payload.find(": ", 2)
     if sep >= 0:
-        return payload[sep + 2 :]
+        return unescape_print_text(payload[sep + 2 :])
 
     # Fallback: strip the O and null byte prefix
-    return payload.lstrip("O").lstrip("\x00").strip()
+    return unescape_print_text(payload.lstrip("O").lstrip("\x00").strip())
 
 
 def _log_lua_timing(
