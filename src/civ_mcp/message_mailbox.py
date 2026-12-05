@@ -30,6 +30,14 @@ class Message:
     text: str = ""
     turn: int = 0
     direction: str = ""  # "out" (sent by this seat) or "in" (received)
+    # Leader-screen presentation, for messages from an agent to the human.
+    # Both default to True, which means "nothing to do": only a message that
+    # is posted with them False gets a notification and a leader screen.
+    notified: bool = True  # a clickable notification was sent for it
+    presented: bool = True  # it was shown on the leader screen
+    # Leader animation chosen by the sender (a name from
+    # civ_mcp.lua.leader_message.LEADER_ANIMATIONS), or "" for the default.
+    animation: str = ""
 
 
 class MessageMailbox:
@@ -94,6 +102,55 @@ class MessageMailbox:
 
     def set_last_inbound_sender(self, human_pid: int, agent_pid: int) -> None:
         self._last_inbound_sender[human_pid] = agent_pid
+
+    # ------------------------------------------------------------------
+    # Leader-screen presentation (agent -> human)
+    # ------------------------------------------------------------------
+
+    def unnotified_senders(self, to_player: int) -> list[int]:
+        """Players with a message to *to_player* that no notification has
+        been sent for yet, in order of their first such message."""
+        senders: list[int] = []
+        for m in self._messages:
+            if (
+                m.to_player == to_player
+                and not m.notified
+                and m.from_player not in senders
+            ):
+                senders.append(m.from_player)
+        return senders
+
+    def mark_notified(self, to_player: int, from_player: int) -> None:
+        """Record that a notification covers every message so far from
+        *from_player* to *to_player*."""
+        for m in self._messages:
+            if m.to_player == to_player and m.from_player == from_player:
+                m.notified = True
+
+    def unpresented_from(self, to_player: int, from_player: int) -> list[Message]:
+        """Messages from *from_player* to *to_player* not yet shown on the
+        leader screen, oldest first."""
+        return [
+            m
+            for m in self._messages
+            if m.to_player == to_player
+            and m.from_player == from_player
+            and not m.presented
+        ]
+
+    @staticmethod
+    def mark_presented(msgs: list[Message]) -> None:
+        """Record that *msgs* were shown on the leader screen."""
+        for m in msgs:
+            m.presented = True
+            m.notified = True
+
+    @staticmethod
+    def reset_notified(msgs: list[Message]) -> None:
+        """Make *msgs* due for a new notification (the leader screen could
+        not be opened for them)."""
+        for m in msgs:
+            m.notified = False
 
     def all_messages(self) -> list[Message]:
         return list(self._messages)

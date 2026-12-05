@@ -54,5 +54,32 @@ ParseInputChatString = function(chatText, playerTargetData)
     return parsedText, chatTargetChanged, printHelp
 end
 
+-- "Respond" on a leader message ----------------------------------------------
+-- leader_message.lua (DiplomacyActionView state) fires
+-- LuaEvents.MCP_ChatRespond(agentPid) after it has closed the leader screen.
+-- Put the leader's name in the chat box and focus it, so the human can type
+-- the reply at once; the server routes a message that starts with a leader
+-- name to that civ and strips the name.  Verified live: the box takes focus
+-- in the same frame as the leader screen closes.
+--
+-- The previous listener is removed first, so a re-arm never leaves two.
+if __MCP_chat_respond_listener ~= nil then
+    pcall(function()
+        LuaEvents.MCP_ChatRespond.Remove(__MCP_chat_respond_listener)
+    end)
+end
+__MCP_chat_respond_listener = function(agentPid)
+    local ok, err = pcall(function()
+        local cfg = PlayerConfigurations[agentPid]
+        local name = Locale.Lookup(cfg:GetLeaderName())
+        Controls.ChatEntry:SetText(name .. ": ")
+        Controls.ChatEntry:TakeFocus()
+    end)
+    if not ok then
+        print("MCP_TRACE|CHAT_RESPOND|failed|" .. tostring(err))
+    end
+end
+LuaEvents.MCP_ChatRespond.Add(__MCP_chat_respond_listener)
+
 print("CHATSHIM|installed|install_count=" .. tostring(__MCP_chat_install_count))
 print("__MCP_SENTINEL_TAG__")

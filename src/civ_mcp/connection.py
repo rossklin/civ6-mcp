@@ -677,6 +677,25 @@ def _parse_mcpdeal_line(payload: str) -> dict | None:
     if text.startswith("NOTIFY_SENT|"):
         return {"type": "notify_sent", "proposal_id": text[len("NOTIFY_SENT|"):].strip()}
 
+    # Chat notification click — forwarded by the click handler. The human
+    # wants to see the messages of one civ on the leader screen.
+    # Format: MCPCHAT_CLICK|<from pid>|pid=<human pid>
+    if text.startswith("MCPCHAT_CLICK|"):
+        parts = text[len("MCPCHAT_CLICK|"):].split("|")
+        try:
+            from_pid = int(parts[0])
+        except ValueError:
+            log.warning("Chat notification click without a sender id: %r", text)
+            return None
+        data: dict = {"type": "chat_click", "from": from_pid}
+        for part in parts[1:]:
+            if part.startswith("pid="):
+                try:
+                    data["pid"] = int(part[4:])
+                except ValueError:
+                    log.warning("Chat notification click with a bad pid: %r", text)
+        return data
+
     # Chat shim: human typed a message in the native chat panel.
     # Format: MCPCHAT|SEND|from=<pid>|to=<pid>|ttype=<enum>|hex=<hex text>
     # The text is hex-encoded by the shim so pipes/newlines/quotes cannot

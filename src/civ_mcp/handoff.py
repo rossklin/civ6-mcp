@@ -1022,6 +1022,9 @@ def build_send_chat_message_lua(
     """
     if not isinstance(text, FreeText):
         raise TypeError("chat text must be a FreeText")
+    # A raw line break shows as a missing-character box in the chat panel
+    # (seen live 2026-12-05); the game's own tag is used instead.
+    text = FreeText(text.raw().replace("\r", "").replace("\n", "[NEWLINE]"))
     return (
         f"local fromP = {int(from_pid)} "
         f"local toP = {int(to_pid)} "
@@ -1134,8 +1137,10 @@ def build_notification_handler_lua(managed_ids: tuple[int, ...]) -> str:
     notifications.
 
     On ``Events.NotificationActivated``, checks if the notification is one of
-    ours (message starts with ``MCPDEAL:`` or ``MCPDIPLO:``), extracts the
-    proposal id, and prints ``MCPDEAL_CLICK|...`` or ``MCPDIPLO_CLICK|...``.
+    ours (message starts with ``MCPDEAL:``, ``MCPDIPLO:`` or ``MCPCHAT:``),
+    extracts the proposal id, and prints ``MCPDEAL_CLICK|...`` or
+    ``MCPDIPLO_CLICK|...``.  For ``MCPCHAT:`` the id is the player id of the
+    civ that sent the chat message, printed as ``MCPCHAT_CLICK|...``.
 
     Always removes any previously installed handler before (re-)installing,
     so a running game upgraded from an earlier handler version (which only
@@ -1159,6 +1164,8 @@ def build_notification_handler_lua(managed_ids: tuple[int, ...]) -> str:
         '    verb = "MCPDEAL_CLICK" '
         '  elseif msg:find("MCPDIPLO:") then '
         '    verb = "MCPDIPLO_CLICK" '
+        '  elseif msg:find("MCPCHAT:") then '
+        '    verb = "MCPCHAT_CLICK" '
         "  else return end "
         '  local proposalId = msg:match("MCP%a+:(.*)") '
         "  NotificationManager.Dismiss(pid, nid) "

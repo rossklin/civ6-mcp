@@ -465,6 +465,7 @@ async def _open_app_context() -> AsyncIterator[AppContext]:
     message_mailbox = MessageMailbox()
     _deal_notify_task: asyncio.Task | None = None
     _diplo_notify_task: asyncio.Task | None = None
+    _chat_notify_task: asyncio.Task | None = None
     if cfg.enabled:
         # Install the DiplomacyDealView shim (idempotent).
         try:
@@ -561,6 +562,14 @@ async def _open_app_context() -> AsyncIterator[AppContext]:
                 asyncio.ensure_future(
                     _handle_human_chat(conn, message_mailbox, data, cfg, gs)
                 )
+            elif event_type == "chat_click":
+                # Human clicked a chat notification: show that civ's
+                # messages on the leader screen.
+                asyncio.ensure_future(
+                    _handle_chat_notification_click(
+                        conn, message_mailbox, data, cfg
+                    )
+                )
 
         conn.add_deal_callback(_on_chat_event)
 
@@ -580,6 +589,13 @@ async def _open_app_context() -> AsyncIterator[AppContext]:
         _diplo_notify_task = asyncio.create_task(
             _diplo_notify_loop(conn, diplo_mailbox, cfg, gs),
             name="diplo-notify",
+        )
+
+        # Background task: while the human has the slot, send a clickable
+        # notification for chat messages from agents that have none yet.
+        _chat_notify_task = asyncio.create_task(
+            _chat_notify_loop(conn, message_mailbox, cfg),
+            name="chat-notify",
         )
 
         # Re-arm the deal shim and notification handler on every keeper cycle
@@ -688,6 +704,12 @@ async def _open_app_context() -> AsyncIterator[AppContext]:
             _diplo_notify_task.cancel()
             try:
                 await _diplo_notify_task
+            except asyncio.CancelledError:
+                pass
+        if _chat_notify_task is not None:
+            _chat_notify_task.cancel()
+            try:
+                await _chat_notify_task
             except asyncio.CancelledError:
                 pass
         await conn.stop_deal_monitor()
@@ -1847,21 +1869,38 @@ async def _send_message(app, seat, params: dict) -> str:
         or not text
     ):
         return "Error: other_player_id (int) and non-empty text are required"
+    # Optional leader animation for the human's leader screen. Checked
+    # against the fixed list, so it never reaches Lua as free text.
+    from civ_mcp.lua.leader_message import LEADER_ANIMATIONS
+
+    animation = params.get("animation", "")
+    if animation != "" and animation not in LEADER_ANIMATIONS:
+        return (
+            "Error: animation must be one of "
+            + ", ".join(LEADER_ANIMATIONS)
+            + " (or left out)"
+        )
     preview = repr(text.raw()[:60])
     agent_pid = seat.player_id
     cfg = app.handoff_config
     conn = app.game.conn
     turn = await _current_turn(conn)
 
+    to_human = target == cfg.human_id
     mb.post(Message(
         from_player=agent_pid,
         to_player=target,
         text=text.raw(),
         turn=turn,
         direction="out",
+        # A message to the human also gets a notification and the leader
+        # screen (_chat_notify_loop, _handle_chat_notification_click).
+        notified=not to_human,
+        presented=not to_human,
+        animation=animation,
     ))
 
-    if target == cfg.human_id:
+    if to_human:
         try:
             await conn.execute_in_named_state(
                 handoff.CHAT_SHIM_STATE,
@@ -1881,6 +1920,142 @@ async def _send_message(app, seat, params: dict) -> str:
         f"Message logged to P{target} (unmanaged AI — no agent reads it): "
         f"{preview}"
     )
+
+
+async def _leader_name(conn: GameConnection, pid: int) -> str:
+    """The leader name of *pid*, or ``P<pid>`` when the roster has none."""
+    roster = await handoff.get_roster(conn, (pid,))
+    leader = roster.get(pid, ("?", "?", True))[1]
+    if not leader or leader == "?":
+        log.warning("No leader name for P%d in the roster", pid)
+        return f"P{pid}"
+    return leader
+
+
+async def _chat_notify_loop(
+    conn: GameConnection,
+    mb: MessageMailbox,
+    cfg: HandoffConfig,
+    poll_interval: float = 5.0,
+) -> None:
+    """Background loop: while the human has the slot, send one clickable
+    notification per civ whose chat messages have none yet.
+
+    An agent sends during its own turn, when the human is not the local
+    player and the leader screen cannot be opened for them. The messages
+    wait here until the human's slot; the click opens the leader screen
+    (:func:`_handle_chat_notification_click`).
+    """
+    while True:
+        try:
+            # No game round-trip while there is nothing to announce.
+            if mb.unnotified_senders(cfg.human_id):
+                own = await handoff.try_ownership(conn)
+                if own.local_player == cfg.human_id:
+                    await _send_chat_notifications(conn, mb, cfg)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.warning("Chat notify loop error", exc_info=True)
+        await asyncio.sleep(poll_interval)
+
+
+async def _send_chat_notifications(
+    conn: GameConnection, mb: MessageMailbox, cfg: HandoffConfig
+) -> None:
+    """Send the human one notification per civ with unannounced messages.
+
+    Each message is announced once: a dismissed notification does not come
+    back, since the text is in the chat panel anyway.
+    """
+    from civ_mcp.lua import leader_message as leader_lua
+
+    human_pid = cfg.human_id
+    for from_pid in mb.unnotified_senders(human_pid):
+        leader = await _leader_name(conn, from_pid)
+        summary = f"{leader} has a message for you. Click to hear it."
+        try:
+            lines = await conn.execute_write(
+                leader_lua.build_send_chat_notification(
+                    human_pid, from_pid, summary
+                ),
+                perspective=False,
+            )
+        except Exception:
+            log.warning(
+                "Chat notification for P%d failed", from_pid, exc_info=True
+            )
+            continue
+        if not any(l.startswith("CHAT_NOTIFY_SENT|") for l in lines):
+            log.warning(
+                "Chat notification for P%d not confirmed: %r", from_pid, lines
+            )
+            continue
+        mb.mark_notified(human_pid, from_pid)
+        log.info("Sent chat notification for messages from P%d", from_pid)
+
+
+async def _handle_chat_notification_click(
+    conn: GameConnection,
+    mb: MessageMailbox,
+    data: dict,
+    cfg: HandoffConfig,
+) -> None:
+    """Callback: the human clicked a chat notification.
+
+    Opens the native leader screen for the sending civ with all its messages
+    that were not shown there yet, and a "Respond" / "Ignore" choice. No
+    diplomacy session is involved; the buttons are handled in Lua
+    (``leader_message.lua`` and the chat shim).
+
+    If the screen cannot be opened (for example because it is already up),
+    the messages become due for a new notification.
+    """
+    from civ_mcp.lua import leader_message as leader_lua
+
+    try:
+        human_pid = cfg.human_id
+        from_pid = data.get("from", -1)
+        msgs = mb.unpresented_from(human_pid, from_pid)
+        if not msgs:
+            log.warning(
+                "Chat notification click for P%s, but it has no unshown "
+                "messages",
+                from_pid,
+            )
+            return
+        text = leader_lua.format_leader_text([m.text for m in msgs])
+        # One bubble, one animation: that of the newest message that has one.
+        animation = next(
+            (m.animation for m in reversed(msgs) if m.animation), ""
+        )
+        try:
+            lines = await conn.execute_in_named_state(
+                handoff.DIPLO_SHIM_STATE,
+                leader_lua.build_show_leader_message(from_pid, text, animation),
+            )
+        except Exception:
+            log.warning(
+                "Leader message for P%d failed", from_pid, exc_info=True
+            )
+            mb.reset_notified(msgs)
+            return
+        if not any(l.startswith("LEADER_MESSAGE_SHOWN|") for l in lines):
+            log.warning(
+                "Leader message for P%d was not shown: %r", from_pid, lines
+            )
+            mb.reset_notified(msgs)
+            return
+        mb.mark_presented(msgs)
+        # A reply typed without a leader name goes to this civ.
+        mb.set_last_inbound_sender(human_pid, from_pid)
+        log.info(
+            "Showed %d message(s) from P%d on the leader screen",
+            len(msgs),
+            from_pid,
+        )
+    except Exception:
+        log.warning("_handle_chat_notification_click failed", exc_info=True)
 
 
 async def _handle_human_chat(

@@ -172,7 +172,9 @@ class TestFreeText:
         with pytest.raises(TypeError):
             build_send_chat_message_lua(1, 0, self.HOSTILE)
         lua = build_send_chat_message_lua(1, 0, FreeText(self.HOSTILE))
-        assert f"local text = {FreeText(self.HOSTILE).quoted()} " in lua
+        # The builder turns line breaks into the game's [NEWLINE] tag.
+        shown = FreeText(self.HOSTILE.replace("\n", "[NEWLINE]"))
+        assert f"local text = {shown.quoted()} " in lua
 
 
 class TestBindToSignature:

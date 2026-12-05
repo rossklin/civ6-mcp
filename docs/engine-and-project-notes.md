@@ -244,6 +244,49 @@ Raw hide events from InGame (`SetHide`, `HideLeaderScreen`, `ShowIngameUI`) hide
 
 Only the DAV-context `Close()` global releases the input block. `handoff.build_dismiss_leader_screen_lua()` calls `pcall(Close)` first and must run in the DAV context. Denounces schedule a delayed dismiss through `game_state._cleanup_diplo_screen`. All view dismissal goes through this path; do not add raw-hide calls.
 
+### Showing free text on the leader screen without a session
+
+Verified live on 2026-12-05 (Cree human as P0, Maya agent as P1, T85, the human's turn) with `run_lua` in the DAV and `ChatPanel` contexts. Used by `lua/leader_message.lua`, `lua/chat_notification.lua`, the respond listener in `lua/chat_shim.lua` and the chat notification handlers in `server.py`, to show an agent's chat message on the leader screen.
+
+The recipe, all in one DAV-context script:
+
+1. `OnOpenDiplomacyActionView(agent)` opens the view in overview mode, as a click on the leader's portrait does.
+2. `SelectPlayer(agent, 1)` switches to the conversation layout (1 is the file-local `CONVERSATION_MODE`). The overview container is hidden and the speech bubble and option list are shown.
+3. Set the global `ms_OtherLeaderName` to the agent's leader type name. Only a real session sets it, and it was nil before the probe.
+4. Call the game's own `ApplyStatement(handler, typeName, subTypeName, toPlayer, kStatement)` with a handler table of our own:
+   - `ExtractStatement` returns `{ Selections = { {Key=..., Text=...}, ... }, LeaderAnimation = ... }` with no `StatementText`;
+   - `RemoveInvalidSelections` does nothing;
+   - `OnSelectionButtonClicked(key)` is our click callback.
+   - `kStatement` needs `FromPlayer`, `FromPlayerMood` and `Initiator`.
+5. `Controls.LeaderResponseText:SetText(text)` and `Controls.LeaderReasonText:SetText("")`.
+
+Observed:
+
+- The native button instances were built from our selections with plain text labels ("Respond", "Ignore"), and the header read "LADY SIX SKY SAYS:".
+- The bubble sized itself to the text: 146 px high for about 160 characters. It is 650 px wide and does not scroll.
+- No session existed at any point (`ms_ActiveSessionID` stayed nil), so the built-in AI had nothing to answer.
+- **The view is still hidden when the script returns.** `ContextPtr:IsHidden()` was true at the end of the script and false on the next round-trip, after the leader had loaded.
+- A click called our callback, and `pcall(Close)` from inside it closed the view cleanly: the context was hidden, `ms_SelectedPlayerID` was back to -1 and the human could select units again.
+- The leader animation name passed was `NEUTRAL_IDLE` (from `DiplomacySupport_GetPlayerMood`, as `OnLeaderLoaded` does). The human had leader animations turned off, so the animation itself is not observed.
+
+For the reply, in the `ChatPanel` context: `Controls.ChatEntry:SetText("Lady Six Sky: ")` followed by `Controls.ChatEntry:TakeFocus()` left the text in the box and `HasFocus()` true. `Controls.ChatEntry:GetText()` returns no value, not nil, when the box is empty, so wrap it in parentheses before `tostring`.
+
+A custom LuaEvent crosses contexts: a listener added in `ChatPanel` with `LuaEvents.MCPProbe_ChatRespond.Add(fn)` received the argument of `LuaEvents.MCPProbe_ChatRespond(1)` fired from the DAV context.
+
+The chat box also takes focus in the same frame as the view closes: a script that called `Close()` and fired the event in one go left `HasFocus()` true and the prefix in the box.
+
+Run through the server on the same game (T85 to T86): the agent sent two messages with `send_message`, the human got one notification at the start of their turn, and the click opened the leader screen with both messages in one bubble, separated by a blank line, and both buttons. In the bubble a `%` shows as written and the `[NEWLINE]` tag breaks the line. In the chat panel a raw line break showed as a missing-character box, so `build_send_chat_message_lua` now replaces it with `[NEWLINE]`; that tag is not yet seen in the chat panel.
+
+How the server uses this: a message from an agent to the human is pushed to the chat panel at once and marked as not yet shown. While the human has the slot, `_chat_notify_loop` sends one `NOTIFICATION_USER_DEFINED_1` per sending civ, with the hidden marker `MCPCHAT:<player id>`. The click handler prints `MCPCHAT_CLICK|...`, and `_handle_chat_notification_click` opens the screen with all unshown messages of that civ, capped at 600 characters. A notification is sent once per message; if the screen cannot be opened the messages become due for a new one.
+
+A message of about 880 characters was cut at 600 with "... (continued in chat)" and the bubble stayed clear of the buttons. The "Ignore" button closed the view and left the chat box alone.
+
+**Leader animations.** The names come from the `LeaderAnimations` table (`Base/Assets/Gameplay/Data/LeaderAnimations.xml`): a mood (`HAPPY`, `NEUTRAL`, `UNHAPPY`) joined to `IDLE`, `POSITIVE` or `NEGATIVE`, plus transitions and voiced sequences. Verified with leader animations on (2026-12-05, T88): with `LeaderAnimation = "UNHAPPY_NEGATIVE"` in our handler, Lady Six Sky played the displeased gesture to its end and then settled into the neutral idle, and `Events.LeaderAnimationComplete` reported `UNHAPPY_NEGATIVE` once. The engine's mood for her was neutral: when the leader has loaded, `OnLeaderLoaded` queues the idle pose of the engine's mood (it does so whenever no session is active), which replaces the rest of our sequence but not the gesture already playing. So the pose after a gesture follows the engine's mood, not the chosen one.
+
+`send_message` takes an optional `animation` from those nine names (`LEADER_ANIMATIONS` in `lua/leader_message.py`). The voiced sequences (`KUDOS`, `WARNING`, `ENRAGED`, `FIRST_MEET`, `DEFEAT`, the two war declarations) are refused: `OnLeaderAnimationComplete` starts a fade for them that toggles the view into its cinema layout, which hides the bubble and the buttons. That was read from the code, not tried.
+
+Not yet verified: opening while another popup is up, and the other eight animations.
+
 ### AI-initiated diplomacy toward an agent
 
 `end_turn._auto_clear_diplomacy` resolves it automatically (policy since 2026-08-25):
