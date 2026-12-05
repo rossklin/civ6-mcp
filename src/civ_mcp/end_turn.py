@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from civ_mcp import handoff, lua as lq
@@ -51,6 +52,262 @@ async def _poll_advanced(
     if await _seat_released(gs, seat):
         return turn_now, True
     return turn_now, False
+
+
+# ---------------------------------------------------------------------------
+# World Congress session
+#
+# The session opens after the seat has ended its turn: the built-in AI players
+# move, then the engine re-activates the same turn for the local player with
+# the session open and waits for its votes (live-verified 2026-12-05, see
+# "World Congress" in docs/engine-and-project-notes.md).  The resolutions do
+# not exist before that, so voting cannot be prepared in advance.  end_turn
+# therefore returns the open session to the agent, the agent votes with
+# vote_world_congress, and the next end_turn call submits.
+# ---------------------------------------------------------------------------
+
+# Start of the message returned when the session is waiting for votes.
+# server.py checks for it to tell it from a turn report.
+CONGRESS_PREFIX = "World Congress in session"
+
+# How often a session that is still open after a submit is submitted again
+# (a further stage of the same session) before it is reported as stuck.
+_MAX_CONGRESS_SUBMITS = 3
+
+
+@dataclass
+class CongressSession:
+    """An open World Congress session, kept between two end_turn calls.
+
+    Holds the baseline of the end_turn call that ran into the session, so the
+    call that submits the votes can report the whole turn.
+    """
+
+    turn: int | None
+    snapshot: lq.TurnSnapshot | None
+    threats: list[lq.ThreatInfo]
+    # Resolution hashes the agent has voted on (GameState.vote_world_congress).
+    voted: set[int] = field(default_factory=set)
+    submits: int = 0
+
+
+async def _congress_session_open(gs: GameState, seat: Seat | None) -> bool:
+    """True when a session is open and waiting for this seat (InGame query).
+
+    Only call this while the game is idle on this seat: InGame queries during
+    AI turn processing can stall the AI.
+    """
+    try:
+        lines = await gs.conn.execute_write(
+            lq.build_congress_session_check(
+                seat.player_id if seat is not None else None
+            ),
+            perspective=False,
+        )
+    except Exception:
+        log.warning("World Congress session check failed", exc_info=True)
+        return False
+    return lq.parse_congress_session_check(lines)
+
+
+async def _seat_turn_reactivated(
+    gs: GameState, seat: Seat | None, turn_before: int | None
+) -> bool:
+    """True when the seat's turn is active again in the same game turn.
+
+    A GameCore query, so it is safe while other players are processing.  It
+    is the cue for the InGame session check.
+    """
+    try:
+        lines = await gs.conn.execute_read(
+            lq.build_seat_turn_active(
+                seat.player_id if seat is not None else None, turn_before
+            ),
+            perspective=False,
+        )
+    except Exception:
+        log.warning("Seat turn re-activation check failed", exc_info=True)
+        return False
+    return lq.parse_seat_turn_active(lines)
+
+
+async def _submit_congress(gs: GameState, session: CongressSession) -> str | None:
+    """Submit the session's votes. Returns an error message, or None if sent."""
+    result = await gs._submit_congress()
+    session.submits += 1
+    if result.startswith("Error"):
+        log.warning("World Congress submit refused: %s", result)
+        return (
+            f"World Congress votes could not be submitted: {result}. "
+            "Call end_turn() again."
+        )
+    log.info("World Congress votes submitted (%d)", session.submits)
+    return None
+
+
+async def _vote_unvoted_resolutions(gs: GameState, session: CongressSession) -> None:
+    """Cast one free vote on every resolution the agent left out.
+
+    The game's own screen does not let a player submit without a choice on
+    every resolution, so nothing is left blank here either.  What was cast is
+    noted for the turn report.
+    """
+    try:
+        status = await gs.get_world_congress()
+    except Exception:
+        log.warning("World Congress read before submit failed", exc_info=True)
+        return
+    for res in status.resolutions:
+        if res.resolution_hash in session.voted:
+            continue
+        target = res.possible_targets[0].partition(":")[2] if res.possible_targets else ""
+        try:
+            result = await gs.vote_world_congress(res.resolution_hash, 1, 0, 1)
+        except Exception:
+            log.warning(
+                "Default World Congress vote on %s failed", res.name, exc_info=True
+            )
+            continue
+        log.info("Default World Congress vote on %s: %s", res.name, result)
+        if result.startswith("Error"):
+            gs._diplo_auto_notes.append(
+                f"World Congress: you did not vote on {res.name}, and the "
+                f"default vote failed ({result})."
+            )
+        else:
+            gs._diplo_auto_notes.append(
+                f"World Congress: you did not vote on {res.name}, so one free "
+                f"vote was cast for option A"
+                + (f" on {target}." if target else ".")
+            )
+
+
+async def _report_congress_session(
+    gs: GameState,
+    turn_before: int | None,
+    snap_before: lq.TurnSnapshot | None,
+    threats_before: list[lq.ThreatInfo],
+) -> str:
+    """Hand an open session to the agent: remember the baseline, list the votes."""
+    from civ_mcp.narrate import narrate_world_congress
+
+    gs._wc_session = CongressSession(
+        turn=turn_before, snapshot=snap_before, threats=threats_before
+    )
+    # The end-turn request is spent: the engine is waiting for the votes.
+    gs._pending_end_turn = False
+    gs._pending_end_turn_from = None
+    try:
+        details = narrate_world_congress(await gs.get_world_congress())
+    except Exception:
+        log.warning("World Congress read for the vote prompt failed", exc_info=True)
+        details = (
+            "The resolutions could not be read. See the World Congress section "
+            "of get_full_game_state."
+        )
+    log.info("World Congress session opened on turn %s — returned to the agent", turn_before)
+    return (
+        f"{CONGRESS_PREFIX} (turn {turn_before}). Your turn's actions are over "
+        "and the other civs have moved, but the next turn does not start "
+        "until you have voted. Other commands are refused until then.\n\n"
+        f"{details}\n"
+        "A resolution you do not vote on gets one free vote for option 1 on "
+        "its first target."
+    )
+
+
+async def _congress_interrupt(
+    gs: GameState,
+    seat: Seat | None,
+    turn_before: int | None,
+    snap_before: lq.TurnSnapshot | None,
+    threats_before: list[lq.ThreatInfo],
+) -> tuple[bool, str | None]:
+    """Deal with a session that opened while end_turn was waiting.
+
+    Returns ``(open, message)``.  ``open`` is False when no session is waiting
+    for this seat.  Otherwise ``message`` is what to return to the agent, or
+    None when the votes were already submitted this turn and the session was
+    submitted again (a further stage), in which case the caller keeps waiting.
+    """
+    if not await _congress_session_open(gs, seat):
+        return False, None
+    session = gs._wc_session
+    if session is None or session.submits == 0:
+        return True, await _report_congress_session(
+            gs, turn_before, snap_before, threats_before
+        )
+    if session.submits >= _MAX_CONGRESS_SUBMITS:
+        log.warning(
+            "World Congress still in session after %d submits", session.submits
+        )
+        gs._pending_end_turn = False
+        gs._pending_end_turn_from = None
+        return True, (
+            f"{CONGRESS_PREFIX} and it did not close after {session.submits} "
+            "submits. Ask the human to look at the World Congress screen."
+        )
+    log.warning(
+        "World Congress still in session after a submit — submitting again "
+        "(a further stage of the session; its votes are left to the game)"
+    )
+    return True, await _submit_congress(gs, session)
+
+
+# The only command accepted while a session waits for the seat's votes.
+CONGRESS_VOTE_ACTION = "vote_world_congress"
+
+
+async def congress_command_block(
+    gs: GameState, seat: Seat | None, actions: list[str]
+) -> str | None:
+    """Refuse a command batch that is not all votes while a session is open.
+
+    During a session the engine has re-activated the seat's turn, after the
+    other civs have moved, so the turn gate lets every command through.  A
+    unit move or a production change at that point would be a second go at
+    the turn with knowledge of the others' moves.  Returns the refusal, or
+    None when the batch may run.
+    """
+    if gs._wc_session is None:
+        return None
+    others = sorted({a for a in actions if a != CONGRESS_VOTE_ACTION})
+    if not others:
+        return None
+    # The session this seat was shown may be gone without end_turn having
+    # seen it close (a save reloaded mid-session), so ask the game.
+    if not await _congress_session_open(gs, seat):
+        log.info("World Congress session is no longer open — clearing it")
+        gs._wc_session = None
+        return None
+    log.warning("Refused commands during the World Congress session: %s", others)
+    return (
+        "Error: refusing to execute commands — the World Congress is in "
+        f"session and only {CONGRESS_VOTE_ACTION} is accepted until it is "
+        f"over ({', '.join(others)} refused). Nothing was executed. Vote, "
+        "then call end_turn() to submit."
+    )
+
+
+async def _congress_poll(
+    gs: GameState,
+    seat: Seat | None,
+    turn_before: int | None,
+    snap_before: lq.TurnSnapshot | None,
+    threats_before: list[lq.ThreatInfo],
+) -> str | None:
+    """The session check for the GameCore-only wait after the turn has ended.
+
+    The InGame check only runs once GameCore shows the seat's turn active
+    again, which means the game is idle on this seat.  Returns the message to
+    return to the agent, or None to keep waiting.
+    """
+    if not await _seat_turn_reactivated(gs, seat, turn_before):
+        return None
+    _, message = await _congress_interrupt(
+        gs, seat, turn_before, snap_before, threats_before
+    )
+    return message
 
 
 async def _auto_clear_diplomacy(gs: GameState) -> tuple[bool, list[str]]:
@@ -730,42 +987,28 @@ async def execute_end_turn(
     except Exception:
         log.debug("Pre-turn dismiss failed", exc_info=True)
 
-    # 2b. World Congress gate — if WC fires this turn and no handler is
-    #     registered, block end_turn and tell the agent to vote first.
-    #     The WC session opens+closes within ACTION_ENDTURN synchronously,
-    #     so we MUST register a handler BEFORE sending ACTION_ENDTURN.
-    try:
-        wc_status = await gs.get_world_congress()
-        if wc_status.turns_until_next <= 0 or wc_status.is_in_session:
-            n_res = len(wc_status.resolutions) if wc_status.resolutions else 0
-            # Skip gate when WC fires with 0 resolutions — nothing to vote on
-            if n_res == 0 and not wc_status.is_in_session:
-                log.info("WC fires this turn with 0 resolutions — auto-proceeding")
-            else:
-                log.info("DEBUG end turn WC: is_in_session=%s, turns_until_next=%s, proposals=%s, resolutions=%s",
-                    wc_status.is_in_session,
-                    wc_status.turns_until_next,
-                    wc_status.proposals,
-                    n_res,
-                )
-                handler_lines = await gs.conn.execute_write(
-                    f'print(__civmcp_wc_handler and "HANDLER_SET" or "NO_HANDLER"); '
-                    f'print("{lq.SENTINEL}")'
-                )
-                handler_set = any("HANDLER_SET" in l for l in handler_lines)
-                if not handler_set:
-                    return (
-                        f"World Congress fires this turn ({n_res} resolution(s), {wc_status.favor} favor). "
-                        f"Review resolutions and targets in the World Congress section of get_full_game_state, "
-                        f"then queue_wc_votes() to register your votes, "
-                        f"then call end_turn() again."
-                    )
-    except Exception:
-        log.debug("WC imminence check failed", exc_info=True)
+    # 2b. World Congress session.  A session that is open here was reported
+    #     to the agent by an earlier end_turn call (see CongressSession): this
+    #     call submits the votes and carries on waiting for the turn to move
+    #     on.  A session nobody reported yet is reported now.  ``force`` makes
+    #     no difference: the turn cannot go on without a submit.
+    wc_resume: CongressSession | None = None
+    if await _congress_session_open(gs, seat):
+        session = gs._wc_session
+        if session is None or session.turn != turn_at_entry:
+            return await _report_congress_session(
+                gs, turn_at_entry, gs._last_snapshot, []
+            )
+        wc_resume = session
+    elif gs._wc_session is not None:
+        # The session this seat was voting in is over.
+        gs._wc_session = None
 
     # 3. Check ALL EndTurnBlocking notifications at once, auto-resolve soft
     #    blockers, and report remaining hard blockers in a single message.
-    for _round in range(3):
+    #    Skipped when resuming a congress session: the turn's own blockers
+    #    were dealt with before the session opened.
+    for _round in range(3 if wc_resume is None else 0):
         try:
             blocking_lines = await gs.conn.execute_write(
                 lq.build_end_turn_blocking_query()
@@ -838,9 +1081,9 @@ async def execute_end_turn(
                     continue
 
                 if blocking_type == "ENDTURN_BLOCKING_WORLD_CONGRESS_SESSION":
-                    # NEVER auto-resolve session blockers — the agent must
-                    # call get_world_congress() and queue_wc_votes()
-                    # to deploy diplomatic favor strategically.
+                    # Never auto-resolved: the agent decides how to spend its
+                    # favor.  An open session is normally caught by step 2b;
+                    # this is the fallback if that check failed.
                     hard_blockers.append((blocking_type, blocking_msg))
                     continue
 
@@ -1239,7 +1482,13 @@ async def execute_end_turn(
     # When re-entering after mid-turn diplomacy (_pending_end_turn=True),
     # the turn may have already advanced. Use the previous call's snapshot
     # as the baseline so the diff captures what changed across the turn.
-    if gs._pending_end_turn and gs._last_snapshot is not None:
+    threats_before: list[lq.ThreatInfo] = []
+    if wc_resume is not None:
+        # Resuming a congress session: the baseline is the one taken before
+        # the turn was ended, so the report covers the other civs' moves too.
+        snap_before = wc_resume.snapshot
+        threats_before = wc_resume.threats
+    elif gs._pending_end_turn and gs._last_snapshot is not None:
         snap_before = gs._last_snapshot
         log.debug(
             "Using previous snapshot (turn %s) as baseline for pending end-turn",
@@ -1253,14 +1502,17 @@ async def execute_end_turn(
             snap_before = gs._last_snapshot
 
     # Pre-turn threat scan (for fog-of-war direction tracking)
-    threats_before: list[lq.ThreatInfo] = []
-    try:
-        pre_threat_lines = await gs.conn.execute_read(lq.build_threat_scan_query())
-        threats_before = lq.parse_threat_scan_response(pre_threat_lines)
-    except Exception:
-        log.debug("Pre-turn threat scan failed", exc_info=True)
+    if wc_resume is None:
+        try:
+            pre_threat_lines = await gs.conn.execute_read(lq.build_threat_scan_query())
+            threats_before = lq.parse_threat_scan_response(pre_threat_lines)
+        except Exception:
+            log.debug("Pre-turn threat scan failed", exc_info=True)
 
-    turn_before = snap_before.turn if snap_before else await _get_turn_number(gs)
+    if wc_resume is not None:
+        turn_before = wc_resume.turn
+    else:
+        turn_before = snap_before.turn if snap_before else await _get_turn_number(gs)
 
     # Request end turn — but skip if a previous ACTION_ENDTURN is still in flight.
     # This prevents duplicate requests that cause turns to skip (e.g. 412 → 415).
@@ -1287,7 +1539,15 @@ async def execute_end_turn(
             )
             gs._pending_end_turn = False
             gs._pending_end_turn_from = None
-    if gs._pending_end_turn:
+    if wc_resume is not None:
+        # Submitting the votes also re-sends the end-turn request.
+        await _vote_unvoted_resolutions(gs, wc_resume)
+        submit_error = await _submit_congress(gs, wc_resume)
+        if submit_error is not None:
+            return submit_error
+        gs._pending_end_turn = True
+        gs._pending_end_turn_from = turn_before
+    elif gs._pending_end_turn:
         log.info(
             "Skipping ACTION_ENDTURN — previous request still in flight (from turn %s)",
             gs._pending_end_turn_from,
@@ -1351,6 +1611,17 @@ async def execute_end_turn(
             if state != "SWALLOWED":
                 # ADVANCED, or UNKNOWN (probe failed) — handled below.
                 break
+
+            # An active turn with no request in flight is also what an opened
+            # World Congress session looks like.  The game is idle on this
+            # seat, so the InGame check is safe.
+            wc_open, wc_msg = await _congress_interrupt(
+                gs, seat, turn_before, snap_before, threats_before
+            )
+            if wc_msg is not None:
+                return wc_msg
+            if wc_open:
+                continue  # submitted again; keep probing
 
             if resends >= _MAX_RESENDS:
                 log.warning(
@@ -1420,6 +1691,11 @@ async def execute_end_turn(
                 turn_after, advanced = await _poll_advanced(gs, turn_before, seat)
                 if advanced:
                     break
+                wc_msg = await _congress_poll(
+                    gs, seat, turn_before, snap_before, threats_before
+                )
+                if wc_msg is not None:
+                    return wc_msg
 
         # Phase 2: Slow polling (5 min) — AI can take 1-5 min on large maps,
         # especially during wars with many units. GameCore-only queries.
@@ -1466,6 +1742,11 @@ async def execute_end_turn(
                 turn_after, advanced = await _poll_advanced(gs, turn_before, seat)
                 if advanced:
                     break
+                wc_msg = await _congress_poll(
+                    gs, seat, turn_before, snap_before, threats_before
+                )
+                if wc_msg is not None:
+                    return wc_msg
                 # Check for game-over during longer polling intervals.
                 # An opponent victory (Science, Culture, etc.) fires during
                 # their turn — without this we'd wait the full 9-min timeout.
@@ -1628,6 +1909,7 @@ async def execute_end_turn(
         # Turn advanced — clear the pending flag
         gs._pending_end_turn = False
         gs._pending_end_turn_from = None
+        gs._wc_session = None
     except asyncio.CancelledError:
         # The tool call was cancelled mid-poll.  The pending-request
         # bookkeeping only helps while this coroutine lives to watch for

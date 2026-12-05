@@ -213,9 +213,9 @@ NOTIFICATION_TOOL_MAP: dict[str, str] = {
     "NOTIFICATION_GOVERNOR_APPOINTMENT_AVAILABLE": "get_available_governors() then appoint_governor()",
     "NOTIFICATION_GOVERNOR_PROMOTION_AVAILABLE": "get_available_governors() then promote_governor(governor_type, promotion_type)",
     "NOTIFICATION_DEDICATION_AVAILABLE": "get_dedications() then choose_dedication(dedication_index=...)",
-    "NOTIFICATION_WORLD_CONGRESS_BLOCKING": "queue_wc_votes()",
-    "NOTIFICATION_WORLD_CONGRESS_RESULTS": "review results",
-    "NOTIFICATION_WORLD_CONGRESS_SPECIAL_SESSION_BLOCKING": "queue_wc_votes()",
+    "NOTIFICATION_WORLD_CONGRESS_BLOCKING": "vote_world_congress, then end_turn()",
+    "NOTIFICATION_WORLD_CONGRESS_RESULTS": "no action needed: the outcome and every player's votes are in the World Congress section",
+    "NOTIFICATION_WORLD_CONGRESS_SPECIAL_SESSION_BLOCKING": "vote_world_congress, then end_turn()",
     "NOTIFICATION_COMMAND_UNITS": "Units have moves remaining — move them or use skip_remaining_units()",
 }
 
@@ -247,7 +247,7 @@ BLOCKING_TOOL_MAP: dict[str, str] = {
     "ENDTURN_BLOCKING_STACKED_UNITS": "Move units — cannot stack military units",
     "ENDTURN_BLOCKING_CONSIDER_GOVERNMENT_CHANGE": "Consider changing governments: change_government(government_type), then set_policies(assignments)",
     "ENDTURN_BLOCKING_COMMEMORATION_AVAILABLE": "Use get_dedications() then choose_dedication(dedication_index=...)",
-    "ENDTURN_BLOCKING_WORLD_CONGRESS_SESSION": "MUST VOTE: the resolutions are in the World Congress section of get_full_game_state; use queue_wc_votes(votes) to register all votes, then end_turn(). Deploy ALL diplomatic favor!",
+    "ENDTURN_BLOCKING_WORLD_CONGRESS_SESSION": "the World Congress is in session: the resolutions are in the World Congress section of get_full_game_state; vote on each with vote_world_congress, then call end_turn() to submit",
     "ENDTURN_BLOCKING_WORLD_CONGRESS_LOOK": "World Congress results (auto-resolved); see the World Congress section of get_full_game_state",
     "ENDTURN_BLOCKING_WORLD_CONGRESS_SPECIAL_SESSION": "World Congress special session (auto-resolved)",
     "ENDTURN_BLOCKING_CONSIDER_RAZE_CITY": "Use resolve_city_capture(action='keep') or 'raze'/'liberate_founder'/'liberate_previous'",

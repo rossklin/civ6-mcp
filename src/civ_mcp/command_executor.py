@@ -113,8 +113,8 @@ _IDENT_LIST_PARAMS: frozenset[str] = frozenset(
     {"offer_resources", "request_resources"}
 )
 
-# Nesting allowed in a structured param (set_policies assignments,
-# queue_wc_votes votes): a container of containers of leaves.
+# Nesting allowed in a structured param (set_policies assignments): a
+# container of containers of leaves.
 _MAX_PARAM_DEPTH = 3
 
 

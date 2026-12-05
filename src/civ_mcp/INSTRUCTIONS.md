@@ -25,7 +25,7 @@ Each turn in order:
 5. Call `get_turn_timer`. If you have more than 45s left you can take a moment to think about what to do to address the first action item on your list. You should not spend more than about 400 words thinking about this one action item. 
 6. Repeat step 4 for the second action item, then the third and so on, until you have less than 45s left or no more items require consideration. 
 7. If needed, call `execute_commands` on the items from step 4-5. You can then add follow up items to your list if new information surfaces as a result of the commands you execute. If you do, go back to step 4 and check if you have time to do another iteration.
-8. `end_turn` — advance the turn.
+8. `end_turn` — advance the turn. If it answers "World Congress in session", vote and call `end_turn` again (see "World Congress").
 9. Think about what to do next turn and whether your long-term plans need updating. Make a detailed action plan for next turn. It should be concrete. It should not contain items like "think about X" or multiple options for an action, it should be directly applicable to `execute_commands`. The exception is enemy units, since of course they may have moved next turn. Don't write a concrete plan for handling enemy units, instead just write something like "handle enemy units at location X" and leave it up to the next turn agent. When mentioning coordinates of enemy units, clarify that they are historical, eg "the barb warrior that was at (x,y) turn N", since you don't know where it will be on the next turn. At this point you are no longer on the clock so you can take your time to think about the plans and notes. Do not reiterate game mechanics clarifications or examples in the next turn plan, these belong in the notes.
 10. `update_diary(next_turn_plan=..., long_term_plans=..., notes=...)` — record your plans.
 11. Write a list of any issues or bugs you ran into, any unexpected behaviour, any information you needed that was not available, and whether you needed to look anything up in the civilopedia. This should be your report to the manager agent. You should not report what you did during the turn, just bugs and issues. 
@@ -147,9 +147,7 @@ Trade routes & spies:
 - `{"action": "unit_action", "params": {"unit_id": 0, "unit_action": "UNITOPERATION_SPY_SIPHON_FUNDS", "target_x": 10, "target_y": 20}}` — run a spy mission (replace SIPHON_FUNDS with one of the ops listed for the spy in the Spies section: COUNTERSPY, GAIN_SOURCES, SIPHON_FUNDS, STEAL_TECH_BOOST, SABOTAGE_PRODUCTION, GREAT_WORK_HEIST, RECRUIT_PARTISANS, NEUTRALIZE_GOVERNOR, FABRICATE_SCANDAL). Offensive missions need the spy in the target city first.
 
 World Congress:
-- `{"action": "queue_wc_votes", "params": {"votes": [{"hash": 123, "option": 1, "target": 0, "votes": 3}]}}` — registers a one-shot handler that casts the votes at end of turn. Each vote object has `hash` (resolution hash), `option` (1=A | 2=B), `target` (player id) and `votes` (how many votes to spend).
-- `{"action": "vote_world_congress", "params": {"resolution_hash": 123, "option": 1, "target_index": 0, "num_votes": 3}}` — option 1=A, 2=B; `target_index` is 0-based
-- `{"action": "submit_congress", "params": {}}` — submit votes and resume the turn
+- `{"action": "vote_world_congress", "params": {"resolution_hash": 123, "option": 1, "target_index": 0, "num_votes": 3}}` — cast your votes on one resolution of an open session. `option` is 1 (A) or 2 (B); `resolution_hash` and `target_index` are listed with each resolution; `num_votes` is the total number of votes. Only works while the congress is in session, see "World Congress".
 
 ## Diary
 
@@ -407,17 +405,19 @@ In addition, there is a general +1 per 2 adjacent districts, and the government 
 
 ## World Congress
 
-WC fires synchronously inside `end_turn()` — register votes **before** calling end_turn.
+The World Congress section of `get_full_game_state` says how many turns are left until the next session, and announces the turn on which it opens. The resolutions are not known before the session opens, so you cannot prepare your votes in advance.
 
-**Voting flow:**
-1. Review resolutions (options A/B, target list, favor costs)
-2. `{"action": "queue_wc_votes", "params": {"votes": [{"hash": H, "option": 1, "target": 0, "votes": N}]}}`
-3. `end_turn()` — handler fires, votes deploy, turn advances
+**Voting flow** on the turn the session opens:
+1. Play your turn as usual and call `end_turn()`.
+2. Instead of ending, `end_turn()` returns "World Congress in session" with the resolutions: both options, the targets and the favor price list. Your turn's actions are over at this point and the turn timer no longer applies. Every command other than `vote_world_congress` is refused until the session is over.
+3. Vote on each resolution: `{"action": "vote_world_congress", "params": {"resolution_hash": H, "option": 1, "target_index": 0, "num_votes": N}}`.
+4. Call `end_turn()` again. It submits your votes and the turn ends as usual.
 
-- `hash`: from the World Congress section of `get_full_game_state`; `option`: 1=A / 2=B; `target`: player_id resolved to list index at runtime; `votes`: max to spend
-- 1 free vote per resolution (costs nothing — worth casting)
-- Extra votes cost 6/18/36/60/90/126... cumulative favor
-- Keeping 50-100 favor in reserve between sessions provides flexibility for the next session
+- You get one vote command per resolution: a vote cannot be changed afterwards, so decide before you cast it
+- A resolution you leave out gets one free vote for option 1 on its first target
+- 1 vote per resolution is free. More votes cost favor; the price list shows the total for N votes on one resolution, and each resolution is priced separately
+- The outcome and every player's votes are listed in the World Congress section on your next turn
+- Keeping some favor in reserve between sessions provides flexibility for the next session
 - DVP resolutions: read what each option actually awards before voting. Concentrate favor on the single most impactful resolution rather than spreading thin. Verify your vote blocks the rival, not accidentally helps them
 
 ## Victory Conditions

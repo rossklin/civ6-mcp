@@ -2424,8 +2424,8 @@ async def execute_commands(ctx: Context, commands_json: str) -> str:
             "patronize_great_person", "reject_great_person",
             # Trade routes
             "make_trade_route",
-            # World Congress
-            "queue_wc_votes", "vote_world_congress", "submit_congress",
+            # World Congress.  The votes are submitted by end_turn.
+            "vote_world_congress",
         })
         if not all(isinstance(cmd, dict) for cmd in commands):
             return (
@@ -2443,6 +2443,17 @@ async def execute_commands(ctx: Context, commands_json: str) -> str:
                 + ". Only actions listed in the execute_commands doc "
                 "comment are permitted."
             )
+
+        # While the World Congress waits for this seat's votes, the engine
+        # has re-activated its turn after the other civs moved.  Anything but
+        # a vote would be a second go at the turn, so it is refused.
+        from civ_mcp.end_turn import congress_command_block
+
+        blocked = await congress_command_block(
+            gs, seat, [str(cmd.get("action", "")) for cmd in commands]
+        )
+        if blocked is not None:
+            return blocked
 
         # Validate every command's params before anything runs. Params are
         # untyped JSON and end up interpolated into Lua source, both by the
@@ -3335,11 +3346,12 @@ async def end_turn(ctx: Context, force: bool = False) -> str:
                 gs._hang_retry_active = False
 
     # Clear stale camera events on successful turn advance
-    from civ_mcp.end_turn import BLOCKERS_PREFIX
+    from civ_mcp.end_turn import BLOCKERS_PREFIX, CONGRESS_PREFIX
 
     turn_advanced = (
         "->" in result
         and not result.startswith(BLOCKERS_PREFIX)
+        and not result.startswith(CONGRESS_PREFIX)
         and "Error" not in result
     )
     if turn_advanced:
@@ -3361,29 +3373,10 @@ async def end_turn(ctx: Context, force: bool = False) -> str:
                 await mc.capture(gs.conn, capture_turn)
             except Exception:
                 log.debug("Map capture failed", exc_info=True)
-    elif "Turn paused" in result or "World Congress fires" in result:
+    elif "Turn paused" in result or result.startswith(CONGRESS_PREFIX):
+        # A World Congress session waiting for votes also leaves the turn
+        # open: the next end_turn call submits them (end_turn.CongressSession).
         gs._end_turn_blocked = True
-        # Safety net: if WC blocker fires repeatedly on the same turn,
-        # auto-submit to break infinite loops (agent used wrong voting tool)
-        if "World Congress fires" in result:
-            wc_turn = getattr(gs, "_wc_blocker_turn", -1)
-            wc_count = getattr(gs, "_wc_blocker_count", 0)
-            current = _diary_turn or 0
-            if wc_turn == current:
-                gs._wc_blocker_count = wc_count + 1
-                if gs._wc_blocker_count >= 3:
-                    log.warning(
-                        "WC blocker repeated %d times on T%d — auto-submitting",
-                        gs._wc_blocker_count,
-                        current,
-                    )
-                    try:
-                        await gs.submit_congress()
-                    except Exception:
-                        log.warning("WC auto-submit failed", exc_info=True)
-            else:
-                gs._wc_blocker_turn = current
-                gs._wc_blocker_count = 1
 
     # Log structured game-over entry.
     # Also check on HANG — the game may have ended during AI processing but

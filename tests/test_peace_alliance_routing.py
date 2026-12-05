@@ -423,7 +423,7 @@ def _make_ctx(agent_id=1, human_id=0, agent_ids=(1,)):
     def factory(pid):
         return Seat(
             player_id=pid,
-            game=types.SimpleNamespace(conn=object()),
+            game=types.SimpleNamespace(conn=object(), _wc_session=None),
             logger=types.SimpleNamespace(),
             spatial=types.SimpleNamespace(),
             map_capture=types.SimpleNamespace(),

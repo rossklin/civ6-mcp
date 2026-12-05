@@ -57,10 +57,13 @@ from civ_mcp.lua.diplomacy import (  # noqa: F401
     parse_pending_deals_response,
 )
 from civ_mcp.lua.congress import (  # noqa: F401
+    build_congress_session_check,
     build_congress_submit,
     build_congress_vote,
-    build_register_wc_voter,
+    build_seat_turn_active,
     build_world_congress_query,
+    parse_congress_session_check,
+    parse_seat_turn_active,
     parse_world_congress_response,
 )
 from civ_mcp.lua.economy import (  # noqa: F401
@@ -143,6 +146,7 @@ from civ_mcp.lua.models import (  # noqa: F401
     CombatEstimate,
     CongressProposal,
     CongressResolution,
+    CongressVote,
     DealItem,
     DealOptions,
     DedicationChoice,

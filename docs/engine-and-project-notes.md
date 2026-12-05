@@ -337,6 +337,47 @@ Not yet verified: the queued-move abort from 2026-09-09 alone, without a notific
 
 Since 2026-11-29 `end_turn()` returns unresolved blockers to the agent without ending the turn, including `ENDTURN_BLOCKING_UNITS`. `end_turn(force=true)` ends the turn anyway when `UI.CanEndTurn()` is true. If an unforced request is swallowed, the blockers are read again and returned if any appeared, for example a unit whose queued move finished with movement left.
 
+## World Congress
+
+Verified live on 2026-12-05 in a handoff game (Russia human as P0, Sumeria agent as P1, the game's first session at the end of T55), with listeners on the congress and turn events and three runs from the same save. Used by `lua/congress.py`, the `congress_*.lua` and `seat_turn_active.lua` templates and the session handling in `end_turn.py`.
+
+### When the session opens, and for whom
+
+- **`GetMeetingStatus().TurnsLeft` is one lower than the game shows.** `CongressButton.lua` displays `TurnsLeft + 1`. With `TurnsLeft` 0 the button reads "1 turn" and the session opens when that turn ends. After the session it was 19.
+- **The resolutions do not exist before the session.** `GetResolutions()` and `GetProposals()` were empty on T55 until the session opened. Nothing can be shown or decided in advance.
+- **The session opens after the last managed player's turn.** The seat ends its turn, the built-in AI players move, and then the engine re-activates the same game turn for the local player: `LocalPlayerTurnBegin`, `WorldCongressStage1(playerID)` and `PlayerTurnActivated(player, false)`, with `IsInSession()` true and two resolutions. The blocker is `ENDTURN_BLOCKING_WORLD_CONGRESS_SESSION` ("Resume Congress"); the blockers the turn was forced past are still listed beside it.
+- **It waits only for the local player.** Every other player is voted for by the built-in AI, including a managed civ. In the runs the AI cast one free vote per resolution for it and spent no favor.
+- **The local player can be chosen before the session.** A `SetLocalPlayerAndObserver(0)` from a `GameEvents.PlayerTurnStarted` handler on the first AI player's turn (P1's turn was already complete) made the session open for P0 instead, with the native screens.
+- **Changing the local player during the session ends it.** The old local player's turn is deactivated, `WorldCongressFinished` fires and the next turn begins. The new local player gets no session.
+- **So only one managed player really votes.** Currently that is the agent whose turn comes last; the human gets AI votes.
+
+### Voting
+
+- **`PlayerOperations.WORLD_CONGRESS_RESOLUTION_VOTE`** takes `PARAM_RESOLUTION_TYPE` (the hash in `res.Type`), `PARAM_RESOLUTION_OPTION` (1 = A, 2 = B), `PARAM_RESOLUTION_SELECTION` (0-based position in `res.PossibleTargets`) and `PARAM_WORLD_CONGRESS_VOTES`.
+- **A vote registers at once.** The favor was charged by the next round-trip (31 to 19 for 3 votes), and the votes decided the outcome although `WORLD_CONGRESS_SUBMIT_TURN` was never sent (the session was ended by a local-player change).
+- **The operation is silently ignored for a non-local player.** Sent for P1 while P0 was local, it raised no error and P1's favor did not move. GameCore has no World Congress API (`Game.GetWorldCongress` is nil there), so there is no other way to vote for a second managed player.
+- **Prices.** `GetVotesandFavorCost()` returned `{[0]=0, 4, 12, 24, 40, MaxVotes=4}`; index `v - 1` is the total favor for v votes on one resolution, and each resolution is priced separately (4 votes and 2 votes cost 24 + 4).
+- **The session is not the same on every reload of one save.** Three runs gave World Religion and Sovereignty; two later runs, in which the turn's blockers were resolved before ending it, gave Sovereignty and Patronage with `MaxVotes` 2 and prices `0, 4, 12`, at the same 31 favor. What sets the cap is not known. The built-in AI's votes differed as well (Inca cast 6 votes on Patronage, 1 per resolution before).
+- **The engine accepts ordinary commands during the session.** The seat's turn is active again, so a `set_research` sent while the session was open changed the research (read back from `GetResearchingTech`). The native game only prevents this by covering the screen. `end_turn.congress_command_block` therefore refuses every `execute_commands` batch that is not all `vote_world_congress` while the session is open.
+- **`PossibleTargets`** holds text keys (`LOC_RELIGION_ORTHODOXY`) or, for `TargetType == "PlayerType"`, player ids.
+
+### After the session
+
+- `GetResolutions()` lists the passed resolutions with `ChosenLabel` ("A" or "B"), `ChosenOption`, `ChosenThing` and the rejected option's label and text.
+- **`Winner` is not the winning option.** Patronage passed as A (`ChosenLabel` "A", `ChosenOption` the double-points text, and the game's results screen agreed) with `Winner` 1; reading 1 as "B" made the state report the wrong outcome. In the earlier runs `Winner` happened to match (0 with A, 1 with B). What it does mean is not known; it is not the player with the most votes either. `congress_status.lua` takes the outcome from `ChosenLabel`. `GetReview` carries the same `Winner` value.
+- `GetReview(playerID)` has `Resolutions[n].PlayerSelections`, one entry per player with `PlayerID`, `Votes`, `OptionChosen`, `OptionChosenLabel` and `ResolutionTarget`. Its `Type` is the `GameInfo.Resolutions` index, where `GetResolutions()` gives the hash; `GameInfo.Resolutions[x]` accepts both.
+- `GetPreviousVotesOnResolution` returned nil with the (player, hash) arguments tried; the game calls it with the resolution type only.
+- **The "Begin voting" screen stays up.** `WorldCongressIntro` opens for the local player when the session starts. When the session was ended without anyone clicking it, the human found it at the start of their next turn and clicking it only closed it. `congress_submit.lua` hides it together with `WorldCongressPopup`; after a submit through it both controls were hidden on the human's turn.
+- **A second vote on a resolution replaces the first and is charged again.** 4 votes (24 favor) followed by 2 votes on the same resolution cost another 4 favor, and the review showed 2 votes. Nothing is refunded, so `vote_world_congress` refuses a second vote on a resolution.
+
+### How the server uses this
+
+`end_turn` cannot ask for votes before sending the request, so it watches for the session afterwards: the InGame probe sees an active turn with no request in flight, and during the GameCore-only wait `seat_turn_active.lua` sees the re-activated turn, which is the cue for the one InGame session check. It then returns the resolutions to the agent ("World Congress in session"). The agent votes with `vote_world_congress`, and the next `end_turn` call casts one free vote on anything left out, submits, and waits for the turn to move on as usual, with the snapshot taken before the turn was ended as the report's baseline.
+
+Run through the tools on the same save: a forced `end_turn` returned the session with both resolutions, a vote of 4 on World Religion was charged 24 favor, the second `end_turn` cast the default vote on Sovereignty, submitted, and play passed to P0 on T56 with the review showing those votes. A later run did the same with an unforced `end_turn` after resolving the turn's blockers; during that session `set_research` and `move_unit` batches were refused, as was a second vote on a resolution.
+
+Not yet verified: a session with discussion proposals or an emergency (a second stage) and a special session.
+
 ## FireTuner connection
 
 ### Unsolicited prints can arrive mid-command

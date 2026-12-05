@@ -963,6 +963,17 @@ class TradeRouteStatus:
 
 
 @dataclass
+class CongressVote:
+    """One player's votes on a resolution in the last session."""
+
+    player_id: int
+    player_name: str
+    option_label: str  # "A" or "B"
+    votes: int
+    target: str  # name of the target the player chose
+
+
+@dataclass
 class CongressResolution:
     """A resolution to vote on or that has been passed."""
 
@@ -972,10 +983,12 @@ class CongressResolution:
     target_kind: str  # e.g. "YIELD", "RELIGION", "PLAYER"
     effect_a: str  # description of option A
     effect_b: str  # description of option B
-    possible_targets: list[str]  # ["Production", "Gold", ...] or player names etc.
+    # "index:name" per target; the index is what vote_world_congress takes.
+    possible_targets: list[str]
     is_passed: bool = False
     winner: int = -1  # 0=A won, 1=B won
     chosen_thing: str = ""  # target that was chosen
+    votes: list[CongressVote] = field(default_factory=list)  # last session
 
 
 @dataclass
@@ -995,10 +1008,13 @@ class WorldCongressStatus:
     """Full World Congress state."""
 
     is_in_session: bool
+    # The engine's TurnsLeft: one lower than the number the game's button
+    # shows. 0 = the session opens when this turn ends, -1 = no meeting data.
     turns_until_next: int
     favor: int
     max_votes: int
-    favor_costs: list[int]  # [0, 10, 30, 60, 100, 150]
+    # favor_costs[v - 1] is the total favor for v votes on one resolution.
+    favor_costs: list[int]
     resolutions: list[CongressResolution]
     proposals: list[CongressProposal]
 

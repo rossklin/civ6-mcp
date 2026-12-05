@@ -1,114 +1,56 @@
-"""World Congress domain — Lua builders and parsers."""
+"""World Congress domain — Lua builders and parsers.
+
+How a session runs (live-verified 2026-12-05, see "World Congress" in
+docs/engine-and-project-notes.md): the resolutions do not exist until the
+session opens, which happens after the seat has ended its turn and the
+built-in AI players have moved. The engine then re-activates the same turn
+for the local player and waits for its votes. So voting is interactive:
+``end_turn`` reports the open session, the agent votes with
+``vote_world_congress`` and calls ``end_turn`` again to submit.
+"""
 
 from __future__ import annotations
 
-from civ_mcp.lua._helpers import SENTINEL, _bail
-from civ_mcp.lua.models import CongressProposal, CongressResolution, WorldCongressStatus
+import logging
+import re
+
+from civ_mcp.lua._helpers import SENTINEL, load_lua_template
+from civ_mcp.lua.effects import clean_game_text
+from civ_mcp.lua.models import (
+    CongressProposal,
+    CongressResolution,
+    CongressVote,
+    WorldCongressStatus,
+)
+
+log = logging.getLogger(__name__)
+
+
+# In resolution text an icon stands in front of the term it illustrates
+# ("[ICON_TradeRoute] Trade Routes", "[ICON_GreatPerson] Great People"), so
+# the icon is dropped; turning it into a word would only repeat the term.
+_ICON_TAG_RE = re.compile(r"\[ICON_[^\]]*\]\s*", re.IGNORECASE)
+
+
+def _clean_effect(text: str) -> str:
+    """Resolution effect text without icon, colour and newline markup."""
+    return clean_game_text(_ICON_TAG_RE.sub("", text))
+
+
+def _seat_expr(seat_player: int | None) -> str:
+    """Lua expression for the seat's player id (the local player if unseated)."""
+    return "Game.GetLocalPlayer()" if seat_player is None else str(int(seat_player))
 
 
 def build_world_congress_query() -> str:
-    """Get World Congress status, resolutions, and proposals (InGame context)."""
-    return f"""
-local me = Game.GetLocalPlayer()
-local pDiplo = Players[me]:GetDiplomacy()
-local wc = Game.GetWorldCongress()
-if not wc then {_bail("ERR:NO_WORLD_CONGRESS|World Congress not available yet")} end
-local inSession = wc:IsInSession()
-local meeting = wc:GetMeetingStatus()
-local turnsLeft = meeting and meeting.TurnsLeft or -1
-local favor = Players[me]:GetFavor()
-local costs = wc:GetVotesandFavorCost()
-local maxVotes = costs.MaxVotes or 5
-local costStr = ""
-for i = 0, maxVotes do
-    if i > 0 then costStr = costStr .. "," end
-    costStr = costStr .. tostring(costs[i] or 0)
-end
-print("WC_STATUS|" .. tostring(inSession) .. "|" .. turnsLeft .. "|" .. favor .. "|" .. maxVotes .. "|" .. costStr)
-local ress = wc:GetResolutions()
-if ress then
-    for _, res in ipairs(ress) do
-        local rType = res.Type
-        local gRes = GameInfo.Resolutions[rType]
-        local typeName = gRes and gRes.ResolutionType or ("HASH_" .. tostring(rType))
-        local name = gRes and Locale.Lookup(gRes.Name) or "Unknown"
-        local targetKind = gRes and (gRes.TargetKind or "") or ""
-        local effectA = gRes and gRes.Effect1Description and Locale.Lookup(gRes.Effect1Description) or ""
-        local effectB = gRes and gRes.Effect2Description and Locale.Lookup(gRes.Effect2Description) or ""
-        local isPassed = "0"
-        local winner = -1
-        local chosen = ""
-        if not inSession then
-            isPassed = "1"
-            winner = res.Winner or -1
-            if res.ChosenThing then
-                if res.TargetType == "PlayerType" then
-                    local pid = tonumber(res.ChosenThing)
-                    if pid and PlayerConfigurations[pid] and pDiplo:HasMet(pid) then
-                        chosen = Locale.Lookup(PlayerConfigurations[pid]:GetCivilizationShortDescription())
-                    else
-                        chosen = "Unmet Player"
-                    end
-                else
-                    chosen = Locale.Lookup(res.ChosenThing)
-                end
-            end
-        end
-        local targets = ""
-        if res.PossibleTargets then
-            local isPlayerType = (res.TargetType == "PlayerType")
-            for ti, tgt in ipairs(res.PossibleTargets) do
-                if ti > 1 then targets = targets .. "~" end
-                local tName = ""
-                local tId = tostring(ti - 1)  -- 0-based index as fallback ID
-                if isPlayerType then
-                    -- PlayerType: targets are player IDs (numbers)
-                    local pid = tonumber(tgt)
-                    tId = tostring(pid or (ti - 1))
-                    if pid and PlayerConfigurations[pid] and pDiplo:HasMet(pid) then
-                        tName = Locale.Lookup(PlayerConfigurations[pid]:GetCivilizationShortDescription())
-                    else
-                        tName = "Unmet Player"
-                    end
-                else
-                    -- Other types (District, Yield, etc.): targets are LOC key strings
-                    local ok, resolved = pcall(Locale.Lookup, tostring(tgt))
-                    if ok and resolved then tName = resolved
-                    else tName = tostring(tgt) end
-                end
-                targets = targets .. tId .. ":" .. tName
-            end
-        end
-        effectA = effectA:gsub("|", "/"):gsub("~", "-")
-        effectB = effectB:gsub("|", "/"):gsub("~", "-")
-        name = name:gsub("|", "/"):gsub("~", "-")
-        chosen = chosen:gsub("|", "/"):gsub("~", "-")
-        print("WC_RES|" .. rType .. "|" .. typeName .. "|" .. name .. "|" .. targetKind .. "|" .. effectA .. "|" .. effectB .. "|" .. isPassed .. "|" .. winner .. "|" .. chosen .. "|" .. targets)
-    end
-end
-if inSession then
-    local props = wc:GetProposals()
-    if props then
-        for _, prop in ipairs(props) do
-            local sid = prop.SenderID or -1
-            local tid = prop.TargetID or -1
-            local sName = sid >= 0 and Locale.Lookup(PlayerConfigurations[sid]:GetCivilizationShortDescription()) or "Unknown"
-            local tName = tid >= 0 and Locale.Lookup(PlayerConfigurations[tid]:GetCivilizationShortDescription()) or "Unknown"
-            local pType = prop.Type or 0
-            local desc = prop.Description and Locale.Lookup(prop.Description) or ""
-            desc = desc:gsub("|", "/"):gsub("~", "-")
-            sName = sName:gsub("|", "/")
-            tName = tName:gsub("|", "/")
-            print("WC_PROP|" .. sid .. "|" .. sName .. "|" .. tid .. "|" .. tName .. "|" .. pType .. "|" .. desc)
-        end
-    end
-end
-print("{SENTINEL}")
-"""
+    """Status, resolutions and last-session votes (InGame context)."""
+    return load_lua_template("congress_status.lua").replace(
+        "__MCP_SENTINEL_TAG__", SENTINEL
+    )
 
 
 def parse_world_congress_response(lines: list[str]) -> WorldCongressStatus:
-    """Parse WC_STATUS / WC_RES / WC_PROP lines into WorldCongressStatus."""
+    """Parse WC_STATUS / WC_RES / WC_VOTE / WC_PROP lines."""
     status = WorldCongressStatus(
         is_in_session=False,
         turns_until_next=-1,
@@ -118,6 +60,7 @@ def parse_world_congress_response(lines: list[str]) -> WorldCongressStatus:
         resolutions=[],
         proposals=[],
     )
+    votes: list[tuple[str, CongressVote]] = []
     for line in lines:
         if line.startswith("WC_STATUS|"):
             parts = line.split("|")
@@ -136,14 +79,31 @@ def parse_world_congress_response(lines: list[str]) -> WorldCongressStatus:
                     resolution_hash=int(parts[1]),
                     name=parts[3],
                     target_kind=parts[4],
-                    effect_a=parts[5],
-                    effect_b=parts[6],
+                    effect_a=_clean_effect(parts[5]),
+                    effect_b=_clean_effect(parts[6]),
                     possible_targets=targets,
                     is_passed=parts[7] == "1",
                     winner=int(parts[8]),
                     chosen_thing=parts[9],
                 )
             )
+        elif line.startswith("WC_VOTE|"):
+            parts = line.split("|")
+            if len(parts) < 7:
+                log.warning("Malformed World Congress vote line: %s", line)
+                continue
+            try:
+                vote = CongressVote(
+                    player_id=int(parts[2]),
+                    player_name=parts[3],
+                    option_label=parts[4],
+                    votes=int(parts[5]),
+                    target=parts[6],
+                )
+            except ValueError:
+                log.warning("Malformed World Congress vote line: %s", line)
+                continue
+            votes.append((parts[1], vote))
         elif line.startswith("WC_PROP|"):
             parts = line.split("|")
             status.proposals.append(
@@ -156,6 +116,18 @@ def parse_world_congress_response(lines: list[str]) -> WorldCongressStatus:
                     description=parts[6] if len(parts) > 6 else "",
                 )
             )
+        elif line.startswith(("WARN:", "ERR:")):
+            log.warning("World Congress query reported: %s", line)
+    by_type = {r.resolution_type: r for r in status.resolutions}
+    for res_type, vote in votes:
+        res = by_type.get(res_type)
+        if res is None:
+            log.warning(
+                "World Congress vote for a resolution that is not listed: %s",
+                res_type,
+            )
+            continue
+        res.votes.append(vote)
     return status
 
 
@@ -165,166 +137,63 @@ def build_congress_vote(
     """Vote on a World Congress resolution (InGame context).
 
     option: 1=A, 2=B
-    target_index: 0-based index into PossibleTargets
-    num_votes: total votes to commit (A.votes + B.votes = this value, allocated to chosen option)
+    target_index: 0-based index into the resolution's target list
+    num_votes: how many votes to cast on the chosen option
     """
-    return f"""
-local me = Game.GetLocalPlayer()
-local kParams = {{}}
-kParams[PlayerOperations.PARAM_RESOLUTION_TYPE] = {resolution_hash}
-kParams[PlayerOperations.PARAM_WORLD_CONGRESS_VOTES] = {num_votes}
-kParams[PlayerOperations.PARAM_RESOLUTION_OPTION] = {option}
-kParams[PlayerOperations.PARAM_RESOLUTION_SELECTION] = {target_index}
-UI.RequestPlayerOperation(me, PlayerOperations.WORLD_CONGRESS_RESOLUTION_VOTE, kParams)
-print("OK:VOTED|res:{resolution_hash}|option:{option}|target:{target_index}|votes:{num_votes}")
-print("{SENTINEL}")
-"""
+    return (
+        load_lua_template("congress_vote.lua")
+        .replace("__MCP_SENTINEL_TAG__", SENTINEL)
+        .replace("__MCP_RESOLUTION_HASH__", str(int(resolution_hash)))
+        .replace("__MCP_OPTION__", str(int(option)))
+        .replace("__MCP_TARGET_INDEX__", str(int(target_index)))
+        .replace("__MCP_NUM_VOTES__", str(int(num_votes)))
+    )
 
 
 def build_congress_submit() -> str:
-    """Submit all World Congress votes and resume turn processing (InGame context).
+    """Submit the votes and resume turn processing (InGame context)."""
+    return load_lua_template("congress_submit.lua").replace(
+        "__MCP_SENTINEL_TAG__", SENTINEL
+    )
 
-    Mirrors WorldCongressPopup.lua OnAccept(): submit votes then ACTION_ENDTURN
-    to resume turn-segment processing after the WC stage.
+
+def build_congress_session_check(seat_player: int | None) -> str:
+    """Is a session open and waiting for this seat? (InGame context)
+
+    Run it with ``perspective=False``.
     """
-    return """
-local me = Game.GetLocalPlayer()
-local intro = ContextPtr:LookUpControl("/InGame/WorldCongressIntro")
-if intro then intro:SetHide(true) end
-local popup = ContextPtr:LookUpControl("/InGame/WorldCongressPopup")
-if popup then popup:SetHide(true) end
-UI.RequestPlayerOperation(me, PlayerOperations.WORLD_CONGRESS_SUBMIT_TURN, {})
-UI.RequestAction(ActionTypes.ACTION_ENDTURN)
-print("OK:CONGRESS_SUBMITTED")
-print("{SENTINEL}")
-""".replace("{SENTINEL}", SENTINEL)
+    return (
+        load_lua_template("congress_session_check.lua")
+        .replace("__MCP_SENTINEL_TAG__", SENTINEL)
+        .replace("__MCP_SEAT__", _seat_expr(seat_player))
+    )
 
 
-def build_register_wc_voter(votes: list[dict] | None = None) -> str:
-    """Register a one-shot Events.WorldCongressStage1 handler (InGame context).
+def parse_congress_session_check(lines: list[str]) -> bool:
+    """True when build_congress_session_check reported an open session."""
+    for line in lines:
+        if line.startswith("ERR|"):
+            log.warning("World Congress session check reported a Lua error: %s", line)
+    return any(line.strip() == "WC_SESSION|true" for line in lines)
 
-    The handler fires during WC turn-segment processing (inside ACTION_ENDTURN),
-    casts votes using the player's diplomatic favor, and submits.
 
-    Args:
-        votes: Optional list of agent preferences, each dict with keys:
-            hash (int) — resolution type hash
-            option (int) — 1 for A, 2 for B
-            target (int) — player ID for PlayerType resolutions, or raw value
-                           for non-player targets. The handler resolves this
-                           to the correct 0-based index at runtime.
-            votes (int) — max votes to allocate
-            If None, handler uses default strategy: spread favor evenly,
-            option A, target 0.
+def build_seat_turn_active(seat_player: int | None, turn_before: int | None) -> str:
+    """Is the seat's turn active again in the same game turn? (GameCore context)
+
+    Run it with ``perspective=False``.
     """
-    # Build the Lua table literal for agent vote preferences
-    if votes:
-        entries = []
-        for v in votes:
-            # int() on every field: these land in Lua source, so a non-number
-            # must fail here (ValueError/TypeError) rather than be emitted.
-            h = int(v.get("hash", v.get("resolution_hash", 0)))
-            o = int(v.get("option", 1))
-            t = int(v.get("target", v.get("target_index", 0)))
-            n = int(v.get("votes", v.get("num_votes", 5)))
-            entries.append(f'["{h}"] = {{o={o}, t={t}, v={n}}}')
-        prefs_lua = "{" + ", ".join(entries) + "}"
-    else:
-        prefs_lua = "nil"
+    turn = "Game.GetCurrentGameTurn()" if turn_before is None else str(int(turn_before))
+    return (
+        load_lua_template("seat_turn_active.lua")
+        .replace("__MCP_SENTINEL_TAG__", SENTINEL)
+        .replace("__MCP_SEAT__", _seat_expr(seat_player))
+        .replace("__MCP_TURN_BEFORE__", turn)
+    )
 
-    return f"""
--- Clean up any stale handler
-if __civmcp_wc_handler then
-    pcall(function() Events.WorldCongressStage1.Remove(__civmcp_wc_handler) end)
-    __civmcp_wc_handler = nil
-end
 
-__civmcp_wc_votes = {prefs_lua}
-
-local function handler()
-    local me = Game.GetLocalPlayer()
-    local wc = Game.GetWorldCongress()
-    if not wc or not wc:IsInSession() then return end
-
-    local favor = Players[me]:GetFavor()
-    local costs = wc:GetVotesandFavorCost()
-    local maxV = costs.MaxVotes or 5
-    local ress = wc:GetResolutions()
-    if not ress or #ress == 0 then
-        UI.RequestPlayerOperation(me, PlayerOperations.WORLD_CONGRESS_SUBMIT_TURN, {{}})
-        __civmcp_wc_votes = nil
-        pcall(function() Events.WorldCongressStage1.Remove(__civmcp_wc_handler) end)
-        __civmcp_wc_handler = nil
-        return
-    end
-
-    local prefs = __civmcp_wc_votes
-    local nRes = #ress
-
-    for ri, res in ipairs(ress) do
-        local rHash = res.Type
-        local pref = prefs and prefs[tostring(rHash)]
-        local option = pref and pref.o or 1
-        local maxWanted = pref and pref.v or maxV
-
-        -- Resolve target: pref.t is a player ID (for PlayerType) or raw value
-        -- Find the matching 0-based index in PossibleTargets
-        local targetIdx = 0
-        if pref and pref.t and res.PossibleTargets then
-            local isPlayerType = (res.TargetType == "PlayerType")
-            for ti, tgt in ipairs(res.PossibleTargets) do
-                if isPlayerType then
-                    if tonumber(tgt) == pref.t then targetIdx = ti - 1 end
-                else
-                    if tostring(tgt) == tostring(pref.t) then targetIdx = ti - 1 end
-                end
-            end
-        end
-
-        local votesForThis = 1
-        local costForThis = 0
-
-        -- costs[i] is CUMULATIVE cost for (i+1) total votes
-        -- So for v total votes, total cost = costs[v-1]
-        if prefs then
-            for v = 2, math.min(maxWanted, maxV) do
-                local totalCost = costs[v - 1] or 99999
-                if totalCost <= favor then
-                    costForThis = totalCost
-                    votesForThis = v
-                else break end
-            end
-        else
-            local resLeft = nRes - ri
-            local budgetPerRes = math.floor(favor / (resLeft + 1))
-            for v = 2, maxV do
-                local totalCost = costs[v - 1] or 99999
-                if totalCost <= budgetPerRes then
-                    costForThis = totalCost
-                    votesForThis = v
-                else break end
-            end
-        end
-
-        favor = favor - costForThis
-
-        local kParams = {{}}
-        kParams[PlayerOperations.PARAM_RESOLUTION_TYPE] = rHash
-        kParams[PlayerOperations.PARAM_WORLD_CONGRESS_VOTES] = votesForThis
-        kParams[PlayerOperations.PARAM_RESOLUTION_OPTION] = option
-        kParams[PlayerOperations.PARAM_RESOLUTION_SELECTION] = targetIdx
-        UI.RequestPlayerOperation(me, PlayerOperations.WORLD_CONGRESS_RESOLUTION_VOTE, kParams)
-    end
-
-    UI.RequestPlayerOperation(me, PlayerOperations.WORLD_CONGRESS_SUBMIT_TURN, {{}})
-
-    __civmcp_wc_votes = nil
-    pcall(function() Events.WorldCongressStage1.Remove(__civmcp_wc_handler) end)
-    __civmcp_wc_handler = nil
-end
-
-__civmcp_wc_handler = handler
-Events.WorldCongressStage1.Add(handler)
-print("OK:WC_VOTER_REGISTERED")
-print("{SENTINEL}")
-"""
+def parse_seat_turn_active(lines: list[str]) -> bool:
+    """True when build_seat_turn_active reported a re-activated turn."""
+    for line in lines:
+        if line.startswith("ERR|"):
+            log.warning("Seat turn check reported a Lua error: %s", line)
+    return any(line.strip() == "SEAT_TURN|true" for line in lines)

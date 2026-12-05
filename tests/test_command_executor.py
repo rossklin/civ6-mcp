@@ -15,7 +15,7 @@ from civ_mcp.command_executor import (
     sanitize_params,
 )
 from civ_mcp.lua._helpers import FreeText
-from civ_mcp.lua.congress import build_register_wc_voter
+from civ_mcp.lua.congress import build_congress_vote
 
 # A value that would close the Lua string it is interpolated into.
 _INJECTION = 'TECH_X" end print("pwned") --'
@@ -70,8 +70,8 @@ class TestSanitizeParams:
             "set_policies", {"assignments": {"0": "POLICY_AGOGE", "1": "NONE"}}
         )
         assert sanitize_params(
-            "queue_wc_votes",
-            {"votes": [{"hash": -123, "option": 1, "target": 0, "votes": 3}]},
+            "set_policies",
+            {"assignments": [{"slot": -123, "policy": "POLICY_AGOGE"}]},
         )
 
     @pytest.mark.parametrize(
@@ -96,7 +96,9 @@ class TestSanitizeParams:
         with pytest.raises(ParamError):
             sanitize_params("set_policies", {"assignments": {"0": _INJECTION}})
         with pytest.raises(ParamError):
-            sanitize_params("queue_wc_votes", {"votes": [{"hash": "1} os.exit() --"}]})
+            sanitize_params(
+                "set_policies", {"assignments": [{"slot": "1} os.exit() --"}]}
+            )
         with pytest.raises(ParamError):
             sanitize_params("set_policies", {"assignments": {'0"] = x --': "NONE"}})
 
@@ -136,7 +138,7 @@ class TestSanitizeParams:
         with pytest.raises(ParamError):
             sanitize_params("move_unit", {"unit_id": float("nan")})
         with pytest.raises(ParamError):
-            sanitize_params("queue_wc_votes", {"votes": [[[[1]]]]})
+            sanitize_params("set_policies", {"assignments": [[[[1]]]]})
 
 
 class TestFreeText:
@@ -269,14 +271,16 @@ class TestExecuteCommandsValidation:
 
 class TestCongressVotesAreInts:
     def test_numeric_votes_build(self):
-        lua = build_register_wc_voter(
-            [{"hash": "-55", "option": 2, "target": 3, "votes": 4}]
-        )
-        assert '["-55"] = {o=2, t=3, v=4}' in lua
+        lua = build_congress_vote("-55", 2, 3, 4)
+        assert "local hash = -55\n" in lua
+        assert "local option = 2\n" in lua
+        assert "local targetIndex = 3\n" in lua
+        assert "local numVotes = 4\n" in lua
+        assert "__MCP_" not in lua
 
     def test_non_numeric_vote_field_raises(self):
         with pytest.raises((ValueError, TypeError)):
-            build_register_wc_voter([{"hash": 1, "option": "os"}])
+            build_congress_vote(1, "os", 0, 1)
 
 
 class TestConvertParams:

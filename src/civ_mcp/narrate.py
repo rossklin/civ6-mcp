@@ -1056,99 +1056,85 @@ def narrate_trade_destinations(dests: list[lq.TradeDestination]) -> str:
     return "\n".join(lines)
 
 
+def _congress_vote_costs(status: lq.WorldCongressStatus) -> str:
+    """The favor price list, e.g. "1 vote=free, 2=4, 3=12".
+
+    ``favor_costs[v - 1]`` is the total favor for v votes on one resolution.
+    The list stops at the first price the player cannot pay.
+    """
+    entries: list[str] = []
+    for i, cost in enumerate(status.favor_costs):
+        votes = i + 1
+        entries.append("1 vote=free" if votes == 1 else f"{votes}={cost}")
+        if cost > status.favor:
+            break
+    return ", ".join(entries) if entries else "unknown"
+
+
 def narrate_world_congress(status: lq.WorldCongressStatus) -> str:
     lines = []
-    imminent = not status.is_in_session and status.turns_until_next <= 0 and status.proposals
 
-    if status.is_in_session or imminent:
-        if status.is_in_session:
-            lines.append("World Congress: IN SESSION (vote required!)")
-        else:
-            lines.append(
-                "World Congress: FIRES THIS TURN — use queue_wc_votes() before end_turn()!"
-            )
-            log.info(f"World congress narrator: actual tuns_until_next value: \"{status.turns_until_next}\"")
-        # Build clear cost table: "N votes = X favor total"
-        costs = status.favor_costs
-        if costs and len(costs) > 1:
-            cost_entries = []
-            for i, c in enumerate(costs):
-                n = i + 1  # 1-indexed vote count
-                if n == 1:
-                    cost_entries.append("1 vote=free")
-                else:
-                    cost_entries.append(f"{n}={c}")
-                if c > status.favor:
-                    break  # stop showing costs we can't afford
-            costs_str = ", ".join(cost_entries)
-        else:
-            costs_str = "1 vote=free, 2=10, 3=30, 4=60, 5=100, 6=150, 7=210, 8=280, 9=360, 10=450, 11=550"
-        lines.append(f"Favor: {status.favor} | Vote costs (cumulative): {costs_str}")
+    if status.is_in_session:
+        lines.append("World Congress: IN SESSION, waiting for your votes")
+        lines.append(
+            f"Favor: {status.favor} | Total favor for N votes on one resolution: "
+            f"{_congress_vote_costs(status)}"
+        )
     else:
+        # The engine's counter is one lower than the number the game's own
+        # button shows; 0 means the session opens when this turn ends.
         if status.turns_until_next > 0:
             lines.append(
-                f"World Congress: Next session in {status.turns_until_next} turns"
+                f"World Congress: next session in {status.turns_until_next + 1} turns"
+            )
+        elif status.turns_until_next == 0:
+            lines.append(
+                "World Congress: the session opens when you end this turn. The "
+                "resolutions are not known before that: end_turn() will show "
+                "them and wait for your votes."
             )
         else:
-            lines.append("World Congress: Not yet convened")
+            lines.append("World Congress: no session scheduled")
         lines.append(f"Favor: {status.favor}")
 
-    if status.resolutions:
+    if status.resolutions and status.is_in_session:
+        for r in status.resolutions:
+            lines.append("")
+            lines.append(f"Resolution: {r.name} (resolution_hash: {r.resolution_hash})")
+            if r.effect_a:
+                lines.append(f"  Option 1 (A): {r.effect_a}")
+            if r.effect_b:
+                lines.append(f"  Option 2 (B): {r.effect_b}")
+            if r.possible_targets:
+                tgt_strs = []
+                for t in r.possible_targets:
+                    tid, _, tname = t.partition(":")
+                    tgt_strs.append(f"[target_index {tid}] {tname}")
+                lines.append(f"  Targets: {', '.join(tgt_strs)}")
         lines.append("")
-        for i, r in enumerate(status.resolutions, 1):
-            if status.is_in_session:
-                # Active session — show full voting details
-                lines.append(f"Resolution #{i}: {r.name} (hash: {r.resolution_hash})")
-                lines.append(f"  Target type: {r.target_kind}")
-                if r.effect_a:
-                    lines.append(f"  Option A: {r.effect_a}")
-                if r.effect_b:
-                    lines.append(f"  Option B: {r.effect_b}")
-                if r.possible_targets:
-                    tgt_strs = []
-                    for t in r.possible_targets:
-                        if ":" in t:
-                            tid, tname = t.split(":", 1)
-                            tgt_strs.append(f"[target={tid}] {tname}")
-                        else:
-                            tgt_strs.append(t)
-                    lines.append(f"  Targets: {', '.join(tgt_strs)}")
+        lines.append(
+            "Vote on each resolution with execute_commands, for example "
+            '{"action": "vote_world_congress", "params": {"resolution_hash": '
+            f"{status.resolutions[0].resolution_hash}, "
+            '"option": 1, "target_index": 0, "num_votes": 1}}, '
+            "then call end_turn() to submit."
+        )
+    elif status.resolutions:
+        lines.append("")
+        lines.append("Resolutions in effect:")
+        for r in status.resolutions:
+            outcome = "A" if r.winner == 0 else "B" if r.winner == 1 else "?"
+            effect = (
+                r.effect_a if r.winner == 0 else r.effect_b if r.winner == 1 else ""
+            )
+            chosen = f" ({r.chosen_thing})" if r.chosen_thing else ""
+            lines.append(f"  {r.name}: option {outcome}{chosen}: {effect}")
+            for v in r.votes:
+                target = f", {v.target}" if v.target else ""
                 lines.append(
-                    f'  -> queue_wc_votes(votes=\'[{{"hash": {r.resolution_hash}, "option": 1or2, "target": 0, "votes": 1}}]\')'
+                    f"    {v.player_name}: {v.votes} vote(s) for "
+                    f"{v.option_label}{target}"
                 )
-            elif imminent:
-                # Imminent but not yet in session — resolutions are LAST SESSION's passed outcomes
-                # Show as active effects, not as upcoming votes
-                outcome = "A" if r.winner == 0 else "B" if r.winner == 1 else "?"
-                effect = (
-                    r.effect_a if r.winner == 0 else r.effect_b if r.winner == 1 else ""
-                )
-                chosen = f" ({r.chosen_thing})" if r.chosen_thing else ""
-                lines.append(f"  {r.name} — Outcome {outcome}{chosen}: {effect}")
-            else:
-                outcome = "A" if r.winner == 0 else "B" if r.winner == 1 else "?"
-                effect = (
-                    r.effect_a if r.winner == 0 else r.effect_b if r.winner == 1 else ""
-                )
-                chosen = f" ({r.chosen_thing})" if r.chosen_thing else ""
-                lines.append(f"  {r.name} — Outcome {outcome}{chosen}: {effect}")
-
-        if imminent:
-            lines.append("")
-            lines.append(
-                "NOTE: Above are ACTIVE EFFECTS from last session. Upcoming resolutions will be different."
-            )
-            lines.append(
-                "The handler resolves targets at runtime during the WC session."
-            )
-            lines.append("")
-            lines.append(
-                'To vote: queue_wc_votes(votes=\'[{"hash": <hash>, "option": 1or2, "target": <player_id>, "votes": N}, ...]\')'
-            )
-            lines.append(
-                "Common hashes: Diplomatic Victory = 334823573. Use get_diplomacy for player IDs."
-            )
-            lines.append("Then call end_turn() — handler fires during WC processing.")
 
     if status.proposals:
         lines.append("\nProposals:")
