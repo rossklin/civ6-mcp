@@ -2369,12 +2369,12 @@ async def get_agent_reference(ctx: Context) -> str:
 
 
 # Turn timer — a soft pace limit on each seat's own turn.  The seat has
-# 100 + <turn number> seconds, measured from the first get_full_game_state
+# 60 + <turn number> seconds, measured from the first get_full_game_state
 # completion while it holds the clock (the slow orientation fetch itself
 # costs no budget).  Nothing is actually terminated when the budget runs
 # out: execute_commands merely appends a yellow-card warning, to nudge the
 # agent toward an imperfect-but-timely turn instead of endless deliberation.
-_TURN_TIMER_BASE_SECONDS = 100
+_TURN_TIMER_BASE_SECONDS = 60
 
 
 def _start_turn_timer(seat: Seat, own: TurnOwnership) -> None:
