@@ -6,6 +6,8 @@ To run the full test suite, target the tests directory, otherwise it will run ot
 Powershell: uv run python -m pytest .\tests -q 2>&1
 Or bash equivalent.
 The evals/ directory is no longer maintained. Ignore it when checking references during refactors or migrations; tests/ is the live suite.
+## Live testing
+After implementing and running the test suite, we should also live test the code. We always do this by restarting the server and testing the actual tools as written, rather than printing lua snippets into run_lua.
 ## User interaction
 Do not use the AskUserQuestion tool, just ask the question in plain text. Its popup blocks the user from reading the chat.
 ## Editing files
