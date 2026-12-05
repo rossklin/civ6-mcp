@@ -677,6 +677,20 @@ def _parse_mcpdeal_line(payload: str) -> dict | None:
     if text.startswith("NOTIFY_SENT|"):
         return {"type": "notify_sent", "proposal_id": text[len("NOTIFY_SENT|"):].strip()}
 
+    # Deal shim: the human answered a mailbox deal they were reviewing on the
+    # native trade screen. Format: MCPDEAL_RESPONDED|<proposal_id>|<response>
+    # (ACCEPTED, or REJECTED when the review was closed without accepting).
+    if text.startswith("MCPDEAL_RESPONDED|"):
+        parts = text[len("MCPDEAL_RESPONDED|"):].split("|")
+        if len(parts) >= 2:
+            return {
+                "type": "deal_responded",
+                "proposal_id": parts[0],
+                "response": parts[1].strip(),
+            }
+        log.warning("Malformed deal response line: %r", text)
+        return None
+
     # Chat notification click — forwarded by the click handler. The human
     # wants to see the messages of one civ on the leader screen.
     # Format: MCPCHAT_CLICK|<from pid>|pid=<human pid>

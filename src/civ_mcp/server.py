@@ -522,6 +522,11 @@ async def _open_app_context() -> AsyncIterator[AppContext]:
             if event_type == "proposed":
                 # Human proposed a deal to a managed civ via the native UI.
                 _handle_human_deal_proposed(mailbox, data, cfg)
+                # The trade screen closed without an answer, so the click
+                # needs a visible outcome.
+                asyncio.ensure_future(
+                    _confirm_human_deal_proposed(conn, data, cfg)
+                )
             elif event_type == "click":
                 # Human clicked a deal notification.
                 asyncio.ensure_future(
@@ -529,6 +534,10 @@ async def _open_app_context() -> AsyncIterator[AppContext]:
                         conn, mailbox, data, cfg, gs
                     )
                 )
+            elif event_type == "deal_responded":
+                # Human accepted or declined a mailbox deal on the native
+                # trade screen.
+                _handle_deal_response(mailbox, data)
             elif event_type == "diplo_proposed":
                 # Human proposed friendship/delegation/embassy to a managed
                 # civ from the native leader screen.
@@ -1067,6 +1076,79 @@ def _handle_human_deal_proposed(
         proposal_id,
     )
 
+def _handle_deal_response(mailbox: DealMailbox, data: dict) -> None:
+    """Callback: the human answered a mailbox deal on the native trade screen.
+
+    ``ACCEPTED``: the shim has already sent the deal to the engine, so it is
+    only recorded here, never executed again. Anything else is a decline (the
+    Refuse button, Escape, or the turn ending with the review open). The
+    proposing agent reads the outcome at its next turn start
+    (:func:`_drain_deal_answers`).
+    """
+    proposal_id = data.get("proposal_id", "")
+    response = data.get("response", "")
+    if mailbox.get(proposal_id) is None:
+        log.warning("Deal response for unknown proposal %s", proposal_id)
+        return
+    if response == "ACCEPTED":
+        mailbox.accept(proposal_id)
+    else:
+        mailbox.reject(proposal_id)
+
+
+def _drain_deal_answers(mailbox: DealMailbox, proposer_pid: int) -> list[str]:
+    """One line per trade proposal of *proposer_pid* answered since the last
+    call. Report-only: an accepted deal was executed when it was accepted."""
+    lines: list[str] = []
+    for proposal, outcome in mailbox.drain_answered(proposer_pid):
+        if outcome == "accepted":
+            lines.append(
+                f"P{proposal.to_player} accepted your trade proposal "
+                f"{proposal.proposal_id}; the deal is in effect."
+            )
+        else:
+            lines.append(
+                f"P{proposal.to_player} declined your trade proposal "
+                f"{proposal.proposal_id}."
+            )
+    return lines
+
+
+async def _report_deal_answers_to_human(
+    conn: GameConnection, mailbox: DealMailbox, cfg: HandoffConfig
+) -> None:
+    """Tell the human in chat how agents answered their trade proposals."""
+    for proposal, outcome in mailbox.drain_answered(cfg.human_id):
+        leader = await _leader_name(conn, proposal.to_player)
+        if outcome == "accepted":
+            text = f"{leader} accepted your trade proposal — the deal is in effect."
+        else:
+            text = f"{leader} declined your trade proposal."
+        await _push_chat(conn, proposal.to_player, cfg.human_id, text)
+
+
+async def _confirm_human_deal_proposed(
+    conn: GameConnection, data: dict, cfg: HandoffConfig
+) -> None:
+    """Tell the human in chat that their trade proposal was filed.
+
+    The deal shim closes the trade screen as soon as the proposal is
+    intercepted, with no reply from the other leader.
+    """
+    try:
+        to_pid = data.get("to", -1)
+        leader = await _leader_name(conn, to_pid)
+        await _push_chat(
+            conn,
+            to_pid,
+            cfg.human_id,
+            f"Your trade proposal has been sent — {leader} will respond "
+            "on their turn.",
+        )
+    except Exception:
+        log.warning("Trade proposal confirmation failed", exc_info=True)
+
+
 async def _handle_deal_notification_click(
     conn: GameConnection,
     mailbox: DealMailbox,
@@ -1134,8 +1216,10 @@ async def _deal_notify_loop(
         try:
             own = await handoff.try_ownership(conn)
             if own.local_player == cfg.human_id and own.local_player != previous_local:
-                # Human just got the slot — check for pending deals.
+                # Human just got the slot — check for pending deals, and
+                # report how agents answered the human's own proposals.
                 await _send_deal_notifications(conn, mailbox, cfg, notified)
+                await _report_deal_answers_to_human(conn, mailbox, cfg)
             previous_local = own.local_player
         except asyncio.CancelledError:
             raise
@@ -3131,6 +3215,14 @@ async def wait_for_turn(ctx: Context, timeout_seconds: float = 90.0) -> str:
                     report = report + "\n\n=== DIPLOMACY RESOLVED ===\n" + "\n".join(
                         drain
                     )
+        # Trade proposals this seat sent that have been answered. Only when
+        # the turn really started, so a timeout does not use up the report.
+        if app.mailbox is not None and report.startswith("Your turn"):
+            deals = _drain_deal_answers(app.mailbox, seat.player_id)
+            if deals:
+                report = report + "\n\n=== TRADE PROPOSALS ANSWERED ===\n" + "\n".join(
+                    deals
+                )
         return report
 
     report = await _logged(

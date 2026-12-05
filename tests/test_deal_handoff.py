@@ -140,6 +140,41 @@ class TestDealShimInstallLua:
         assert 'typeName = "CITY"' in lua
         assert 'typeName = "GREAT_WORK"' in lua
 
+    def test_composing_labels(self):
+        """A deal the human composes gets Propose / Never mind; a reviewed
+        mailbox proposal keeps Accept / Refuse."""
+        lua = handoff.build_deal_shim_install_lua((1,))
+        assert 'Controls.AcceptDeal:SetText("Propose")' in lua
+        assert 'Controls.RefuseDeal:SetText("Never mind")' in lua
+        assert "LOC_DIPLOMACY_DEAL_ACCEPT_DEAL" in lua
+        composing = lua.index('SetText("Propose")')
+        review = lua.index("LOC_DIPLOMACY_DEAL_ACCEPT_DEAL")
+        branch = lua.index("if __MCP_deal_proposal_id ~= nil then")
+        assert branch < review < composing
+
+    def test_propose_only_for_a_valid_deal(self):
+        lua = handoff.build_deal_shim_install_lua((1,))
+        assert "pDeal:Validate() == DealValidationResult.VALID" in lua
+        assert "Controls.AcceptDeal:SetHide(not valid)" in lua
+
+    def test_screen_closes_after_a_filed_proposal(self):
+        """OnResumeGame (the Escape path) runs after the proposal is
+        serialised, not before."""
+        lua = handoff.build_deal_shim_install_lua((1,))
+        assert lua.index('print("MCPDEAL_END")') < lua.index("pcall(OnResumeGame)")
+
+    def test_review_flag_cleared_when_the_screen_closes(self):
+        lua = handoff.build_deal_shim_install_lua((1,))
+        assert "__MCP_orig_OnContinue = OnContinue" in lua
+        wrapper = lua[lua.index("OnContinue = function()"):]
+        assert wrapper.index("__MCP_deal_proposal_id = nil") < wrapper.index(
+            "return origOnContinue()"
+        )
+
+    def test_uninstall_restores_on_continue(self):
+        lua = handoff.build_deal_shim_uninstall_lua()
+        assert "OnContinue = __MCP_orig_OnContinue" in lua
+
 
 # ---------------------------------------------------------------------------
 # build_deal_shim_uninstall_lua

@@ -287,6 +287,21 @@ A message of about 880 characters was cut at 600 with "... (continued in chat)" 
 
 Not yet verified: opening while another popup is up, and the other eight animations.
 
+### The trade screen when the human proposes to a managed civ
+
+Read from the game's `DLC/Expansion2/UI/Replacements/DiplomacyDealView.lua` and verified live on 2026-12-05 (Cree human, Maya agent) with a probe layer over the deal shim. Used by `lua/deal_shim.lua`.
+
+- **The screen does not close by itself.** The shim intercepts the human's `SendWorkingDeal(PROPOSED)` and files it to the mailbox. The native screen only leaves when the other side answers, which never happens, so it stayed up until Escape.
+- **`OnResumeGame()` is the clean exit.** It is a global of the `DiplomacyDealView` state: it closes the open session and starts the exit animation, whose end callback calls `OnContinue()` (which hides the context). Escape ends up doing the same through `OnRefuseDeal`. Called from inside the intercepted `SendWorkingDeal`, it closed the trade screen and left the human on the leader's overview, with the UI responsive.
+- **`UpdateDealStatus`, `OnContinue`, `SetDefaultLeaderDialogText` and `ResizeDealAndButtons` are globals called by name**, so they can be wrapped or called from the shim. `ResizeDealAndButtons` must be called again after a label is changed, since the game sizes the buttons inside `UpdateDealStatus`.
+- **Labels.** While the human composes a deal the shim shows "Propose" (only when the outgoing working deal has items and `pDeal:Validate() == DealValidationResult.VALID`) and "Never mind". The game's own text for `LOC_DIPLOMACY_DEAL_EXIT_DEAL` is also "Never mind". While the human reviews a mailbox proposal (`__MCP_deal_proposal_id` set) the labels stay "Accept" and "Refuse".
+- **The outgoing working deal was empty** when the human opened the trade screen again after a proposal, although `OnShow` does not clear it for a deal the local player starts. What clears it was not looked into.
+- **The review flag must be cleared on close.** `__MCP_deal_proposal_id` used to stay set when the human refused or escaped out of a reviewed proposal, so the next deal they composed would have been sent as an acceptance of the old one. The shim now wraps `OnContinue` and clears the flag there. This was found by reading the code; the stale flag itself was not reproduced.
+
+Run with the shim itself on the same day (T86 to T88): composing, proposing and "Never mind" behaved as with the probe layer. After the human accepted an agent's proposal, the game moved from the trade screen to the leader screen with the leader's reply line by itself, and the gold arrived. After the human refused a second proposal, a deal they then composed showed "Propose" and was filed as a new proposal, so the review flag had been cleared.
+
+**Answers to a proposal.** The same run showed that the mailbox never learned the human's answer: both of the agent's proposals still read "awaiting response". The shim now prints `MCPDEAL_RESPONDED|<proposal id>|ACCEPTED` when the human's accept is sent, and `...|REJECTED` from the `OnContinue` wrapper when a review closes without one (the Refuse button, Escape and a forced close at the end of the turn all end there). `DealMailbox.accept` and `reject` keep the outcome until the proposer has read it: an agent gets a "TRADE PROPOSALS ANSWERED" block from `wait_for_turn`, the human a chat line at the start of their slot. Not yet run live.
+
 ### AI-initiated diplomacy toward an agent
 
 `end_turn._auto_clear_diplomacy` resolves it automatically (policy since 2026-08-25):

@@ -84,6 +84,9 @@ class DealMailbox:
 
     def __init__(self) -> None:
         self._pending: dict[str, PendingProposal] = {}  # proposal_id -> proposal
+        # Answered proposals the proposer has not been told about yet, as
+        # (proposal, "accepted" | "rejected"). Read once with drain_answered.
+        self._answered: list[tuple[PendingProposal, str]] = []
 
     # ------------------------------------------------------------------
     # Proposal lifecycle
@@ -111,6 +114,7 @@ class DealMailbox:
         """Mark a proposal accepted and return it for execution."""
         p = self._pending.pop(proposal_id, None)
         if p:
+            self._answered.append((p, "accepted"))
             log.info(
                 "Mailbox: P%d accepted proposal %s from P%d",
                 p.to_player,
@@ -123,6 +127,7 @@ class DealMailbox:
         """Mark a proposal rejected."""
         p = self._pending.pop(proposal_id, None)
         if p:
+            self._answered.append((p, "rejected"))
             log.info(
                 "Mailbox: P%d rejected proposal %s from P%d",
                 p.to_player,
@@ -130,6 +135,14 @@ class DealMailbox:
                 p.from_player,
             )
         return p
+
+    def drain_answered(self, player_id: int) -> list[tuple[PendingProposal, str]]:
+        """Proposals *player_id* sent that have been answered since the last
+        call, each with ``"accepted"`` or ``"rejected"``. An accepted deal
+        has already been executed. Each outcome is returned once."""
+        mine = [a for a in self._answered if a[0].from_player == player_id]
+        self._answered = [a for a in self._answered if a[0].from_player != player_id]
+        return mine
 
     def expire(self, proposal_id: str) -> PendingProposal | None:
         """Remove a stale proposal (e.g. target civ eliminated)."""

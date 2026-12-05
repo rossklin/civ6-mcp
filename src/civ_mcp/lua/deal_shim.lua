@@ -1,5 +1,5 @@
--- Deal shim: wraps SendWorkingDeal, IsAutoPropose and UpdateDealStatus in
--- the DiplomacyDealView state for managed player IDs.
+-- Deal shim: wraps SendWorkingDeal, IsAutoPropose, UpdateDealStatus and
+-- OnContinue in the DiplomacyDealView state for managed player IDs.
 --
 -- This file is a TEMPLATE loaded by build_deal_shim_install_lua() in
 -- handoff.py.  Two tags are substituted before the Lua is sent to the game:
@@ -56,16 +56,57 @@ UpdateDealStatus = function()
     end
 
     if other >= 0 and __MCP_managed_ids[other] then
-        Controls.AcceptDeal:SetHide(false)
-        Controls.AcceptDeal:LocalizeAndSetText("LOC_DIPLOMACY_DEAL_ACCEPT_DEAL")
         Controls.RefuseDeal:SetHide(false)
-        Controls.RefuseDeal:LocalizeAndSetText("LOC_DIPLOMACY_DEAL_REFUSE_DEAL")
         Controls.EqualizeDeal:SetHide(true)
 
-        local cfg = PlayerConfigurations[other]
-        local name = cfg and Locale.Lookup(cfg:GetLeaderName()) or ("P" .. tostring(other))
-        Controls.LeaderDialog:SetText(name .. ' proposes the following deal:')
+        if __MCP_deal_proposal_id ~= nil then
+            -- The human is reviewing a mailbox proposal from this civ.
+            Controls.AcceptDeal:SetHide(false)
+            Controls.AcceptDeal:LocalizeAndSetText("LOC_DIPLOMACY_DEAL_ACCEPT_DEAL")
+            Controls.RefuseDeal:LocalizeAndSetText("LOC_DIPLOMACY_DEAL_REFUSE_DEAL")
+
+            local cfg = PlayerConfigurations[other]
+            local name = cfg and Locale.Lookup(cfg:GetLeaderName()) or ("P" .. tostring(other))
+            Controls.LeaderDialog:SetText(name .. ' proposes the following deal:')
+        else
+            -- The human is composing a deal of their own.  Offer "Propose"
+            -- only for a deal that has items and passes the game's own
+            -- validation, so an empty deal cannot be filed.
+            local pDeal = DealManager.GetWorkingDeal(DealDirection.OUTGOING, me, other)
+            local valid = pDeal ~= nil and pDeal:GetItemCount() > 0
+                and pDeal:Validate() == DealValidationResult.VALID
+            Controls.AcceptDeal:SetHide(not valid)
+            Controls.AcceptDeal:SetText("Propose")
+            Controls.RefuseDeal:SetText("Never mind")
+            -- origUDS left the game's own leader line, unless an earlier
+            -- review put "X proposes the following deal" there.
+            SetDefaultLeaderDialogText()
+        end
+        -- origUDS sized the buttons for the labels it had set.
+        ResizeDealAndButtons()
     end
+end
+
+-- OnContinue wrapper ---------------------------------------------------------
+-- OnContinue hides the trade screen; every exit goes through it (the exit
+-- animation's end callback and the accept path both call it by name).  Clear
+-- the review flag there.  Without this, refusing or escaping out of a
+-- reviewed proposal left the flag set, and the next deal the human composed
+-- was sent as an acceptance of the old proposal.
+if __MCP_orig_OnContinue == nil then
+    __MCP_orig_OnContinue = OnContinue
+end
+local origOnContinue = __MCP_orig_OnContinue
+OnContinue = function()
+    if __MCP_deal_proposal_id ~= nil then
+        -- A reviewed proposal was closed without Accept (the Refuse button,
+        -- Escape, or the end of the turn): report it as declined.  An accept
+        -- clears the flag before the screen closes, so it never gets here.
+        print("MCPDEAL_RESPONDED|" .. tostring(__MCP_deal_proposal_id) .. "|REJECTED")
+    end
+    __MCP_deal_proposal_id = nil
+    __MCP_managed_deal = false
+    return origOnContinue()
 end
 
 -- Agent-readable item label ------------------------------------------------
@@ -159,6 +200,8 @@ DealManager.SendWorkingDeal = function(action, fromP, toP)
                 print("MCP_TRACE|HUMAN_ACCEPTED|" .. tostring(__MCP_deal_proposal_id)
                     .. "|from=" .. tostring(fromP)
                     .. "|to=" .. tostring(toP))
+                -- Tell the server, so the proposing agent learns the answer.
+                print("MCPDEAL_RESPONDED|" .. tostring(__MCP_deal_proposal_id) .. "|ACCEPTED")
                 __MCP_deal_proposal_id = nil
                 return origSWD(DealProposalAction.ACCEPTED, fromP, toP)
             end
@@ -201,6 +244,15 @@ DealManager.SendWorkingDeal = function(action, fromP, toP)
             end
 
             print("MCPDEAL_END")
+
+            -- The proposal is filed; nothing will answer in this session, so
+            -- leave the trade screen the way Escape does: OnResumeGame closes
+            -- the session and plays the exit animation, which returns the
+            -- human to the leader's overview (verified live 2026-12-05).
+            local okR, errR = pcall(OnResumeGame)
+            if not okR then
+                print("MCP_TRACE|DEAL_PROPOSED|close_failed|" .. tostring(errR))
+            end
             return
         end
         -- ACCEPTED (1) / REJECTED (2): allow through (forced-deal execution).

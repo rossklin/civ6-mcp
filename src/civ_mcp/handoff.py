@@ -688,6 +688,10 @@ def build_deal_shim_uninstall_lua() -> str:
         "  UpdateDealStatus = __MCP_orig_UDS "
         "  __MCP_orig_UDS = nil "
         "end "
+        "if __MCP_orig_OnContinue ~= nil then "
+        "  OnContinue = __MCP_orig_OnContinue "
+        "  __MCP_orig_OnContinue = nil "
+        "end "
         "__MCP_managed_ids = nil "
         "__MCP_managed_deal = nil "
         'print("DEALSHIM|removed") '
