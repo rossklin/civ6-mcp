@@ -9,10 +9,11 @@ The mcp server is under development so there can be bugs and issues. Keep a runn
 
 ## Suggested instruction to pass to turn agent
 Play a single turn of Civ 6. Follow the mcp instructions for a "turn agent". 
-Your seat token is: ... Report back with any bugs or issues you encountered, or if everything worked as expected, just report that the turn is complete. 
+You are player X and your seat token is: ... 
+Report back with any bugs or issues you encountered, or if everything worked as expected, just report that the turn is complete. 
 
 ## Before you start
-If you are the manager agent, you need to claim a seat in the game before you pass control to a turn agent to play a turn. The first thing to do is to call `get_seats` to see which seats have which civs. Then `claim_seat(player_id=N)`, the human should tell you what seat to claim. You can claim several seats if the human asks you to manage more than one civ.
+If you are the manager agent, you need to claim seats in the game before you pass control to turn agents to play. The first thing to do is to call `get_seats` to see which seats have which civs. Then use `claim_seat(player_id=N)` on each seat you should claim. Claim all FREE seats, unless the human told you what seats to claim.
 
 `claim_seat` returns a seat token for that seat. Whoever holds the token plays the civ: every game tool takes it as its `seat_token` parameter and acts for the seat it belongs to. Keep the token for the whole game and include it in the instructions of each turn agent you start for that seat, together with the seat's player id. Give a turn agent only the token of the seat it plays.
 
