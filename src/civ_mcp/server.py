@@ -2448,6 +2448,10 @@ async def get_agent_reference(ctx: Context) -> str:
 # agent toward an imperfect-but-timely turn instead of endless deliberation.
 _TURN_TIMER_BASE_SECONDS = 60
 
+# Assumed thinking speed, used to express the remaining time as a word
+# budget.  INSTRUCTIONS.md quotes the same figure to the agents.
+_THINKING_WORDS_PER_SECOND = 100
+
 
 def _start_turn_timer(seat: Seat, own: TurnOwnership) -> None:
     """Start the seat's turn timer, unless it already runs for this turn.
@@ -2481,8 +2485,8 @@ async def _turn_timer_warning(seat: Seat, conn: GameConnection) -> str | None:
         return None
     return (
         f"\n\n⚠ YELLOW CARD: you have exceeded the turn time limit "
-        f"(over by {over:.0f}s; your budget is {budget}s = 100 + turn "
-        "number). The turn will be terminated if this happens again. "
+        f"(over by {over:.0f}s; your budget is {budget}s = "
+        f"{_TURN_TIMER_BASE_SECONDS} + turn number). The turn will be terminated if this happens again. "
         "Accept an imperfect solution and finish your turn."
     )
 
@@ -3073,7 +3077,7 @@ async def get_turn_timer(ctx: Context) -> str:
 
     Your turn timer starts when get_full_game_state first completes on your
     turn (that call's own runtime is not counted against you), and your
-    budget is 100 + <turn number> seconds. Once the budget is spent,
+    budget is 60 + <turn number> seconds. Once the budget is spent,
     execute_commands appends a yellow-card warning.
     """
     gs = _get_game(ctx)
@@ -3091,19 +3095,23 @@ async def get_turn_timer(ctx: Context) -> str:
             return (
                 f"Turn {own.turn}: your turn timer has not started yet. It "
                 "starts when get_full_game_state first completes on your "
-                f"turn; your budget will be {budget}s (100 + turn number)."
+                f"turn; your budget will be {budget}s "
+                f"({_TURN_TIMER_BASE_SECONDS} + turn number)."
             )
         elapsed = time.monotonic() - seat.timer_start
         remaining = budget - elapsed
         if remaining >= 0:
             return (
                 f"Turn {own.turn}: {remaining:.0f}s remaining of your "
-                f"{budget}s budget, that is roughly {(20 * remaining):.0f} words worth of thinking. "
+                f"{budget}s budget, that is roughly "
+                f"{(_THINKING_WORDS_PER_SECOND * remaining):.0f} words worth "
+                "of thinking. "
                 f"Elapsed: {elapsed:.0f}s."
             )
         return (
             f"Turn {own.turn}: TIME EXCEEDED — {(-remaining):.0f}s over your "
-            f"{budget}s budget (100 + turn number). execute_commands now "
+            f"{budget}s budget ({_TURN_TIMER_BASE_SECONDS} + turn number). "
+            "execute_commands now "
             "appends a yellow-card warning. Accept an imperfect solution "
             "and finish your turn."
         )

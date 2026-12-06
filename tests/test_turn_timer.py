@@ -1,7 +1,7 @@
 """Tests for the turn timer — the soft pace limit on each seat's turn.
 
 The timer starts when get_full_game_state first completes while the seat is
-on the clock, the budget is 100 + <turn number> seconds, and the only
+on the clock, the budget is 60 + <turn number> seconds, and the only
 consequence of exceeding it is a yellow-card warning appended to
 execute_commands output — the turn is never actually terminated.
 """
@@ -91,14 +91,15 @@ class TestTurnTimerWarning:
 
     def test_over_budget_on_own_turn_draws_yellow_card(self, monkeypatch):
         seat = _stub_seat(1)
-        seat.timer_turn = 12  # budget 112s
+        seat.timer_turn = 12  # budget 72s
         seat.timer_start = 0.0
         self._armed(monkeypatch, turn=12, local_player=1)
-        _fake_clock(monkeypatch, 120.0)  # 8s over
+        _fake_clock(monkeypatch, 80.0)  # 8s over
         warning = asyncio.run(server._turn_timer_warning(seat, object()))
         assert warning is not None
         assert "YELLOW CARD" in warning
-        assert "8s" in warning
+        assert "over by 8s" in warning
+        assert "72s = 60 + turn number" in warning
         assert "terminated" in warning
 
     def test_exactly_on_budget_is_not_over(self, monkeypatch):
@@ -106,7 +107,7 @@ class TestTurnTimerWarning:
         seat.timer_turn = 12
         seat.timer_start = 0.0
         self._armed(monkeypatch, turn=12, local_player=1)
-        _fake_clock(monkeypatch, 112.0)  # exactly the budget
+        _fake_clock(monkeypatch, 72.0)  # exactly the budget
         assert asyncio.run(server._turn_timer_warning(seat, object())) is None
 
     def test_under_budget_has_no_warning(self, monkeypatch):

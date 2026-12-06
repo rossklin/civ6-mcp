@@ -125,7 +125,7 @@ class Seat:
     # Turn-timer bookkeeping (see the unified tools in server.py): monotonic
     # timestamp when this seat's timer started, and the game turn it started
     # on.  The first get_full_game_state completion while the seat holds the
-    # clock starts it; the budget is 100 + turn seconds.
+    # clock starts it; the budget is 60 + turn seconds.
     timer_start: float | None = None
     timer_turn: int | None = None
 
