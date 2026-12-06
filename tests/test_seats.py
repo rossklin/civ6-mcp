@@ -245,12 +245,36 @@ class TestTurnGate:
             assert _gate(ctx, tool) is None
 
     def test_reads_allowed_off_the_clock(self, monkeypatch):
-        """The design accepts shared visibility so agents can plan while
-        waiting; blocking reads would make waiting useless."""
+        """The design accepts shared visibility, so read tools other than
+        get_full_game_state are open while waiting."""
         self._armed(monkeypatch, local_player=0)
         reg = _registry()
         ctx = _ctx(reg, self.cfg, claims=1)
         for tool in ("get_units", "get_cities", "get_map_area", "get_diplomacy"):
+            assert _gate(ctx, tool) is None
+
+    def test_full_game_state_refused_off_the_clock(self, monkeypatch):
+        """It is a read, but a long one in the InGame context: off the clock
+        it can stall the built-in AI and delays the seat that is playing."""
+        self._armed(monkeypatch, local_player=0)
+        reg = _registry()
+        ctx = _ctx(reg, self.cfg, claims=1)
+        msg = _gate(ctx, "get_full_game_state")
+        assert msg is not None
+        assert "Not your turn" in msg
+        assert "wait_for_turn" in msg
+
+    def test_full_game_state_allowed_on_the_clock(self, monkeypatch):
+        self._armed(monkeypatch, local_player=1)
+        reg = _registry()
+        ctx = _ctx(reg, self.cfg, claims=1)
+        assert _gate(ctx, "get_full_game_state") is None
+
+    def test_small_reads_stay_open_off_the_clock(self, monkeypatch):
+        self._armed(monkeypatch, local_player=0)
+        reg = _registry()
+        ctx = _ctx(reg, self.cfg, claims=1)
+        for tool in ("civilopedia_page", "get_pathing_estimate", "get_turn_timer"):
             assert _gate(ctx, tool) is None
 
     def test_writes_refused_off_the_clock(self, monkeypatch):

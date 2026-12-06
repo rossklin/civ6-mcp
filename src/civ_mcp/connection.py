@@ -254,15 +254,30 @@ class GameConnection:
                 log.debug("Deal monitor poll failed", exc_info=True)
             await asyncio.sleep(poll_interval)
 
+    # Connecting and reconnecting replace the socket, so they take the
+    # connection lock like a command does.  Without it a reconnect closes the
+    # socket under a command another task has in flight; that command then
+    # reconnects and sends its Lua again, which runs a write twice.  Each
+    # method checks again once it holds the lock, because another task may
+    # have done the work while this one waited.
+
     async def ensure_connected(self) -> None:
-        """Connect (or reconnect) if not connected. Raises ConnectionError on failure."""
+        """Connect if not connected. Raises ConnectionError on failure."""
         if self.is_connected:
             return
-        log.info("Connecting to Civ 6...")
-        await self.connect()
+        async with self._lock:
+            if self.is_connected:
+                return
+            log.info("Connecting to Civ 6...")
+            await self.connect()
 
     async def reconnect(self) -> None:
         """Force a fresh connection and re-discover Lua states."""
+        async with self._lock:
+            await self._reconnect_locked()
+
+    async def _reconnect_locked(self) -> None:
+        """Reconnect — must be called while holding self._lock."""
         await self.disconnect()
         await self.connect()
 
@@ -274,8 +289,10 @@ class GameConnection:
         """
         await self.ensure_connected()
         if self.gamecore_index is None or self.ingame_index is None:
-            log.info("Game states not found, reconnecting to re-discover...")
-            await self.reconnect()
+            async with self._lock:
+                if self.gamecore_index is None or self.ingame_index is None:
+                    log.info("Game states not found, reconnecting to re-discover...")
+                    await self._reconnect_locked()
         if self.gamecore_index is None or self.ingame_index is None:
             raise ConnectionError(
                 "GameCore_Tuner/InGame states not found. "
@@ -327,10 +344,18 @@ class GameConnection:
         miss triggers one re-handshake before giving up.
         """
         await self.ensure_connected()
-        for index, state in self.lua_states.items():
-            if state == name:
-                return index
-        await self.reconnect()
+        index = self._find_state(name)
+        if index is not None:
+            return index
+        async with self._lock:
+            # Another task may have re-handshaked while this one waited.
+            index = self._find_state(name)
+            if index is None:
+                await self._reconnect_locked()
+                index = self._find_state(name)
+        return index
+
+    def _find_state(self, name: str) -> int | None:
         for index, state in self.lua_states.items():
             if state == name:
                 return index
@@ -372,7 +397,7 @@ class GameConnection:
             except (ConnectionError, OSError, asyncio.IncompleteReadError):
                 # Dead socket — reconnect once and retry (still holding lock)
                 log.info("Connection lost, reconnecting...")
-                await self.reconnect()
+                await self._reconnect_locked()
                 return await self._locked_execute(state_index, lua_code, timeout)
 
     def _dispatch_unsolicited(self, messages) -> None:

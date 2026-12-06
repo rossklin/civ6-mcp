@@ -25,7 +25,7 @@ As the sub agent, your task is to play through a full turn loop as explained bel
 
 Each turn in order:
 1. Before anything else you must call `wait_for_turn()` to verify your turn has started. Recall on timeout.
-2. Call `get_full_game_state` only AFTER `wait_for_turn()` completed or you will get stale game state info.
+2. Call `get_full_game_state` only AFTER `wait_for_turn()` completed. It is refused while it is not your turn.
 3. Execute planned items from the diary, unless new information has surfaced in the game state that contradicts them.
 4. Take any other game actions.
 5. `end_turn` — advance the turn. If it answers "World Congress in session", vote and call `end_turn` again (see "World Congress").

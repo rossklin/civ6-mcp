@@ -222,6 +222,7 @@ Every tool call passes through `_check_turn_gate` in `server.py`:
 | Tool class | Off the clock | On the clock |
 |---|---|---|
 | Read (`readOnlyHint`) | allowed, answers for your civ | allowed |
+| `get_full_game_state` | refused with the current turn owner | allowed |
 | Write (everything else) | refused with the current turn owner | allowed |
 | Seat / turn tools | always allowed | always allowed |
 | `load_*`, `restart_and_load`, `kill_game`, `launch_game` | always refused | always refused |
@@ -231,15 +232,24 @@ The write set is derived from the absence of `readOnlyHint`, so a newly added
 write tool is gated by default rather than by remembering to list it.
 
 Game-reloading tools are refused outright: in a shared game they would throw
-away the human's session and every other agent's progress. Automatic hang
-recovery (which restarts the game) is disabled in handoff mode for the same
-reason — a hang is reported to the agent to relay to the human instead.
+away the human's session and every other agent's progress. The server also
+never restarts or reloads the game on its own: the automatic recovery from
+end-turn hangs and from repeated connection errors was removed. A hang or a
+connection error is reported to the agent to relay to the human instead.
 
-Reads stay open deliberately. The human and the agents can see each other's
-state in this design; enforcing fog of war would mean visibility checks
-throughout the query layer, and the engine will not do it. The tradeoff buys the
-thing that makes multi-agent play tolerable: an agent can study the map and plan
-during the whole rest of the round instead of sitting idle.
+The small read tools (pathing, governors, beliefs, dedications, trade
+destinations, Civilopedia, turn status and timer) stay open off the clock. The
+human and the agents can see each other's state in this design; enforcing fog
+of war would mean visibility checks throughout the query layer, and the engine
+will not do it.
+
+`get_full_game_state` is the exception (`_TURN_GATED_READS` in `server.py`): it
+is refused off the clock although it is a read. It runs about 15 seconds of
+InGame queries. Off the clock those can land while built-in AI civs process
+their turns, which has stalled the AI before, and they delay the commands of
+the seat that is playing, since all commands share one connection. The state
+would also be out of date by the time the caller's turn starts. An agent
+therefore plans its next turn from the state it fetched on its own turn.
 
 ### Ending a turn, and waiting for the next one
 

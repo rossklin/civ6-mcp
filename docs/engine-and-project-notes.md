@@ -452,6 +452,22 @@ Seen live on 2026-08-21: the human's first "Declare friendship" click closed the
 
 `recv_message_timeout` applies its timeout only to waiting for a header. Once a header is read the body is always read, so a short timeout cannot drop a header and misalign the stream. Keep that property if the receive path changes.
 
+## Concurrent tool calls
+
+Several agents call one server, and one agent can send several tool calls at once. From a code review on 2026-12-06; the failure cases below were not reproduced live.
+
+- **The connection lock serializes single Lua commands only.** Most tools run a sequence of commands, and another call's commands can land between any two of them. Anything that must not be interleaved needs its own lock.
+- **Calls with one seat token are serialized by the seat lock.** `seat_tool(serialized=True)` in `server.py` holds `Seat.lock` for the whole call. It is set on every write tool, and on `get_full_game_state` and `update_diary` because they change per-seat state. The turn gate runs inside the tool and so inside the lock: a command batch can no longer be running when the same seat's `end_turn` hands the turn on. `wait_for_turn` and the read-only getters are not serialized. A test in `tests/test_concurrency.py` fails for a write tool without the flag.
+- **Different seats are kept apart by the turn gate**, not by a lock: only the seat on the clock may write.
+- **Replacing the socket takes the connection lock.** `ensure_connected`, `reconnect`, `_ensure_game_states` and `state_index_for` in `connection.py` used to reconnect without it. That closed the socket under a command in flight, and the command then reconnected and sent its Lua again, so a write could run twice. Code that already holds the lock calls `_reconnect_locked`.
+- **A mailbox deal is taken before it is executed.** `DealMailbox.begin_execution` removes the proposal before the first `await`, so a second accept finds nothing to execute. `abort_execution` puts it back if the Lua call fails.
+- **No automatic restart.** The server used to call `restart_and_load` after an end-turn hang and after five connection errors in a row, counted across all agents. Both are removed; `end_turn` reports a hang through `_hang_message`.
+
+Known and left as it is:
+
+- **The small read tools are not gated and run in InGame.** `get_full_game_state` is turn-gated (`_TURN_GATED_READS` in `server.py`) because its 15 seconds of InGame queries could land while built-in AI civs process their turns, and comments in `end_turn.py` record that InGame queries in that window stalled the AI in earlier games. It also delayed the commands of the seat on the clock, because all commands share one connection. The getters and the Civilopedia tools can still be called off the clock; each is one or two queries.
+- **Background tasks other than the popup watcher ignore `end_turn_lock`**: the handoff keeper's re-arm hooks, the deal, diplo and chat notify loops, the game-over watchdog and the web dashboard.
+
 ## Map tacks and the Detailed Map Tacks mod
 
 Verified from InGame at T85 on 2026-11-30. Used by `place_map_tack`, `remove_map_tack` and the "Map Tacks" section of the full game state (`lua/map_tacks.py` and the `map_tack*.lua` templates).

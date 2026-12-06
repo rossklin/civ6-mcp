@@ -1893,7 +1893,9 @@ async def execute_end_turn(
                         return f"GAME OVER — VICTORY! You won a {vtype} victory! The game has ended."
                 return f"End turn blocked (turn {turn_after or turn_before}): {'; '.join(details)}"
             # No blockers, no diplomacy, no game over — true AI turn hang.
-            # Return structured HANG: prefix so server.py can auto-recover.
+            # Return the structured HANG: prefix: server.py turns it into a
+            # message for the agent (nothing is restarted automatically) and
+            # telemetry counts it.
             turn_num = turn_after or turn_before
             if turn_num is not None:
                 from .autosave import get_autosave_for_turn
@@ -1966,9 +1968,9 @@ async def execute_end_turn(
         return (
             f"Turn {turn_before} ended for P{seat.player_id}. "
             "Play has passed to the next civ.\n"
-            "You are off the clock: read tools still answer for your empire, so "
-            "use this window to study the map and plan. Write tools are refused "
-            "until your next turn.\n"
+            "You are off the clock: get_full_game_state and the write tools are "
+            "refused until your next turn. Plan from the state you already "
+            "have.\n"
             "Call wait_for_turn() to block until you are back on the clock."
             "get_turn_status() checks without blocking."
         )

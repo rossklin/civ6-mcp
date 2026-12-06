@@ -601,8 +601,7 @@ async def wait_for_turn(
                 )
             return (
                 f"Not your turn yet. {describe_ownership(own, cfg, seat.player_id)}\n"
-                "Read tools answer for your empire while you wait — or call "
-                "wait_for_turn() again to keep waiting."
+                "Call wait_for_turn() again to keep waiting."
             )
         await asyncio.sleep(poll_interval)
         own = await try_ownership(gs.conn)

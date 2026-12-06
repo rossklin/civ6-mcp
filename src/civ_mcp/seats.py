@@ -30,6 +30,7 @@ Two things hang off a seat:
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 import secrets
@@ -128,6 +129,10 @@ class Seat:
     # clock starts it; the budget is 60 + turn seconds.
     timer_start: float | None = None
     timer_turn: int | None = None
+    # Held for the whole of a tool call that changes this seat's game or its
+    # per-seat state (see seat_tool(serialized=True) in server.py), so two
+    # calls made with the same token run one after the other.
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)
 
     @property
     def claimed(self) -> bool:

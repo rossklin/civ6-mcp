@@ -84,6 +84,9 @@ class DealMailbox:
 
     def __init__(self) -> None:
         self._pending: dict[str, PendingProposal] = {}  # proposal_id -> proposal
+        # Proposals whose deal is being executed right now (begin_execution).
+        # They are neither pending nor answered until the execution ends.
+        self._executing: dict[str, PendingProposal] = {}
         # Answered proposals the proposer has not been told about yet, as
         # (proposal, "accepted" | "rejected"). Read once with drain_answered.
         self._answered: list[tuple[PendingProposal, str]] = []
@@ -110,9 +113,35 @@ class DealMailbox:
     def get(self, proposal_id: str) -> PendingProposal | None:
         return self._pending.get(proposal_id)
 
-    def accept(self, proposal_id: str) -> PendingProposal | None:
-        """Mark a proposal accepted and return it for execution."""
+    def begin_execution(self, proposal_id: str) -> PendingProposal | None:
+        """Take a pending proposal out of the mailbox to execute its deal.
+
+        Returns None when the proposal is no longer pending, which is how a
+        second, concurrent accept of the same proposal finds out that it must
+        not execute the deal again.  Follow with :meth:`accept` once the deal
+        is done, or :meth:`abort_execution` if it failed.
+        """
         p = self._pending.pop(proposal_id, None)
+        if p:
+            self._executing[proposal_id] = p
+        return p
+
+    def abort_execution(self, proposal_id: str) -> PendingProposal | None:
+        """Put a proposal back as pending after its execution failed."""
+        p = self._executing.pop(proposal_id, None)
+        if p:
+            self._pending[proposal_id] = p
+        return p
+
+    def accept(self, proposal_id: str) -> PendingProposal | None:
+        """Mark a proposal accepted and return it.
+
+        Works on a pending proposal and on one taken with
+        :meth:`begin_execution`.
+        """
+        p = self._executing.pop(proposal_id, None) or self._pending.pop(
+            proposal_id, None
+        )
         if p:
             self._answered.append((p, "accepted"))
             log.info(

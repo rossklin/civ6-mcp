@@ -95,7 +95,6 @@ class GameState:
         )
         self._high_water_turn: int = 0  # highest turn seen (for regression detection)
         self._local_player_id: int = 0  # human player (always 0 in single-player)
-        self._hang_retry_active: bool = False  # guard against recursive hang recovery
         self._last_game_over: lq.GameOverStatus | None = (
             None  # captured by execute_end_turn for server.py
         )

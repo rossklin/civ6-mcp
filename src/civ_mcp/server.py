@@ -774,7 +774,7 @@ _INSTRUCTIONS = (
     "Then call wait_for_turn to block until your turn has started. "
     "Only after wait_for_turn reports that it is your turn, call "
     "get_full_game_state to get the info needed to make decisions; "
-    "called earlier it returns stale state."
+    "called earlier it is refused."
 )
 
 mcp = FastMCP(
@@ -869,7 +869,9 @@ def _get_seat(ctx: Context) -> Seat:
 _SEAT_TOKEN_PARAM = "seat_token"
 
 
-def seat_tool(**tool_kwargs: Any) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+def seat_tool(
+    *, serialized: bool = False, **tool_kwargs: Any
+) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """Register a tool that acts for a seat.  Use in place of ``mcp.tool``.
 
     The registered tool takes one parameter more than the decorated function:
@@ -879,7 +881,17 @@ def seat_tool(**tool_kwargs: Any) -> Callable[[Callable[..., Any]], Callable[...
     sees the token, and it is returned unwrapped, so it can still be called
     directly (tests do, after seats_mod.set_seat_token).
 
-    Keyword arguments are passed on to ``mcp.tool``.
+    ``serialized=True`` runs the tool under the seat's lock, so calls made
+    with the same token never overlap.  Set it on every tool that changes the
+    game or the seat's own state.  An agent can send several tool calls at
+    once, and each tool is a sequence of Lua commands that another call could
+    otherwise interleave with: a command batch still running when the same
+    seat's end_turn hands the turn on, or two accepts of one deal.  The turn
+    gate is checked inside the tool, so it is evaluated only once the lock is
+    held.  Leave it off for tools that only read and for wait_for_turn, which
+    blocks for minutes.
+
+    Other keyword arguments are passed on to ``mcp.tool``.
     """
 
     def decorator(fn: Callable[..., Any]) -> Callable[..., Any]:
@@ -904,7 +916,10 @@ def seat_tool(**tool_kwargs: Any) -> Callable[[Callable[..., Any]], Callable[...
                     "it. If the server was restarted, all tokens are gone: "
                     "call get_seats() and claim_seat(player_id=N) again."
                 )
-            return await fn(*args, **kwargs)
+            if not serialized:
+                return await fn(*args, **kwargs)
+            async with registry.resolve(token).lock:
+                return await fn(*args, **kwargs)
 
         # FastMCP builds the tool's input schema from the signature, so this
         # is what makes seat_token a parameter of every seat tool.
@@ -923,6 +938,8 @@ def seat_tool(**tool_kwargs: Any) -> Callable[[Callable[..., Any]], Callable[...
         wrapper.__signature__ = sig.replace(
             parameters=[*sig.parameters.values(), token_param]
         )
+        # Read by the tests, which check that every write tool is serialized.
+        wrapper.serialized = serialized
         mcp.tool(**tool_kwargs)(wrapper)
         return fn
 
@@ -998,6 +1015,14 @@ _HANDOFF_FORBIDDEN: frozenset[str] = frozenset(
 )
 
 
+# Read tools that are turn-gated like a write.  get_full_game_state runs
+# about 15 seconds of InGame queries: off the clock that can land while
+# built-in AI civs process their turns (InGame queries in that window have
+# stalled the AI), it delays the commands of the seat that is playing, and the
+# state it returns is out of date before the caller's turn starts.
+_TURN_GATED_READS: frozenset[str] = frozenset({"get_full_game_state"})
+
+
 def _write_tool_names() -> frozenset[str]:
     """Tools that change game state — everything not flagged read-only."""
     names = set()
@@ -1012,12 +1037,12 @@ def _write_tool_names() -> frozenset[str]:
 async def _check_turn_gate(
     ctx: Context, tool_name: str, params: dict[str, Any]
 ) -> str | None:
-    """Refuse writes from a seat that is not on the clock.
+    """Refuse turn-gated tools from a seat that is not on the clock.
 
     Returns an error message to hand back to the agent, or None to proceed.
-    Read tools are always allowed: the human and the agents can see each
-    other's state in this design, and an agent that cannot look around while
-    off the clock cannot plan.
+    Gated are the write tools and the reads in _TURN_GATED_READS.  The other
+    read tools are always allowed, so an agent can look things up while it
+    waits.
     """
     app = _app(ctx)
     if not app.seats.enabled:
@@ -1041,7 +1066,7 @@ async def _check_turn_gate(
             "Call get_seats() to see which civ is yours, then "
             "claim_seat(player_id=N) and pass the seat token it returns."
         )
-    if tool_name not in _WRITE_TOOLS:
+    if tool_name not in _WRITE_TOOLS and tool_name not in _TURN_GATED_READS:
         return None
 
     own = await handoff.try_ownership(_get_game(ctx).conn)
@@ -1051,11 +1076,18 @@ async def _check_turn_gate(
         return None
     if own.local_player == seat.player_id:
         return None
+    whose = handoff.describe_ownership(own, app.handoff_config, seat.player_id)
+    if tool_name in _TURN_GATED_READS:
+        return (
+            f"Not your turn — {tool_name} refused. {whose}\n"
+            "The game state is only served on your own turn: fetched earlier "
+            "it would be out of date by the time you play. Call "
+            f"wait_for_turn() and call {tool_name} again once it reports "
+            "that it is your turn."
+        )
     return (
-        f"Not your turn — {tool_name} refused. "
-        f"{handoff.describe_ownership(own, app.handoff_config, seat.player_id)}\n"
-        "Read tools still answer for your empire, so keep scouting and "
-        "planning. Call wait_for_turn() to block until you are on the clock."
+        f"Not your turn — {tool_name} refused. {whose}\n"
+        "Call wait_for_turn() to block until you are on the clock."
     )
 
 
@@ -2367,44 +2399,10 @@ async def _logged(
             _result_summary(result),
         )
         await logger.log_error(tool_name, result)
-
-        # Connection-loss recovery: after consecutive failures,
-        # the game has likely crashed. Auto-restart from autosave.
-        _logged._conn_errors = getattr(_logged, "_conn_errors", 0) + 1
-        if _logged._conn_errors >= 5:
-            log.error(
-                "CONNECTION RECOVERY: %d consecutive connection failures "
-                "— triggering restart_and_load",
-                _logged._conn_errors,
-            )
-            _logged._conn_errors = 0
-            try:
-                from civ_mcp.autosave import get_autosave_for_turn, get_latest_autosave
-
-                turn_num = logger._turn
-                save = (
-                    get_autosave_for_turn(int(turn_num))
-                    if turn_num
-                    else get_latest_autosave()
-                )
-                restart_result = await game_launcher.restart_and_load(save)
-                log.info("CONNECTION RECOVERY: %s", restart_result)
-                gs = _get_game(ctx)
-                for rc_attempt in range(30):
-                    try:
-                        await gs.conn.reconnect()
-                        if gs.conn.gamecore_index is not None:
-                            log.info("CONNECTION RECOVERY: reconnected")
-                            break
-                    except ConnectionError:
-                        pass
-                    await asyncio.sleep(1)
-            except Exception:
-                log.error("CONNECTION RECOVERY: restart failed", exc_info=True)
-
+        # The error goes back to the caller as it is. The server never
+        # restarts or reloads the game on its own.
         return result
-    # Success — reset connection error counter + refresh heartbeat
-    _logged._conn_errors = 0
+    # Success — refresh heartbeat
     heartbeat.write("playing", turn=turn or 0)
     ms = int((time.monotonic() - start) * 1000)
     log.info(
@@ -2491,19 +2489,11 @@ async def _turn_timer_warning(seat: Seat, conn: GameConnection) -> str | None:
     )
 
 
-def _not_your_turn_warning(player_id: int) -> str:
-    """Banner put on top of a game state fetched while off the clock."""
-    return (
-        "!!! NOT YOUR TURN — THIS STATE IS STALE !!!\n"
-        f"P{player_id} is not on the clock, so the state below is a "
-        "mid-round snapshot: unit moves, research, yields and enemy "
-        "positions will have changed by the time your turn starts. Do NOT "
-        "plan or act on it. Call wait_for_turn() now, and call "
-        "get_full_game_state again once it reports that it is your turn.\n\n"
-    )
-
-
+# Serialized although it only reads the game: it consumes the seat's pending
+# turn report and replaces its snapshot baseline.  It is also turn-gated,
+# see _TURN_GATED_READS.
 @seat_tool(
+    serialized=True,
     annotations={"readOnlyHint": True},
     meta={"anthropic/maxResultSizeChars": 500000},
 )
@@ -2520,8 +2510,8 @@ async def get_full_game_state(ctx: Context) -> str:
     start of your turn to orient yourself, then issue commands via
     execute_commands.
 
-    Call wait_for_turn first: while another player is on the clock this
-    returns stale state, marked with a NOT YOUR TURN warning at the top.
+    Call wait_for_turn first: this tool is refused while another player is
+    on the clock.
     """
     gs = _get_game(ctx)
 
@@ -2678,21 +2668,6 @@ async def get_full_game_state(ctx: Context) -> str:
         except Exception:
             log.warning("Failed to append messages", exc_info=True)
 
-        # Agents keep orienting before their turn has started and then play
-        # the whole turn from that snapshot.  The state is still returned
-        # (reads are allowed off-turn), but it opens with a warning that is
-        # hard to miss.
-        seat = _get_seat(ctx)
-        if status is not None and status.local_player != seat.player_id:
-            log.warning(
-                "[T%s] get_full_game_state called by P%s while P%s is on "
-                "the clock; returning state with a stale-state warning",
-                status.turn,
-                seat.player_id,
-                status.local_player,
-            )
-            text = _not_your_turn_warning(seat.player_id) + text
-
         # The turn timer starts now, at completion: get_full_game_state's
         # own (slow) runtime is not charged against the seat's budget.
         _start_turn_timer(_get_seat(ctx), status)
@@ -2704,7 +2679,7 @@ async def get_full_game_state(ctx: Context) -> str:
     return await _logged(ctx, "get_full_game_state", {}, _run)
 
 
-@seat_tool()
+@seat_tool(serialized=True)
 async def execute_commands(ctx: Context, commands_json: str) -> str:
     """Execute a batch of game commands sequentially. This is your main interface for taking actions in the game.
     See the agent_reference for the full specification of each command.
@@ -3185,9 +3160,8 @@ async def claim_seat(ctx: Context, player_id: int) -> str:
     agent claims the seat and gives the token to the sub agent playing it. You
     can claim several seats; each has its own token.
 
-    With a valid token, read tools answer for that civ at all times — including
-    while other players are taking their turns — and write tools work only
-    during its own turn.
+    get_full_game_state and the write tools work only during the seat's own
+    turn. The smaller read tools answer for that civ at any time.
     """
     app = _app(ctx)
     seat, message = app.seats.claim(player_id, seats_mod.client_name(ctx))
@@ -3214,9 +3188,9 @@ async def claim_seat(ctx: Context, player_id: int) -> str:
         "plays this seat. It is valid until the seat is released or the "
         "server restarts; a lost token cannot be recovered.\n"
         f"{handoff.describe_ownership(own, app.handoff_config, player_id)}\n"
-        "Read tools answer for this empire at all times. Write tools (moving "
-        "units, production, research, diplomacy, end_turn) work only on its "
-        "turn. Use wait_for_turn() to block until it is on the clock."
+        "get_full_game_state and the write tools (moving units, production, "
+        "research, diplomacy, end_turn) work only on its turn. Use "
+        "wait_for_turn() to block until it is on the clock."
     )
 
 
@@ -3234,7 +3208,7 @@ async def release_seat(ctx: Context) -> str:
 async def get_turn_status(ctx: Context) -> str:
     """Check whether it is your turn, without blocking.
 
-    Use this to decide between acting now and continuing to scout/plan.
+    Use this to decide between acting now and waiting.
     """
     app = _app(ctx)
     seat = app.seats.resolve(seats_mod.get_seat_token())
@@ -3253,8 +3227,8 @@ async def get_turn_status(ctx: Context) -> str:
     if own.local_player == seat.player_id:
         return f"{text} Give your orders, then call end_turn()."
     return (
-        f"{text} Write tools are refused; read tools still answer for your "
-        "empire. Call wait_for_turn() to block until your turn starts."
+        f"{text} get_full_game_state and the write tools are refused. Call "
+        "wait_for_turn() to block until your turn starts."
     )
 
 
@@ -3465,7 +3439,18 @@ async def civilopedia_page(ctx: Context, page_id: str, section: str = "") -> str
         ctx, "civilopedia_page", {"page_id": page_id, "section": section}, _run
     )
 
-@seat_tool(annotations={"destructiveHint": True})
+def _hang_message(result: str) -> str:
+    """Agent-facing text for a "HANG:{turn}:{save}|..." end_turn result."""
+    _, hang_turn, hang_save = result.split("|", 1)[0].split(":")
+    return (
+        f"The game stopped responding at turn {hang_turn}: the turn was "
+        "ended but play did not move on. The server does not restart or "
+        "reload the game on its own. Do not take further game actions; tell "
+        f"the human. The most recent save for this turn is '{hang_save}'."
+    )
+
+
+@seat_tool(serialized=True, annotations={"destructiveHint": True})
 async def end_turn(ctx: Context, force: bool = False) -> str:
     """End the current turn.
 
@@ -3520,180 +3505,10 @@ async def end_turn(ctx: Context, force: bool = False) -> str:
         lambda: gs.end_turn(_seat if _seated else None, force),
     )
 
-    # ---------------------------------------------------------------
-    # Auto-recover from AI turn hangs (transparent to agent).
-    # end_turn returns "HANG:{turn}:{save}|..." when AI processing is
-    # stuck after ~39s of polling with no blockers found.
-    # Recovery: restart_and_load the MCP autosave, reconnect, retry
-    # up to _MAX_HANG_RETRIES times with escalating waits.
-    #
-    # Never in handoff mode: recovery kills and reloads the game, which would
-    # throw away the human's session and every other agent's turn. The operator
-    # decides what to do about a hang in a shared game.
-    # ---------------------------------------------------------------
-    _MAX_HANG_RETRIES = 3
-    _HANG_EXTRA_WAIT = [0, 15, 30]  # extra seconds before retry per attempt
-
-    if result.startswith("HANG:") and _seated:
-        log.warning("HANG in handoff mode — not auto-restarting a shared game")
-        _, _hang_turn, _hang_save = result.split("|", 1)[0].split(":")
-        return (
-            f"The game stopped responding at turn {_hang_turn} and did not "
-            "hand the turn on. Auto-recovery is disabled in a shared "
-            "human-vs-agent game because it would reload the game for "
-            "everyone. Tell the human — they can reload "
-            f"'{_hang_save}' from the game's own menu."
-        )
-
-    if result.startswith("HANG:") and not gs._hang_retry_active:
-        parts = result.split("|", 1)
-        hang_info = parts[
-            0
-        ]  # "HANG:57:AutoSave_0057" (Linux) or "HANG:57:0_MCP_0057" (Windows)
-        _, hang_turn, hang_save = hang_info.split(":")
-        hang_turn_int = int(hang_turn)
-
-        # Check save file exists before attempting recovery.
-        # MCP saves (0_MCP_*) are in SINGLE_SAVE_DIR; game autosaves
-        # (AutoSave_*) are in SAVE_DIR (auto/ subdir).
-        save_path = os.path.join(game_launcher.SINGLE_SAVE_DIR, f"{hang_save}.Civ6Save")
-        if not os.path.exists(save_path):
-            save_path = os.path.join(game_launcher.SAVE_DIR, f"{hang_save}.Civ6Save")
-        if not os.path.exists(save_path):
-            log.error(
-                "HANG RECOVERY: Save file %s not found, cannot auto-recover",
-                save_path,
-            )
-            # Fall through — return the hang message to agent
-        else:
-            identity_before = gs._game_identity
-            gs._hang_retry_active = True
-            try:
-                for attempt in range(1, _MAX_HANG_RETRIES + 1):
-                    extra_wait = _HANG_EXTRA_WAIT[
-                        min(attempt - 1, len(_HANG_EXTRA_WAIT) - 1)
-                    ]
-                    log.warning(
-                        "HANG RECOVERY: attempt %d/%d for T%s "
-                        "(extra wait: %ds, save: %s)",
-                        attempt,
-                        _MAX_HANG_RETRIES,
-                        hang_turn,
-                        extra_wait,
-                        hang_save,
-                    )
-
-                    # Step 1: Kill + relaunch + OCR load
-                    restart_result = await game_launcher.restart_and_load(hang_save)
-                    log.info("HANG RECOVERY: restart_and_load: %s", restart_result)
-
-                    # Step 2: Reconnect
-                    conn = gs.conn
-                    reconnected = False
-                    for rc_attempt in range(30):
-                        try:
-                            await conn.reconnect()
-                            if conn.gamecore_index is not None:
-                                reconnected = True
-                                break
-                        except ConnectionError:
-                            pass
-                        await asyncio.sleep(1)
-
-                    if not reconnected:
-                        log.error(
-                            "HANG RECOVERY: could not reconnect (attempt %d)",
-                            attempt,
-                        )
-                        continue  # try the whole cycle again
-
-                    # Step 2b: Verify correct game loaded (with retries).
-                    # The game may still be on the leader screen after
-                    # restart — Lua states exist but game APIs aren't
-                    # fully initialized. Retry the check rather than
-                    # restarting the entire recovery cycle.
-                    if identity_before is not None:
-                        identity_ok = False
-                        for id_check in range(3):
-                            try:
-                                actual = await gs.get_game_identity()
-                                if actual == identity_before:
-                                    identity_ok = True
-                                    break
-                                log.warning(
-                                    "HANG RECOVERY: wrong identity %s vs %s "
-                                    "(check %d/3)",
-                                    actual,
-                                    identity_before,
-                                    id_check + 1,
-                                )
-                            except Exception:
-                                log.debug(
-                                    "HANG RECOVERY: identity check failed "
-                                    "(check %d/3), waiting...",
-                                    id_check + 1,
-                                )
-                            await asyncio.sleep(5)
-                        if not identity_ok:
-                            log.warning(
-                                "HANG RECOVERY: identity check inconclusive "
-                                "— proceeding anyway (attempt %d)",
-                                attempt,
-                            )
-
-                    # Step 3: Reset state flags
-                    gs._pending_end_turn = False
-                    gs._pending_end_turn_from = None
-                    gs._end_turn_blocked = False
-
-                    # Step 4: Extra wait to give AI more processing time
-                    if extra_wait > 0:
-                        log.info(
-                            "HANG RECOVERY: waiting %ds before retry...",
-                            extra_wait,
-                        )
-                        await asyncio.sleep(extra_wait)
-
-                    # Step 5: Retry end_turn
-                    log.info(
-                        "HANG RECOVERY: retrying end_turn for T%s...",
-                        hang_turn,
-                    )
-                    result = await gs.end_turn()
-                    log.info("HANG RECOVERY: retry result: %s", result[:200])
-
-                    if not result.startswith("HANG:"):
-                        log.info(
-                            "HANG RECOVERY: T%s resolved on attempt %d",
-                            hang_turn,
-                            attempt,
-                        )
-                        break  # success — fall through to normal processing
-                else:
-                    # All retries exhausted
-                    earlier = max(1, hang_turn_int - 3)
-                    log.error(
-                        "HANG RECOVERY: all %d attempts failed for T%s",
-                        _MAX_HANG_RETRIES,
-                        hang_turn,
-                    )
-                    return (
-                        f"AI turn hung at T{hang_turn} after "
-                        f"{_MAX_HANG_RETRIES} automatic restart attempts "
-                        f"with escalating waits. The hang may be "
-                        f"probabilistic — another attempt could work. "
-                        f"Try restart_and_load('{hang_save.replace(hang_turn, str(earlier))}') "
-                        f"to skip back a few turns."
-                    )
-            except Exception:
-                log.error("HANG RECOVERY: failed", exc_info=True)
-                return (
-                    f"HANG RECOVERY FAILED at T{hang_turn}: "
-                    f"restart_and_load threw an exception. "
-                    f"Try restart_and_load('{hang_save}') manually."
-                )
-            finally:
-                gs._hang_retry_active = False
+    # end_turn returns "HANG:{turn}:{save}|..." when the turn did not move on
+    # and no blocker explains it.  The server never restarts or reloads the
+    # game on its own: the hang is reported (after the game-over recheck
+    # below, see _hang_message) and the human decides what to do.
 
     # Clear stale camera events on successful turn advance
     from civ_mcp.end_turn import BLOCKERS_PREFIX, CONGRESS_PREFIX
@@ -3784,6 +3599,10 @@ async def end_turn(ctx: Context, force: bool = False) -> str:
         except Exception:
             log.warning("Failed to log game-over entry", exc_info=True)
 
+    if result.startswith("HANG:"):
+        log.warning("end_turn hang reported to the agent: %s", result)
+        result = _hang_message(result)
+
     # Arm the watchdog after first successful end_turn so it starts
     # polling for game-over independently of future tool calls.
     if "GAME OVER" not in result:
@@ -3797,7 +3616,7 @@ async def end_turn(ctx: Context, force: bool = False) -> str:
 # ---------------------------------------------------------------------------
 
 
-@seat_tool()
+@seat_tool(serialized=True)
 async def update_diary(
     ctx: Context,
     next_turn_plan: str = "",
@@ -3915,7 +3734,7 @@ async def get_trade_destinations(ctx: Context, unit_id: int) -> str:
 # ---------------------------------------------------------------------------
 
 
-@seat_tool()
+@seat_tool(serialized=True)
 async def dismiss_popup(ctx: Context) -> str:
     """Dismiss any blocking popup in the game UI.
 
@@ -4583,6 +4402,17 @@ async def _execute_mailbox_deal(
     from civ_mcp.lua import diplomacy as diplo_lua
 
     lua = handoff.build_execute_deal_lua(proposal, accepter_pid)
+    # Take the proposal before the first await: an accept that arrives while
+    # this one is executing must not run the deal a second time.
+    if mailbox.begin_execution(proposal.proposal_id) is None:
+        log.warning(
+            "Proposal %s was accepted twice; the second accept was ignored",
+            proposal.proposal_id,
+        )
+        return (
+            f"Proposal {proposal.proposal_id} is no longer pending: it has "
+            "already been answered or is being executed."
+        )
     try:
         lines = await gs.conn.execute_write(lua, perspective=False)
         log_deal_duration_warnings(lines)
@@ -4590,13 +4420,19 @@ async def _execute_mailbox_deal(
             (l for l in lines if l.startswith("DEAL_EXECUTED|")),
             "DEAL_EXECUTED|unknown",
         )
-        mailbox.accept(proposal.proposal_id)
-        return (
-            f"Deal accepted and executed: {result}\n"
-            f"Proposal {proposal.proposal_id} resolved."
-        )
     except Exception as e:
+        log.warning(
+            "Execution of proposal %s failed; it stays pending",
+            proposal.proposal_id,
+            exc_info=True,
+        )
+        mailbox.abort_execution(proposal.proposal_id)
         return f"Deal execution failed: {e}"
+    mailbox.accept(proposal.proposal_id)
+    return (
+        f"Deal accepted and executed: {result}\n"
+        f"Proposal {proposal.proposal_id} resolved."
+    )
 
 def _format_mailbox_item(item: SerializedDealItem, indent: str = "  ") -> str:
     """One-line summary of a mailbox deal item."""

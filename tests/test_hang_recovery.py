@@ -1,6 +1,7 @@
-"""Tests for HANG recovery and post-load civ verification.
+"""Tests for autosave cleanup and for how an end-turn hang is reported.
 
-Tests the autosave cleanup logic and GameState hang guard field.
+The server used to restart the game and reload a save on a hang or on
+repeated connection errors.  That is gone: a hang is reported to the agent.
 """
 
 import os
@@ -49,17 +50,28 @@ class TestCleanupAutosaves:
 
 
 # ---------------------------------------------------------------------------
-# GameState._hang_retry_active guard
+# Hangs are reported, never recovered from automatically
 # ---------------------------------------------------------------------------
 
 
-class TestHangRetryGuard:
-    def test_initial_state(self):
-        """GameState starts with _hang_retry_active = False."""
-        from unittest.mock import MagicMock
+class TestHangIsReported:
+    def test_hang_result_becomes_a_message_for_the_agent(self):
+        from civ_mcp import server
 
-        from civ_mcp.game_state import GameState
+        msg = server._hang_message(
+            "HANG:57:0_MCP_0057|End turn requested (turn is still 57)."
+        )
+        assert not msg.startswith("HANG:")
+        assert "turn 57" in msg
+        assert "0_MCP_0057" in msg
+        assert "tell the human" in msg
 
-        conn = MagicMock()
-        gs = GameState(conn)
-        assert gs._hang_retry_active is False
+    def test_server_has_no_automatic_restart(self):
+        """restart_and_load kills the game, so only the explicit tool may
+        call it: never an error path."""
+        import inspect
+
+        from civ_mcp import server
+
+        for fn in (server._logged, server.end_turn):
+            assert "restart_and_load" not in inspect.getsource(fn)
