@@ -10,8 +10,33 @@ from civ_mcp.lua._helpers import (
     _bail_lua,
     _int,
     _lua_get_city,
+    load_lua_template,
 )
 from civ_mcp.lua.models import CitySnapshot
+
+
+def build_cities_query(only_city_ids: list[int] | None = None) -> str:
+    """InGame context: the Cities section of the full game state, as text.
+
+    The Lua lives in ``cities.lua`` and prints the section directly: per
+    city a summary line, its buildings and its production options, then the
+    distances between cities.
+
+    ``only_city_ids`` limits the description to those cities (used to
+    describe a city that was just founded); None describes all of them. With
+    a filter the distance lines are limited to the pairs that include a
+    described city, and the "City distance matrix" heading is left out.
+    """
+    if only_city_ids is None:
+        id_filter = "nil"
+    else:
+        id_filter = "{" + ",".join(f"[{int(i)}]=true" for i in only_city_ids) + "}"
+    return (
+        load_lua_template("cities.lua")
+        .replace("__ONLY_CITY_IDS__", id_filter)
+        .replace("__MCP_SENTINEL_TAG__", SENTINEL)
+    )
+
 
 def build_city_attack(city_id: int, target_x: int, target_y: int) -> str:
     """InGame context: fire city ranged attack at a target tile."""

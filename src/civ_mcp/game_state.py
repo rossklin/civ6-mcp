@@ -450,8 +450,12 @@ class GameState:
 
     async def found_city(self, unit_id: int) -> str:
         lua = lq.build_found_city(unit_id)
+        # Founding can grant units (the Maya get a Builder in a city near
+        # their capital), so the new units are reported with the city.
+        units_before = await self._snapshot_own_unit_ids("Found city")
         lines = await self.conn.execute_write(lua)
         result = _action_result(lines)
+        city_id: int | None = None
 
         if result.startswith("FOUNDED|"):
             # Extract coordinates from "FOUNDED|x,y"
@@ -485,6 +489,10 @@ class GameState:
                     )
             if city_id is not None:
                 result += f"|city_id:{city_id}"
+                result += await self._describe_new_city(city_id)
+                result += await self._report_new_units(
+                    units_before, what="Found city", polls=3, none_text=None
+                )
 
         # On settle failure, run the settle advisor to suggest alternatives
         if result.startswith("Error: CANNOT_FOUND") or result.startswith(
@@ -496,6 +504,24 @@ class GameState:
             except Exception as e:
                 log.debug("Settle advisor failed: %s", e)
         return result
+
+    async def _describe_new_city(self, city_id: int) -> str:
+        """Text to append to found_city's result: the new city with the same
+        detail as the Cities section of the full game state, plus its
+        distance to our other cities.
+        """
+        try:
+            lines = await self.conn.execute_write(
+                lq.build_cities_query(only_city_ids=[city_id])
+            )
+        except Exception:
+            log.warning("Found city: new city details query failed", exc_info=True)
+            return "\nNew city: details could not be read"
+        body = "\n".join(lines).strip("\n")
+        if not body:
+            log.warning("Found city: no details returned for city %s", city_id)
+            return "\nNew city: details could not be read"
+        return "\nNew city:\n" + body
 
     async def get_settle_advisor(self, unit_id: int) -> str:
         lua = lq.build_settle_advisor_query(unit_id)
@@ -2191,11 +2217,7 @@ Each shows the adjacency bonus the Detailed Map Tacks mod calculates for it, cou
         text = text + "\n".join(lines)
 
         # Append the cities query output
-        lines: list[str] = await self.conn.execute_write(
-            load_lua_template("cities.lua").replace(
-                "__MCP_SENTINEL_TAG__", lq.SENTINEL
-            )
-        )
+        lines: list[str] = await self.conn.execute_write(lq.build_cities_query())
         text = text + "\n\n## Cities\n" + "\n".join(lines)
 
         # Append diary plans (long-term + next-turn) from the JSONL file

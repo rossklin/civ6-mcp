@@ -185,6 +185,62 @@ class TestUnitAction:
         assert gs.conn.reads == []
 
 
+class TestCitiesQueryFilter:
+    def test_no_filter_describes_every_city(self):
+        lua = lq.build_cities_query()
+        assert "local ONLY_IDS = nil" in lua
+        assert "__ONLY_CITY_IDS__" not in lua
+        assert "__MCP_" not in lua
+
+    def test_filter_is_a_lua_set(self):
+        lua = lq.build_cities_query(only_city_ids=[262147])
+        assert "local ONLY_IDS = {[262147]=true}" in lua
+
+
+class TestFoundCity:
+    _CITY = [
+        "",
+        "Tikal (pop 1) at (24,20) - Food 2.0 Prod  1.0 | building: nothing (0 turns left)",
+        "Production options for city Tikal (262147)",
+        "UNITS:",
+        "UNIT_WARRIOR|40|10|160|-",
+        "Distance from Coba to Tikal is 7",
+    ]
+
+    def test_founded_city_and_granted_unit_are_described(self):
+        gs = _gs(
+            write_lines=[["OK:FOUNDED|24,20"], self._CITY, _NEW_DETAILS],
+            read_lines=[[_OLD], ["OK:CITY_EXISTS|262147"], [_OLD, _NEW]],
+        )
+        result = asyncio.run(gs.found_city(1310725))
+        lines = result.split("\n")
+        assert lines[0] == "FOUNDED|24,20|city_id:262147"
+        assert lines[1] == "New city:"
+        assert lines[2].startswith("Tikal (pop 1) at (24,20)")
+        assert "UNIT_WARRIOR|40|10|160|-" in result
+        assert "Distance from Coba to Tikal is 7" in result
+        assert "New unit:\n  Builder (UNIT_BUILDER) at (12,7)" in result
+        assert "local ONLY_IDS = {[262147]=true}" in gs.conn.writes[1]
+
+    def test_no_granted_unit_adds_nothing(self):
+        gs = _gs(
+            write_lines=[["OK:FOUNDED|24,20"], self._CITY],
+            read_lines=[[_OLD], ["OK:CITY_EXISTS|262147"]] + [[_OLD]] * 3,
+        )
+        result = asyncio.run(gs.found_city(1310725))
+        assert result.endswith("Distance from Coba to Tikal is 7")
+
+    def test_details_failure_keeps_the_city_id(self):
+        gs = _gs(
+            write_lines=[["OK:FOUNDED|24,20"], RuntimeError("boom")],
+            read_lines=[[_OLD], ["OK:CITY_EXISTS|262147"]] + [[_OLD]] * 3,
+        )
+        result = asyncio.run(gs.found_city(1310725))
+        assert result == (
+            "FOUNDED|24,20|city_id:262147\nNew city: details could not be read"
+        )
+
+
 class TestGreatPerson:
     def test_recruited_unit_is_described(self):
         details = [

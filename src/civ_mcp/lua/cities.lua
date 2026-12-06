@@ -296,9 +296,13 @@ for u in GameInfo.Units() do hashName[u.Hash] = u.UnitType end
 for b in GameInfo.Buildings() do hashName[b.Hash] = b.BuildingType end
 for d in GameInfo.Districts() do hashName[d.Hash] = d.DistrictType end
 for p in GameInfo.Projects() do hashName[p.Hash] = p.ProjectType end
+-- Optional city filter, set by build_cities_query(only_city_ids=...): nil for
+-- every city, else a set {[cityId] = true} and only those cities are
+-- described (used to describe a city that was just founded). The distance
+-- lines are then limited to the pairs that include a described city.
+local ONLY_IDS = __ONLY_CITY_IDS__
 local cityCoords = {}
-for i, c in Players[me]:GetCities():Members() do
-    local nm = Locale.Lookup(c:GetName()):gsub("|", "/")
+local function describeCity(c, nm)
     local bq = c:GetBuildQueue()
     local producing = "nothing"
     local turnsLeft = 0
@@ -371,7 +375,6 @@ for i, c in Players[me]:GetCities():Members() do
         end
     end
     
-    table.insert(cityCoords, {name=nm, x=c:GetX(), y=c:GetY()})
     -- Loyalty. GetTurnsToConversion() is only meaningful while the city is
     -- actually losing loyalty (the game's CityBannerManager checks
     -- GetConversionOutcome() == LOSING_LOYALTY before using it); for a
@@ -424,10 +427,18 @@ for i, c in Players[me]:GetCities():Members() do
     print("Production options for city " .. nm .. " (" .. c:GetID() .. ")")
     print(CityProductionOptions(c:GetID()))
 end
+for _, c in Players[me]:GetCities():Members() do
+    local nm = Locale.Lookup(c:GetName()):gsub("|", "/")
+    local shown = ONLY_IDS == nil or ONLY_IDS[c:GetID()] == true
+    table.insert(cityCoords, {name=nm, x=c:GetX(), y=c:GetY(), shown=shown})
+    if shown then describeCity(c, nm) end
+end
 
-print("City distance matrix")
+if ONLY_IDS == nil then print("City distance matrix") end
 for i = 1, #cityCoords do for j = i + 1, #cityCoords do
-    local d = Map.GetPlotDistance(cityCoords[i].x, cityCoords[i].y, cityCoords[j].x, cityCoords[j].y)
-    print("Distance from " .. cityCoords[i].name .. " to " .. cityCoords[j].name .. " is " .. d)
+    if cityCoords[i].shown or cityCoords[j].shown then
+        local d = Map.GetPlotDistance(cityCoords[i].x, cityCoords[i].y, cityCoords[j].x, cityCoords[j].y)
+        print("Distance from " .. cityCoords[i].name .. " to " .. cityCoords[j].name .. " is " .. d)
+    end
 end end
 print("__MCP_SENTINEL_TAG__")
