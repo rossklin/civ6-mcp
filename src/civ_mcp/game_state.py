@@ -45,7 +45,6 @@ from civ_mcp.narrate import narrate_settle_candidates
 from civ_mcp.narrate_unified import narrate_full_state
 
 if TYPE_CHECKING:
-    from civ_mcp.end_turn import CongressSession
     from civ_mcp.spatial import SpatialTracker
 
 log = logging.getLogger(__name__)
@@ -124,10 +123,14 @@ class GameState:
         # (end_turn._auto_clear_diplomacy).  Pre-marked by our own
         # declarations so they are not announced as foreign events.
         self._diplo_state_watch: dict[int, str] = {}
-        # The World Congress session this seat is voting in, set by end_turn
-        # when it reports the session to the agent and cleared once the turn
-        # has moved on (end_turn.CongressSession).
-        self._wc_session: CongressSession | None = None
+        # World Congress (see end_turn.py).  The turn at whose end a session
+        # is due, set by end_turn on that turn and cleared once the outcome
+        # has gone into a turn report.
+        self._congress_due_turn: int | None = None
+        # Fallback bookkeeping for a session that opened for this agent seat:
+        # the turn it happened on and how often it was submitted.
+        self._wc_auto_turn: int | None = None
+        self._wc_auto_submits: int = 0
 
     async def get_game_identity(self) -> tuple[str, int]:
         """Return (civ_type_lower, random_seed) for the current game.
@@ -1697,42 +1700,28 @@ class GameState:
         lines = await self.conn.execute_write(lua)
         return lq.parse_world_congress_response(lines)
 
-    async def vote_world_congress(
+    async def _vote_world_congress(
         self, resolution_hash: int, option: int, target_index: int, num_votes: int
     ) -> str:
         """Cast this seat's votes on one resolution of the open session.
 
-        The votes count as soon as they are cast; end_turn() submits them.
+        Internal, and not a command: agents do not vote (see the World
+        Congress notes in end_turn.py).  end_turn() uses it for the default
+        votes when a session opens for an agent seat all the same.  A second
+        vote on a resolution replaces the first but is charged again, so it
+        must be called once per resolution.
         """
-        # A second vote on a resolution replaces the first, but the favor of
-        # both is charged (live-verified 2026-12-05: 4 votes for 24 favor,
-        # then 2 votes for another 4, counted as 2 votes).
-        if self._wc_session is not None and resolution_hash in self._wc_session.voted:
-            return (
-                "Error: ALREADY_VOTED|You have already voted on this resolution "
-                "and the vote cannot be changed: the game would charge the "
-                "favor again without refunding the first vote."
-            )
         lua = lq.build_congress_vote(resolution_hash, option, target_index, num_votes)
         lines = await self.conn.execute_write(lua)
         voted = next((l for l in lines if l.startswith("OK:VOTED|")), None)
         if voted is None:
             return _action_result(lines)
-        if self._wc_session is not None:
-            self._wc_session.voted.add(resolution_hash)
         parts = voted.split("|")
         name, label, target, votes, cost = (parts[1:6] + [""] * 5)[:5]
         result = f"Cast {votes} vote(s) on {name}: option {label}"
         if target:
             result += f", target {target}"
-        result += f" ({cost} favor)."
-        # The favor is charged on a later round-trip than the request.
-        try:
-            status = await self.get_world_congress()
-            result += f" Favor left: {status.favor}."
-        except Exception:
-            log.warning("Favor read after a World Congress vote failed", exc_info=True)
-        return result
+        return result + f" ({cost} favor)."
 
     async def _submit_congress(self) -> str:
         """Submit the session's votes. Internal: end_turn() calls it."""

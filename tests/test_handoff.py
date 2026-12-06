@@ -120,6 +120,67 @@ class TestInstallLua:
             assert "---END---" in lua
 
 
+class TestReturnToHumanLua:
+    """The listener that makes the human local while the built-in AI moves."""
+
+    CFG = HandoffConfig(enabled=True, human_id=2, agent_ids=(1, 3))
+
+    def test_template_is_fully_substituted(self):
+        lua = handoff.build_return_to_human_lua(self.CFG)
+        assert "__MCP_" not in lua
+        assert "---END---" in lua
+        assert "h.human = 2\n" in lua
+        assert "while #s.log > 64 do table.remove(s.log, 1) end" in lua
+
+    def test_swaps_only_from_an_agent_when_an_ai_player_starts(self):
+        lua = handoff.build_return_to_human_lua(self.CFG)
+        # A managed player's own turn start belongs to the handoff handler.
+        assert "if s.players[pid] then return end" in lua
+        # Nothing to do when the human, or no managed player, holds the slot.
+        assert "if before == s.human or not s.players[before] then return end" in lua
+        assert "PlayerManager.SetLocalPlayerAndObserver(s.human)" in lua
+        assert "pcall(function()" in lua
+
+    def test_respects_the_enabled_flag(self):
+        """After the agents have left, the slot must stay where it is."""
+        lua = handoff.build_return_to_human_lua(self.CFG)
+        assert "if not s or not s.enabled then return end" in lua
+
+    def test_replaces_its_listener_instead_of_stacking(self):
+        lua = handoff.build_return_to_human_lua(self.CFG)
+        assert "GameEvents.PlayerTurnStarted.Remove(h.return_fn)" in lua
+        assert lua.count("GameEvents.PlayerTurnStarted.Add(h.return_fn)") == 1
+        assert "RemoveAll" not in lua
+
+    def test_uninstall_removes_it(self):
+        assert "Remove(h.return_fn)" in handoff.build_uninstall_lua()
+
+    def test_status_requires_both_listeners(self):
+        """A game armed by an older server must be re-armed by the keeper."""
+        lua = handoff.build_status_lua()
+        assert "h.fn ~= nil" in lua
+        assert "h.return_fn ~= nil" in lua
+
+    def test_install_runs_it_after_the_handler(self):
+        sent: list[str] = []
+
+        class Conn:
+            async def execute_read(self, lua, perspective=True):
+                assert perspective is False
+                sent.append(lua)
+                if "RETURN_TO_HUMAN" in lua:
+                    return ["RETURN_TO_HUMAN|installed"]
+                return ["HANDOFF|installed"]
+
+            async def execute_in_named_state(self, state, lua):
+                return []
+
+        assert asyncio.run(handoff.install(Conn(), self.CFG)) == "installed"
+        assert len(sent) == 2
+        assert "h.players[1] = true" in sent[0]
+        assert "h.return_fn = function(pid)" in sent[1]
+
+
 class TestDiplomacyUIFixLua:
     """The screen repair described in docs/human-vs-agent.md."""
 

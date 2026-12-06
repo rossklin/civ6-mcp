@@ -14,8 +14,7 @@ Each turn in order:
 2. Call `get_full_game_state` only AFTER `wait_for_turn()` completed. It is refused while it is not your turn.
 3. Execute planned items from the diary, unless new information has surfaced in the game state that makes the plan invalid. If there is no diary in the game state, skip this step.
 4. Take any other game actions.
-5. `end_turn` — advance the turn. If it answers "World Congress in session", vote and call `end_turn` again (see "World Congress").
-6. Think about what to do next turn and whether your long-term plans need updating. Make a detailed action plan for next turn. It should be concrete. It should not contain items like "think about X" or multiple options for an action, it should be directly applicable to `execute_commands`. The exception is enemy units, since of course they may have moved next turn. Don't write a concrete plan for handling enemy units, instead just write something like "handle enemy units at location X" and leave it up to the next turn agent. When mentioning coordinates of enemy units, clarify that they are historical, eg "the barb warrior that was at (x,y) turn N", since you don't know where it will be on the next turn. At this point you are no longer on the clock so you can take your time to think about the plans and notes. Do not reiterate game mechanics clarifications or examples in the next turn plan, these belong in the notes.
+5. `end_turn` — advance the turn.6. Think about what to do next turn and whether your long-term plans need updating. Make a detailed action plan for next turn. It should be concrete. It should not contain items like "think about X" or multiple options for an action, it should be directly applicable to `execute_commands`. The exception is enemy units, since of course they may have moved next turn. Don't write a concrete plan for handling enemy units, instead just write something like "handle enemy units at location X" and leave it up to the next turn agent. When mentioning coordinates of enemy units, clarify that they are historical, eg "the barb warrior that was at (x,y) turn N", since you don't know where it will be on the next turn. At this point you are no longer on the clock so you can take your time to think about the plans and notes. Do not reiterate game mechanics clarifications or examples in the next turn plan, these belong in the notes.
 7. `update_diary(next_turn_plan=..., long_term_plans=..., notes=...)` — record your plans.
 8. Write a list of any issues or bugs you ran into, any unexpected behaviour, any information you needed that was not available, and whether you needed to look anything up in the civilopedia. This should be your report to the manager agent. You should not report what you did during the turn, just bugs and issues. 
 
@@ -144,8 +143,7 @@ Trade routes & spies:
 - `{"action": "unit_action", "params": {"unit_id": 0, "unit_action": "UNITOPERATION_SPY_TRAVEL_NEW_CITY", "target_x": 10, "target_y": 20}}` — reposition a spy
 - `{"action": "unit_action", "params": {"unit_id": 0, "unit_action": "UNITOPERATION_SPY_SIPHON_FUNDS", "target_x": 10, "target_y": 20}}` — run a spy mission (replace SIPHON_FUNDS with one of the ops listed for the spy in the Spies section: COUNTERSPY, GAIN_SOURCES, SIPHON_FUNDS, STEAL_TECH_BOOST, SABOTAGE_PRODUCTION, GREAT_WORK_HEIST, RECRUIT_PARTISANS, NEUTRALIZE_GOVERNOR, FABRICATE_SCANDAL). Offensive missions need the spy in the target city first.
 
-World Congress:
-- `{"action": "vote_world_congress", "params": {"resolution_hash": 123, "option": 1, "target_index": 0, "num_votes": 3}}` — cast your votes on one resolution of an open session. `option` is 1 (A) or 2 (B); `resolution_hash` and `target_index` are listed with each resolution; `num_votes` is the total number of votes. Only works while the congress is in session, see "World Congress".
+World Congress: there is no command for voting, see "World Congress".
 
 ## Diary
 
@@ -198,7 +196,7 @@ Diplomatic and trade actions are issued through `execute_commands`; see the Dipl
 ### Favor resource
 Diplomacy generates yield: each alliance +1 favor/turn per alliance level, each suzerainty +1 favor/turn. Government tier also gives favor. This compounds. Friendships don't give favor directly but enable alliances (which do). Delegations (25g) are cheap on first meeting. Friendships open up when a civ is Friendly. Alliances require friendship (30+ turns) and Diplomatic Service civic. Embassies are also available once Diplomatic Service is researched.
 
-If favor is accumulating above 100 with no World Congress imminent, it's worth thinking about whether it could be better deployed in trade or alliance building.
+You cannot spend favor on World Congress votes yourself (see "World Congress"), so favor that is accumulating is better deployed in trade or alliance building.
 
 ### War Declaration
 After declaring war, you can immediately attack enemy units and cities, capture enemy civilians and condemn enemy religious units as heretics. You can call get_full_game_state again to see available war actions for your units.
@@ -225,7 +223,7 @@ General overview of what you need for each victory type:
 - **Science**: Campuses → Universities → Spaceport → 4 space projects. Research Alliances and Great Scientists accelerate.
 - **Culture**: Tourism (offense) vs rival domestic tourists (defense). Theater Squares, Great Works, Wonders, Open Borders (+25%), Trade Routes (+25%). Late-game: National Parks, Rock Bands, Seaside Resorts.
 - **Religious**: Requires a founded religion (Great Prophet pool fills early). Missionaries spread; Apostles fight theological combat (killing = 250 pressure in 10-tile radius). Buy religious units only from cities where your religion is majority.
-- **Diplomatic**: 20 DVP. World Congress resolutions, scored competitions, wonders. Favor from government tier, alliances, suzerainties. If a DVP-stripping resolution targets you, vote Option B on yourself (net 0 vs -2).
+- **Diplomatic**: 20 DVP. World Congress resolutions, scored competitions, wonders. Favor from government tier, alliances, suzerainties. You cannot vote in the congress yourself, which makes this the hardest victory to steer.
 
 But it is generally not a good idea to focus to strongly on the victory condition in the early game. Building up your empire and economy is
 what will support getting to the victory condition in the late game.
@@ -403,20 +401,13 @@ In addition, there is a general +1 per 2 adjacent districts, and the government 
 
 ## World Congress
 
-The World Congress section of `get_full_game_state` says how many turns are left until the next session, and announces the turn on which it opens. The resolutions are not known before the session opens, so you cannot prepare your votes in advance.
+You cannot vote in the World Congress. For technical reasons it was not possible to implement a tool for it: the game only lets one player vote in a session, and that is the human. Your civ's votes are cast by the game's built-in AI, which may spend your diplomatic favor on them. Favor spent on a vote that loses is refunded.
 
-**Voting flow** on the turn the session opens:
-1. Play your turn as usual and call `end_turn()`.
-2. Instead of ending, `end_turn()` returns "World Congress in session" with the resolutions: both options, the targets and the favor price list. Your turn's actions are over at this point and the turn timer no longer applies. Every command other than `vote_world_congress` is refused until the session is over.
-3. Vote on each resolution: `{"action": "vote_world_congress", "params": {"resolution_hash": H, "option": 1, "target_index": 0, "num_votes": N}}`.
-4. Call `end_turn()` again. It submits your votes and the turn ends as usual.
-
-- You get one vote command per resolution: a vote cannot be changed afterwards, so decide before you cast it
-- A resolution you leave out gets one free vote for option 1 on its first target
-- 1 vote per resolution is free. More votes cost favor; the price list shows the total for N votes on one resolution, and each resolution is priced separately
-- The outcome and every player's votes are listed in the World Congress section on your next turn
-- Keeping some favor in reserve between sessions provides flexibility for the next session
-- DVP resolutions: read what each option actually awards before voting. Concentrate favor on the single most impactful resolution rather than spreading thin. Verify your vote blocks the rival, not accidentally helps them
+What you can do is plan around it:
+- The World Congress section of `get_full_game_state` says how many turns are left until the next session, and announces the turn at whose end it is held. The resolutions are not known before the session.
+- On your next turn the same section lists the resolutions now in effect, with the option and target that passed and every player's votes. The turn rollover report also says that the session was held and what passed.
+- Read the resolutions in effect: they change the rules for everyone until the next session (for example double or no Great Person points of one class, or a combat bonus for one religion).
+- Favor you want to use yourself (trades, alliances) is safest spent before the session turn.
 
 ## Victory Conditions
 
@@ -429,7 +420,7 @@ The World Congress section of `get_full_game_state` says how many turns are left
 | Diplomatic | 20 diplomatic victory points |
 | Score | Highest score at turn limit |
 
-All victories trigger immediately when the condition is met — they do not wait for a turn boundary or WC session. A rival reaching 20 DVP wins before your next turn. The only counter is stripping DVP at a World Congress *before* they reach 20.
+All victories trigger immediately when the condition is met — they do not wait for a turn boundary or WC session. A rival reaching 20 DVP wins before your next turn. DVP can only be stripped at a World Congress, where you have no vote of your own.
 
 `end_turn` runs a victory proximity scan every turn and warns when a rival is close to winning. The warnings will be part of the turn rollover report next turn when you fetch the game state. These warnings are the primary signal for invisible victories — worth paying attention to. Full standings are in the Victory Progress section of `get_full_game_state`.
 

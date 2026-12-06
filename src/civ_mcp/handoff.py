@@ -6,11 +6,15 @@ rather than granting it.  Switching at a turn boundary — when the civ being
 left behind is already turn-complete — is safe; switching mid-turn hands that
 civ's remaining turn to the built-in AI.
 
-So the whole mechanism is a single persistent ``GameEvents.PlayerTurnStarted``
-handler registered in the **GameCore** Lua state over the existing FireTuner
+So the whole mechanism is two persistent ``GameEvents.PlayerTurnStarted``
+listeners registered in the **GameCore** Lua state over the existing FireTuner
 connection.  When a managed player's turn starts, the local-player (human)
 designation moves to it and the engine halts waiting for input.  The human
-plays their turn in the UI; each agent plays its turn over MCP.
+plays their turn in the UI; each agent plays its turn over MCP.  When a
+built-in AI player's turn starts while an agent still holds the slot, the
+second listener moves it to the human, so the human is local while the AI
+players move: the human answers their diplomacy and votes in the World
+Congress (lua/handoff_return_to_human.lua).
 
 No mod is required — the event tables are reachable from the tuner states.
 
@@ -138,6 +142,23 @@ def build_install_lua(cfg: HandoffConfig, force: bool = False) -> str:
     )
 
 
+def build_return_to_human_lua(cfg: HandoffConfig) -> str:
+    """GameCore Lua for the listener that hands the slot back to the human.
+
+    The handoff handler only moves the slot to a managed player whose turn
+    starts.  This second listener moves it to the human when a built-in AI
+    player starts its turn while an agent still holds it, so the human is the
+    local player while the AI players move — see the template for why.  It
+    shares the handler's state table, so it is installed after it.
+    """
+    return (
+        load_lua_template("handoff_return_to_human.lua")
+        .replace("__MCP_SENTINEL_TAG__", SENTINEL)
+        .replace("__MCP_HUMAN__", str(int(cfg.human_id)))
+        .replace("__MCP_LOG_LIMIT__", str(_LOG_LIMIT))
+    )
+
+
 def build_uninstall_lua() -> str:
     """GameCore Lua that removes the handoff handler and disables the flag."""
     return (
@@ -151,6 +172,10 @@ def build_uninstall_lua() -> str:
         "if h.fn then "
         "  pcall(function() GameEvents.PlayerTurnStarted.Remove(h.fn) end) "
         "  h.fn = nil "
+        "end "
+        "if h.return_fn then "
+        "  pcall(function() GameEvents.PlayerTurnStarted.Remove(h.return_fn) end) "
+        "  h.return_fn = nil "
         "end "
         'print("HANDOFF|removed") '
         f'print("{SENTINEL}")'
@@ -275,7 +300,11 @@ def build_status_lua() -> str:
         'print("TURN|" .. tostring(Game.GetCurrentGameTurn())) '
         'print("LOCAL|" .. tostring(Game.GetLocalPlayer())) '
         "local h = __civmcp_handoff "
-        'print("HOOK|" .. tostring(h ~= nil and h.fn ~= nil and h.enabled == true)) '
+        # Both listeners count: a game armed by an older server has only the
+        # first, and reporting it as not installed makes the keeper add the
+        # second.
+        'print("HOOK|" .. tostring(h ~= nil and h.fn ~= nil '
+        "and h.return_fn ~= nil and h.enabled == true)) "
         "if h and h.players then "
         "  local ids = {} "
         "  for pid, on in pairs(h.players) do "
@@ -386,11 +415,24 @@ async def install(conn: GameConnection, cfg: HandoffConfig, force: bool = False)
         build_install_lua(cfg, force=force), perspective=False
     )
     state = next((l[8:] for l in lines if l.startswith("HANDOFF|")), "unknown")
+    back_lines = await conn.execute_read(
+        build_return_to_human_lua(cfg), perspective=False
+    )
+    back = next(
+        (l[16:] for l in back_lines if l.startswith("RETURN_TO_HUMAN|")), None
+    )
+    if back != "installed":
+        log.warning(
+            "Return-to-human listener not installed (%s): the last agent will "
+            "stay local while the built-in AI players move",
+            back if back is not None else back_lines,
+        )
     log.info(
-        "Handoff %s: human=P%d agents=%s",
+        "Handoff %s: human=P%d agents=%s return-to-human=%s",
         state,
         cfg.human_id,
         ",".join(f"P{p}" for p in cfg.agent_ids),
+        back,
     )
     # The hook and the UI contexts die together on a save load, so the screen
     # repair is armed on the same path rather than on a schedule of its own.

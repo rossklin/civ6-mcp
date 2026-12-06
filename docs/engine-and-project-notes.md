@@ -197,6 +197,24 @@ In the human-vs-agent handoff, the keeper makes one managed civ the local player
 
 Consequence (verified at T49): opening a diplomacy session with `DiplomacyManager.RequestSession` to any non-local player makes the engine's AI answer for that player within seconds. A `DECLARE_FRIEND` to AI Brazil was auto-accepted. The same request to the managed Cree civ was auto-rejected during the agent's turn. `SendWorkingDeal` auto-resolves deals for managed civs for the same reason. There is no Lua-visible moment between "proposed" and "AI decided".
 
+### The human is local while the built-in AI players move
+
+The handoff handler moves the local-player slot to a managed player when that player's turn starts, and to nobody else. Left at that, the last agent in turn order stays local while the built-in AI players move, and the engine treats it as the human for that whole phase:
+
+- **AI-initiated diplomacy toward that agent opens a real session.** The human saw leader screens addressed to the last agent's civ after that agent had ended its turn, and had to answer them by hand.
+- **A World Congress session opens for that agent** (see "World Congress").
+
+So a second `GameEvents.PlayerTurnStarted` listener (`lua/handoff_return_to_human.lua`, installed by `handoff.install` after the handler) moves the slot to the human when a player that is not managed starts its turn while an agent holds the slot. The agent's turn is complete by then, so nothing of it is handed to the built-in AI. The human is then local during the AI phase, as in an ordinary single-player game: the human answers the AI's diplomacy and votes in the congress.
+
+Consequences to keep in mind:
+
+- **Every agent is now a non-local player during the AI phase**, so a built-in AI's proposal to any agent is answered by the engine's AI for it. Before, that applied to all agents but the last.
+- **"The human holds the slot" no longer means "it is the human's turn".** The notify loops in `server.py` push pending proposals and chat to the human when the human gets the slot, which is now the start of the AI phase. `describe_ownership` reports "the human is playing" during that phase.
+- **The handler still runs when the human's turn starts**, with the human already local. `SetLocalPlayerAndObserver` with the id that is already local did no harm (2026-12-05, T56).
+- `build_status_lua` reports the hook as installed only when both listeners are present, so a game armed by an older server gets the second one from the keeper.
+
+Verified live on 2026-12-05 for a swap at the first AI player's turn start on a World Congress turn (done by a temporary hook; the session opened for the human), and on 2026-12-06 for the permanent listener on a congress turn and on an ordinary turn, with one agent (see the run under "World Congress"). Not yet seen: a built-in AI's proposal reaching the human during the AI phase, and more than one agent.
+
 So an "open the session now, let the managed target answer later" model cannot work. Diplomatic actions toward managed civs use the mailbox model instead:
 
 1. The proposal is filed in Python at propose time, with no engine session.
@@ -407,7 +425,7 @@ Verified live on 2026-12-05 in a handoff game (Russia human as P0, Sumeria agent
 - **It waits only for the local player.** Every other player is voted for by the built-in AI, including a managed civ. In the runs the AI cast one free vote per resolution for it and spent no favor.
 - **The local player can be chosen before the session.** A `SetLocalPlayerAndObserver(0)` from a `GameEvents.PlayerTurnStarted` handler on the first AI player's turn (P1's turn was already complete) made the session open for P0 instead, with the native screens.
 - **Changing the local player during the session ends it.** The old local player's turn is deactivated, `WorldCongressFinished` fires and the next turn begins. The new local player gets no session.
-- **So only one managed player really votes.** Currently that is the agent whose turn comes last; the human gets AI votes.
+- **So only one managed player really votes.** Left alone that would be the agent whose turn comes last. The server makes it the human instead (see "How the server uses this").
 
 ### Voting
 
@@ -416,7 +434,7 @@ Verified live on 2026-12-05 in a handoff game (Russia human as P0, Sumeria agent
 - **The operation is silently ignored for a non-local player.** Sent for P1 while P0 was local, it raised no error and P1's favor did not move. GameCore has no World Congress API (`Game.GetWorldCongress` is nil there), so there is no other way to vote for a second managed player.
 - **Prices.** `GetVotesandFavorCost()` returned `{[0]=0, 4, 12, 24, 40, MaxVotes=4}`; index `v - 1` is the total favor for v votes on one resolution, and each resolution is priced separately (4 votes and 2 votes cost 24 + 4).
 - **The session is not the same on every reload of one save.** Three runs gave World Religion and Sovereignty; two later runs, in which the turn's blockers were resolved before ending it, gave Sovereignty and Patronage with `MaxVotes` 2 and prices `0, 4, 12`, at the same 31 favor. What sets the cap is not known. The built-in AI's votes differed as well (Inca cast 6 votes on Patronage, 1 per resolution before).
-- **The engine accepts ordinary commands during the session.** The seat's turn is active again, so a `set_research` sent while the session was open changed the research (read back from `GetResearchingTech`). The native game only prevents this by covering the screen. `end_turn.congress_command_block` therefore refuses every `execute_commands` batch that is not all `vote_world_congress` while the session is open.
+- **The engine accepts ordinary commands during the session.** The seat's turn is active again, so a `set_research` sent while the session was open changed the research (read back from `GetResearchingTech`). The native game only prevents this by covering the screen. Anything that leaves a session open for an agent seat must therefore block its commands; the current design never does, because `end_turn` closes such a session before it returns.
 - **`PossibleTargets`** holds text keys (`LOC_RELIGION_ORTHODOXY`) or, for `TargetType == "PlayerType"`, player ids.
 
 ### After the session
@@ -426,15 +444,31 @@ Verified live on 2026-12-05 in a handoff game (Russia human as P0, Sumeria agent
 - `GetReview(playerID)` has `Resolutions[n].PlayerSelections`, one entry per player with `PlayerID`, `Votes`, `OptionChosen`, `OptionChosenLabel` and `ResolutionTarget`. Its `Type` is the `GameInfo.Resolutions` index, where `GetResolutions()` gives the hash; `GameInfo.Resolutions[x]` accepts both.
 - `GetPreviousVotesOnResolution` returned nil with the (player, hash) arguments tried; the game calls it with the resolution type only.
 - **The "Begin voting" screen stays up.** `WorldCongressIntro` opens for the local player when the session starts. When the session was ended without anyone clicking it, the human found it at the start of their next turn and clicking it only closed it. `congress_submit.lua` hides it together with `WorldCongressPopup`; after a submit through it both controls were hidden on the human's turn.
-- **A second vote on a resolution replaces the first and is charged again.** 4 votes (24 favor) followed by 2 votes on the same resolution cost another 4 favor, and the review showed 2 votes. Nothing is refunded, so `vote_world_congress` refuses a second vote on a resolution.
+- **A second vote on a resolution replaces the first and is charged again.** 4 votes (24 favor) followed by 2 votes on the same resolution cost another 4 favor, and the review showed 2 votes. Nothing is refunded, so anything that votes must do so once per resolution.
 
 ### How the server uses this
 
-`end_turn` cannot ask for votes before sending the request, so it watches for the session afterwards: the InGame probe sees an active turn with no request in flight, and during the GameCore-only wait `seat_turn_active.lua` sees the re-activated turn, which is the cue for the one InGame session check. It then returns the resolutions to the agent ("World Congress in session"). The agent votes with `vote_world_congress`, and the next `end_turn` call casts one free vote on anything left out, submits, and waits for the turn to move on as usual, with the snapshot taken before the turn was ended as the report's baseline.
+Agents do not vote. Only the local player can, so with several agents one of them would vote and the others not. The human votes instead: the handoff's second listener (`handoff_return_to_human.lua`, see "The human is local while the built-in AI players move") has made the human the local player by the time the session opens, so the session opens in the human's UI with the native screens. Every agent gets the built-in AI's votes.
 
-Run through the tools on the same save: a forced `end_turn` returned the session with both resolutions, a vote of 4 on World Religion was charged 24 favor, the second `end_turn` cast the default vote on Sovereignty, submitted, and play passed to P0 on T56 with the review showing those votes. A later run did the same with an unforced `end_turn` after resolving the turn's blockers; during that session `set_research` and `move_unit` batches were refused, as was a second vote on a resolution.
+What the agent sees:
 
-Not yet verified: a session with discussion proposals or an emergency (a second stage) and a special session.
+- The World Congress section of the game state gives the turns until the next session, says on the session turn that the agent cannot vote and that the built-in AI may spend its favor, and afterwards lists the resolutions in effect with every player's votes.
+- `end_turn` notes the session turn (`_note_congress_due`), and the seat's next turn report says the session was held and what passed (`_congress_outcome_events`).
+
+The fallback: if a session opens for an agent seat all the same (the listener missing, or a session of a kind not seen yet), `end_turn` notices it the way it used to — the InGame probe sees an active turn with no request in flight, and during the GameCore-only wait `seat_turn_active.lua` sees the re-activated turn, which is the cue for the one InGame session check. It then casts one free vote for option A on the first target of each resolution, submits with `congress_submit.lua`, logs a warning and notes the votes for the turn report. This path ran live on 2026-12-05 when agents still voted themselves (default vote on Sovereignty, submit, play passed to P0 on T56).
+
+An earlier design let the agent vote: `end_turn` returned the open session, the agent voted with a `vote_world_congress` command and the next `end_turn` submitted. It worked for one agent and was removed when a second agent made it unfair.
+
+Run through the tools on 2026-12-06 (Sumeria as the only agent, T55 to T57, the listener added to a running game by the keeper):
+
+- **T55, the session turn.** Sumeria's `end_turn` returned "Turn 55 ended" at once, and `get_seats` showed turn 55 with P0 on the clock. The session opened in the human's UI, and the human voted and submitted there.
+- **T56 report and state.** The rollover report began with "the session was held" and one line per resolution (Sovereignty and Patronage, both as option A), and the World Congress section read "next session in 20 turns" with every player's votes.
+- **T56, an ordinary turn.** After Sumeria's `end_turn`, `get_seats` showed turn 56 with P0 on the clock, and a moment later turn 57.
+- **The command is gone.** `vote_world_congress` was refused as an unknown action.
+
+**The built-in AI casts more than the free vote for a managed civ, and a losing vote is refunded.** In that run it cast 4 votes on Patronage for Sumeria (option B, Great Writer), which lost to option A. Sumeria's favor went from 31 to 33, its income for the turn, because the game refunds the favor of a vote that does not go through (the human's explanation, 2026-12-06; the numbers agree with it). So this run does not show what a winning AI vote costs a managed civ: assume it is charged like a human's. The AI also cast more votes than the cap the session showed a human (`MaxVotes` 2; Inca cast 6).
+
+Not yet verified: what a winning vote cast by the built-in AI costs a managed civ, a session with discussion proposals or an emergency (a second stage), a special session, a game with more than one agent, and AI-initiated diplomacy arriving for the human during the AI phase.
 
 ## FireTuner connection
 

@@ -7,7 +7,7 @@ open, and after it.
 
 import asyncio
 
-from civ_mcp.end_turn import CongressSession, congress_command_block
+from civ_mcp import end_turn
 from civ_mcp.lua.congress import (
     build_congress_session_check,
     build_congress_submit,
@@ -123,7 +123,9 @@ class TestParse:
 class TestNarrate:
     def test_session_opening_this_turn_is_announced(self):
         text = narrate_world_congress(parse_world_congress_response(_BEFORE))
-        assert "opens when you end this turn" in text
+        assert "held at the end of this turn" in text
+        assert "You cannot vote" in text
+        assert "may spend your favor" in text
         assert "Not yet convened" not in text
         assert "queue_wc_votes" not in text
 
@@ -136,22 +138,15 @@ class TestNarrate:
         text = narrate_world_congress(parse_world_congress_response([]))
         assert "no session scheduled" in text
 
-    def test_in_session_lists_what_a_vote_needs(self):
+    def test_in_session_offers_no_vote(self):
+        # Agents do not vote: an open session is only described.
         text = narrate_world_congress(parse_world_congress_response(_IN_SESSION))
-        assert "IN SESSION" in text
-        assert "resolution_hash: -1311232414" in text
-        assert "Option 1 (A): +10 Strength" in text
-        assert "Option 2 (B): All players may condemn" in text
-        assert "[target_index 1] Zoroastrianism" in text
-        assert "1 vote=free, 2=4, 3=12, 4=24, 5=40" in text
-        assert "vote_world_congress" in text
-        assert "end_turn()" in text
-
-    def test_price_list_stops_at_the_first_unaffordable_price(self):
-        status = parse_world_congress_response(_IN_SESSION)
-        status.favor = 10
-        assert "1 vote=free, 2=4, 3=12" in narrate_world_congress(status)
-        assert "4=24" not in narrate_world_congress(status)
+        assert "in session" in text
+        assert "You cannot vote" in text
+        assert "World Religion" in text
+        assert "Option A: +10 Strength" in text
+        assert "vote_world_congress" not in text
+        assert "resolution_hash" not in text
 
     def test_outcome_and_votes_after_the_session(self):
         text = narrate_world_congress(parse_world_congress_response(_AFTER))
@@ -162,57 +157,111 @@ class TestNarrate:
         assert "->" not in text
 
 
-class _FakeConn:
-    """Answers the session check with a fixed line and counts the queries."""
-
-    def __init__(self, session_open: bool):
-        self.session_open = session_open
-        self.queries = 0
-
-    async def execute_write(self, lua, perspective=True):
-        self.queries += 1
-        return [f"WC_SESSION|{str(self.session_open).lower()}"]
-
-
 class _FakeGame:
-    def __init__(self, session, session_open=True):
-        self._wc_session = session
-        self.conn = _FakeConn(session_open)
+    """Stand-in for GameState with a fixed World Congress status."""
+
+    def __init__(self, status_lines, vote_result="Cast 1 vote(s)", submit="CONGRESS_SUBMITTED"):
+        self._status_lines = status_lines
+        self._vote_result = vote_result
+        self._submit = submit
+        self.votes: list[tuple[int, int, int, int]] = []
+        self.submits = 0
+        self._congress_due_turn = None
+        self._wc_auto_turn = None
+        self._wc_auto_submits = 0
+        self._diplo_auto_notes: list[str] = []
+        self._pending_end_turn = True
+        self._pending_end_turn_from = 55
+
+    async def get_world_congress(self):
+        return parse_world_congress_response(self._status_lines)
+
+    async def _vote_world_congress(self, resolution_hash, option, target_index, num_votes):
+        self.votes.append((resolution_hash, option, target_index, num_votes))
+        return self._vote_result
+
+    async def _submit_congress(self):
+        self.submits += 1
+        return self._submit
 
 
-def _block(gs, actions):
-    return asyncio.run(congress_command_block(gs, None, actions))
+class TestSessionDue:
+    """end_turn remembers the turn a session is held on, for the next report."""
+
+    def test_noted_on_the_session_turn(self):
+        gs = _FakeGame(_BEFORE)
+        asyncio.run(end_turn._note_congress_due(gs, 55))
+        assert gs._congress_due_turn == 55
+
+    def test_not_noted_on_other_turns(self):
+        for lines in (_AFTER, _IN_SESSION, []):
+            gs = _FakeGame(lines)
+            asyncio.run(end_turn._note_congress_due(gs, 55))
+            assert gs._congress_due_turn is None
 
 
-class TestCommandBlock:
-    """Only votes are accepted while a session waits for the seat."""
+class TestSessionOpenedForAnAgent:
+    """The fallback: default votes, submit, and a note for the turn report."""
 
-    def _session(self):
-        return CongressSession(turn=55, snapshot=None, threats=[])
+    def test_default_votes_then_submit(self):
+        gs = _FakeGame(_IN_SESSION)
+        assert asyncio.run(end_turn._auto_resolve_congress(gs, 55)) is None
+        assert gs.votes == [(-1311232414, 1, 0, 1), (1549938231, 1, 0, 1)]
+        assert gs.submits == 1
+        assert len(gs._diplo_auto_notes) == 2
+        assert "World Religion for option A on Eastern Orthodoxy" in gs._diplo_auto_notes[0]
 
-    def test_no_session_blocks_nothing(self):
-        gs = _FakeGame(None)
-        assert _block(gs, ["move_unit", "set_research"]) is None
-        assert gs.conn.queries == 0
+    def test_a_second_stage_is_submitted_without_voting_again(self):
+        gs = _FakeGame(_IN_SESSION)
+        asyncio.run(end_turn._auto_resolve_congress(gs, 55))
+        assert asyncio.run(end_turn._auto_resolve_congress(gs, 55)) is None
+        assert len(gs.votes) == 2
+        assert gs.submits == 2
 
-    def test_votes_pass_without_asking_the_game(self):
-        gs = _FakeGame(self._session())
-        assert _block(gs, ["vote_world_congress", "vote_world_congress"]) is None
-        assert gs.conn.queries == 0
+    def test_gives_up_after_three_submits(self):
+        gs = _FakeGame(_IN_SESSION)
+        for _ in range(3):
+            assert asyncio.run(end_turn._auto_resolve_congress(gs, 55)) is None
+        message = asyncio.run(end_turn._auto_resolve_congress(gs, 55))
+        assert message is not None and "did not close" in message
+        assert gs.submits == 3
+        assert gs._pending_end_turn is False
 
-    def test_other_commands_refuse_the_whole_batch(self):
-        gs = _FakeGame(self._session())
-        message = _block(gs, ["vote_world_congress", "move_unit", "set_research"])
-        assert message is not None and message.startswith("Error:")
-        assert "move_unit, set_research refused" in message
-        assert "Nothing was executed" in message
-        assert gs._wc_session is not None
+    def test_a_refused_submit_is_reported(self):
+        gs = _FakeGame(_IN_SESSION, submit="Error: NOT_IN_SESSION|x")
+        message = asyncio.run(end_turn._auto_resolve_congress(gs, 55))
+        assert message is not None and "could not be closed" in message
 
-    def test_a_session_that_closed_elsewhere_is_cleared(self):
-        # A save reloaded mid-session leaves the remembered session behind.
-        gs = _FakeGame(self._session(), session_open=False)
-        assert _block(gs, ["move_unit"]) is None
-        assert gs._wc_session is None
+    def test_the_count_starts_again_on_a_new_turn(self):
+        gs = _FakeGame(_IN_SESSION)
+        for _ in range(3):
+            asyncio.run(end_turn._auto_resolve_congress(gs, 55))
+        assert asyncio.run(end_turn._auto_resolve_congress(gs, 75)) is None
+
+
+class TestOutcomeInTheTurnReport:
+    def test_nothing_without_a_session(self):
+        gs = _FakeGame(_AFTER)
+        assert asyncio.run(end_turn._congress_outcome_events(gs)) == []
+
+    def test_outcome_after_the_session(self):
+        gs = _FakeGame(_AFTER)
+        gs._congress_due_turn = 55
+        events = asyncio.run(end_turn._congress_outcome_events(gs))
+        messages = [e.message for e in events]
+        assert "the session was held" in messages[0]
+        assert messages[1].startswith(
+            "World Congress: World Religion passed as option A (Eastern Orthodoxy):"
+        )
+        # Reported once.
+        assert gs._congress_due_turn is None
+        assert asyncio.run(end_turn._congress_outcome_events(gs)) == []
+
+    def test_held_back_until_the_session_has_happened(self):
+        gs = _FakeGame(_BEFORE)
+        gs._congress_due_turn = 55
+        assert asyncio.run(end_turn._congress_outcome_events(gs)) == []
+        assert gs._congress_due_turn == 55
 
 
 class TestBuilders:

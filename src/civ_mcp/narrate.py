@@ -1056,69 +1056,44 @@ def narrate_trade_destinations(dests: list[lq.TradeDestination]) -> str:
     return "\n".join(lines)
 
 
-def _congress_vote_costs(status: lq.WorldCongressStatus) -> str:
-    """The favor price list, e.g. "1 vote=free, 2=4, 3=12".
-
-    ``favor_costs[v - 1]`` is the total favor for v votes on one resolution.
-    The list stops at the first price the player cannot pay.
-    """
-    entries: list[str] = []
-    for i, cost in enumerate(status.favor_costs):
-        votes = i + 1
-        entries.append("1 vote=free" if votes == 1 else f"{votes}={cost}")
-        if cost > status.favor:
-            break
-    return ", ".join(entries) if entries else "unknown"
-
-
 def narrate_world_congress(status: lq.WorldCongressStatus) -> str:
     lines = []
 
+    # Agents cannot vote (see the World Congress notes in end_turn.py): the
+    # section says when the session is and what it decided.
     if status.is_in_session:
-        lines.append("World Congress: IN SESSION, waiting for your votes")
         lines.append(
-            f"Favor: {status.favor} | Total favor for N votes on one resolution: "
-            f"{_congress_vote_costs(status)}"
+            "World Congress: in session. You cannot vote; the session is "
+            "closed automatically when you call end_turn()."
+        )
+    # The engine's counter is one lower than the number the game's own
+    # button shows; 0 means the session opens when this turn ends.
+    elif status.turns_until_next > 0:
+        lines.append(
+            f"World Congress: next session in {status.turns_until_next + 1} turns"
+        )
+    elif status.turns_until_next == 0:
+        lines.append(
+            "World Congress: the session is held at the end of this turn, "
+            "after all players have moved. You cannot vote: the game's "
+            "built-in AI casts your civ's votes and may spend your favor on "
+            "them (favor spent on a vote that loses is refunded). The "
+            "resolutions are not known in advance; the outcome is listed "
+            "here next turn."
         )
     else:
-        # The engine's counter is one lower than the number the game's own
-        # button shows; 0 means the session opens when this turn ends.
-        if status.turns_until_next > 0:
-            lines.append(
-                f"World Congress: next session in {status.turns_until_next + 1} turns"
-            )
-        elif status.turns_until_next == 0:
-            lines.append(
-                "World Congress: the session opens when you end this turn. The "
-                "resolutions are not known before that: end_turn() will show "
-                "them and wait for your votes."
-            )
-        else:
-            lines.append("World Congress: no session scheduled")
-        lines.append(f"Favor: {status.favor}")
+        lines.append("World Congress: no session scheduled")
+    lines.append(f"Favor: {status.favor}")
 
     if status.resolutions and status.is_in_session:
-        for r in status.resolutions:
-            lines.append("")
-            lines.append(f"Resolution: {r.name} (resolution_hash: {r.resolution_hash})")
-            if r.effect_a:
-                lines.append(f"  Option 1 (A): {r.effect_a}")
-            if r.effect_b:
-                lines.append(f"  Option 2 (B): {r.effect_b}")
-            if r.possible_targets:
-                tgt_strs = []
-                for t in r.possible_targets:
-                    tid, _, tname = t.partition(":")
-                    tgt_strs.append(f"[target_index {tid}] {tname}")
-                lines.append(f"  Targets: {', '.join(tgt_strs)}")
         lines.append("")
-        lines.append(
-            "Vote on each resolution with execute_commands, for example "
-            '{"action": "vote_world_congress", "params": {"resolution_hash": '
-            f"{status.resolutions[0].resolution_hash}, "
-            '"option": 1, "target_index": 0, "num_votes": 1}}, '
-            "then call end_turn() to submit."
-        )
+        lines.append("Resolutions being voted on:")
+        for r in status.resolutions:
+            lines.append(f"  {r.name}")
+            if r.effect_a:
+                lines.append(f"    Option A: {r.effect_a}")
+            if r.effect_b:
+                lines.append(f"    Option B: {r.effect_b}")
     elif status.resolutions:
         lines.append("")
         lines.append("Resolutions in effect:")

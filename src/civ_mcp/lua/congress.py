@@ -2,11 +2,13 @@
 
 How a session runs (live-verified 2026-12-05, see "World Congress" in
 docs/engine-and-project-notes.md): the resolutions do not exist until the
-session opens, which happens after the seat has ended its turn and the
-built-in AI players have moved. The engine then re-activates the same turn
-for the local player and waits for its votes. So voting is interactive:
-``end_turn`` reports the open session, the agent votes with
-``vote_world_congress`` and calls ``end_turn`` again to submit.
+session opens, which happens after the last managed player has ended its turn
+and the built-in AI players have moved. The engine then re-activates the same
+turn for the local player and waits for its votes; everyone else is voted for
+by the built-in AI. Only one player can really vote, so the handoff makes the
+human the local player by then (handoff_return_to_human.lua) and the agents
+only read the outcome. The vote and submit builders remain as the fallback for a session
+that opens for an agent seat anyway.
 """
 
 from __future__ import annotations
