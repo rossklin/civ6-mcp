@@ -771,7 +771,7 @@ _INSTRUCTIONS = (
     "If the human asked you directly to play the game, you are the Manager. "
     "Call get_manager_reference to get the relevant instructions. "
     "If the manager assigned you a seat token and asked you to play a single turn, "
-    "you are a turn agent. Call get_agent_reference to get the relevant instructions. "
+    "you are a turn agent. Call get_turn_agent_reference to get the relevant instructions. "
 )
 
 mcp = FastMCP(
