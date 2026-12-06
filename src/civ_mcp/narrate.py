@@ -379,45 +379,43 @@ def narrate_units(
 def narrate_builder_tasks(
     tasks: list[lq.BuilderTask], builders: list[lq.BuilderInfo]
 ) -> str:
-    if not builders:
-        return "No builders with charges available."
-    idle = [b for b in builders if b.moves > 0]
-    lines = [f"({len(tasks)} tasks, {len(idle)} idle builders)"]
-    lines.append("")
-    lines.append(
-        "NOTE: Tasks suggest improvements based on terrain/resources but do NOT check "
-        "all indirect tech prerequisites. For example: building a Mine on a hill with "
-        "Jungle requires Bronze Working (to clear jungle) plus Mining (to build the mine). "
-        "Similarly, harvesting a resource before improving may require specific techs. "
-        "Verify tech requirements before committing builder charges."
-    )
-    if not tasks:
-        lines.append("")
-        lines.append("No tiles need improvement in your territory.")
-        lines.append("")
-        _append_builder_list(lines, builders)
-        return "\n".join(lines)
-
-    # Sort by distance so nearest tasks come first
-    for t in sorted(tasks, key=lambda t: t.distance):
-        if t.resource_class == "pillaged":
-            action = f"repair {t.resource}"
-        else:
-            imp_label = t.improvement.replace("IMPROVEMENT_", "")
-            suffix = ""
-            if t.resource_class == "luxury":
-                suffix = "+"
-            elif t.resource_class == "strategic":
-                suffix = "*"
-            res_prefix = f"{t.resource}{suffix} — " if t.resource else ""
-            action = f"{res_prefix}build {imp_label}"
-
+    def task_line(t: lq.BuilderTask, action: str) -> str:
         builder_str = ""
         if t.nearest_builder_id >= 0:
             builder_str = f" — nearest builder id:{t.nearest_builder_id}, {t.distance} tile{'s' if t.distance != 1 else ''}"
+        return f"  ({t.x},{t.y}): {action} [city: {t.city_name}]{builder_str}"
+
+    # Nearest tasks first.
+    repairs = sorted((t for t in tasks if t.pillaged), key=lambda t: t.distance)
+    recommended = sorted(
+        (t for t in tasks if not t.pillaged), key=lambda t: t.distance
+    )
+    lines: list[str] = []
+    if repairs:
+        # The game does not recommend repairs, so these come from the tiles.
         lines.append(
-            f"  ({t.x},{t.y}): {action} [city: {t.city_name}]{builder_str}"
+            f"PILLAGED IMPROVEMENTS ({len(repairs)}) — repair with a builder on the"
+            " tile: unit_action UNITOPERATION_REPAIR"
         )
+        for t in repairs:
+            lines.append(task_line(t, f"Pillaged {t.message} ({t.improvement})"))
+        lines.append("")
+    if not builders:
+        lines.append("No builders with charges available.")
+        return "\n".join(lines)
+
+    idle = [b for b in builders if b.moves > 0]
+    lines.append(f"({len(recommended)} recommendations, {len(idle)} idle builders)")
+    lines.append("")
+    lines.append(
+        "These are the game's own recommendations, the ones it marks on the map "
+        "when a builder is selected: up to three per city."
+    )
+    if not recommended:
+        lines.append("")
+        lines.append("The game recommends no improvements right now.")
+    for t in recommended:
+        lines.append(task_line(t, f"{t.message} ({t.improvement})"))
 
     lines.append("")
     _append_builder_list(lines, builders)

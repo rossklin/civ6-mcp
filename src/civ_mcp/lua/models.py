@@ -1110,12 +1110,16 @@ class ReligionStatus:
 
 @dataclass
 class BuilderTask:
-    priority: str  # "urgent", "high", "normal"
+    """A builder task (builder_tasks.lua): one of the game's own improvement
+    recommendations, or a pillaged improvement of ours to repair."""
+
     x: int
     y: int
+    # Recommendation: the UI's tooltip text, "Recommended Improvement: Quarry".
+    # Pillaged improvement: its name, "Quarry".
+    message: str
     improvement: str  # e.g. "IMPROVEMENT_MINE"
-    resource: str  # e.g. "IRON", "" for non-resource tiles
-    resource_class: str  # "strategic", "luxury", "bonus", "pillaged", ""
+    pillaged: bool  # True for a pillaged improvement to repair
     city_name: str
     nearest_builder_id: int = -1
     distance: int = 999

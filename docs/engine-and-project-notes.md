@@ -579,6 +579,17 @@ The fix is a per-tool annotation, with a hard ceiling of 500,000 characters:
 
 `Cities.GetPlotPurchaseCity(plot)` returns the city a tile belongs to, or nil for an unowned tile. The native plot tooltip uses it (`PlotToolTip.lua`). Verified from InGame at T85 on 2026-11-30 for our own tiles and for foreign tiles, including cities still in fog. Only that city can place a district on the tile. Distance to the nearest city centre is not a substitute: the horses at (17,17) are nearer Coba's scan but belong to Uxmal. The map lines (`tile_describe.lua`) and the builder tasks query (`units.py`) both use this call.
 
+### Builder improvement recommendations
+
+Verified at T86 on 2026-12-06 (InGame). `city:GetCityAI():GetImprovementRecommendationsForBuilder(unit:GetComponentID())` returns the recommendations the game shows as map icons when a builder is selected (`WorldViewIconsManager.lua`, `AddImprovementRecommendationsForCity`). Each entry is `{ImprovementLocation = plot index, ImprovementHash, ImprovementScore}`; the UI tooltip is `Locale.Lookup("LOC_TOOLTIP_IMPROVEMENT_RECOMMENDATION", improvementInfo.Name)`.
+
+- Three entries per city. The UI only asks for the city whose territory the builder stands in, but the call answers for any of our cities, and two builders in different places got identical lists, so the builder's position does not matter. The call does need a builder unit.
+- The entries respect tech requirements and resource visibility. The earlier hand-written scan suggested Lumber Mills before Construction and named an unrevealed Niter tile; the engine did neither.
+- The list does not include repairs. Verified at T91 to T93: a pillaged Farm and a pillaged Quarry in Coba's territory were never listed, with an enemy unit on the tile, with enemies two tiles away and with the nearest enemy three tiles from the city, and with a builder standing in the city. The native UI showed no repair icon either.
+- A volcanic eruption changed a recommendation from Farm to Mine on a flat volcanic-soil tile, so the list follows the current tile state.
+
+The Builder Tasks section (`builder_tasks.lua`) is built from this call. The score is not shown, as the game's UI does not show it either. Pillaged improvements are found separately by reading `plot:IsImprovementPillaged()` on our own plots, and are listed whether or not we have a builder.
+
 ### Religions and their beliefs
 
 Verified from InGame at T85 on 2026-12-02. `Game.GetReligion():GetReligions()` returns one entry per founded religion with `Religion` (a `GameInfo.Religions` index), `Founder` (player id) and `Beliefs` (a list of `GameInfo.Beliefs` indices). The game's `ReligionScreen.lua` reads the same table. Pantheons were not in the list, although that screen guards against them with `GameInfo.Religions[...].Pantheon`; a player's pantheon comes from `Players[p]:GetReligion():GetPantheon()`.
