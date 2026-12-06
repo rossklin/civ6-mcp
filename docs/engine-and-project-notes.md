@@ -115,6 +115,16 @@ Verified at T53 on 2026-12-04 (our Apostle against a Russian Apostle, at peace).
 - The feedback labels those pressure floaters with whatever unit stands on the city tile (`-250 Eastern Orthodoxy at (8,8) [your Warrior]`), although they belong to the city. Not fixed.
 - `move_unit` always carries the `ATTACK` modifier, so moving a religious unit onto a foreign religious unit's tile would start the same fight. `build_move_unit.lua` refuses that move and points to `attack_unit` (seen live at T54).
 
+### Unit promotions, level and experience
+
+Verified at T57 on 2026-12-06 (Sumeria), from InGame. Used by `units.lua` and `foreign_units.lua`.
+
+- `unit:GetExperience():GetPromotions()` returns the promotions a unit has, as indices into `GameInfo.UnitPromotions`, for `ipairs`. The unit panel reads them the same way (`UnitPanel.lua`, `ReadUnitData`).
+- Religious units are covered by the same call: an Apostle returned `PROMOTION_ORATOR`.
+- `GetLevel()` starts at 1 and was the number of promotions plus one for the military units seen (an Archer and a War-Cart with one promotion each were level 2). `GetExperiencePoints()` and `GetExperienceForNextLevel()` gave 17/45 and 15/45 for them, and 15/15 for a Warrior with a promotion on offer.
+- Religious units earn no experience, so the Units section shows level and XP only for units with combat or ranged strength.
+- The call works on foreign units too (a Russian Apostle, Scouts and an Archer each reported one promotion). The game itself shows only the count for them, as the number on the unit's flag (`UnitFlagManager.lua`, `UpdatePromotions`), so the Foreign Units section shows `promotions:N` and not which ones.
+
 ### `PlayersVisibility:IsUnitVisible` exists only in InGame
 
 Verified at T85 on 2026-12-02. `PlayersVisibility[me]:IsUnitVisible(unit)` is a function in InGame and nil in GameCore. The game's UI uses it together with tile visibility to decide whether to show a foreign unit (`MapSearchPanel.lua`, `WorldInput.lua`). In the test game it agreed with tile visibility for all 37 foreign units; no stealth unit was present, so the filtering of an unseen unit is not yet observed.

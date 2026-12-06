@@ -14,7 +14,7 @@
 -- Output: one header line per owner with the relation to us, then one line
 -- per unit, nearest to our cities first:
 --   Rome (P3) - AT WAR
---     UNIT_SWORDSMAN at (12,8) HP 80/100 CS:35 - 3 tiles from Coba
+--     UNIT_SWORDSMAN at (12,8) HP 80/100 CS:35 promotions:1 - 3 tiles from Coba
 -- or the single line "No foreign units in view."
 -- A failed lookup prints a WARN: line instead of being skipped silently.
 
@@ -89,6 +89,18 @@ for pid = 0, 63 do
                     if rs > 0 then line = line .. " RS:" .. rs .. " range:" .. (info.Range or 0) end
                     if rel > 0 then line = line .. " religious:" .. rel end
                     if cs <= 0 and rs <= 0 and rel <= 0 then line = line .. " (no combat strength)" end
+                    -- Number of promotions: all the game shows for a foreign
+                    -- unit (the number on its flag, UnitFlagManager.lua
+                    -- UpdatePromotions). Which promotions is not shown.
+                    local okPromo, errPromo = pcall(function()
+                        local exp = u:GetExperience()
+                        if exp == nil then return end
+                        local n = #exp:GetPromotions()
+                        if n > 0 then line = line .. " promotions:" .. n end
+                    end)
+                    if not okPromo then
+                        print("WARN: could not read promotions of a unit of player " .. pid .. ": " .. tostring(errPromo))
+                    end
                     local cName, cDist = nearestCity(x, y)
                     if cName then
                         line = line .. " - " .. cDist .. " tiles from " .. cName

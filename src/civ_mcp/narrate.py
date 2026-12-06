@@ -279,6 +279,13 @@ def narrate_units(
         if u.religion:
             short = u.religion.replace("RELIGION_", "")
             religion_flag = f" [{short}]"
+        # Level and XP only for units that fight (the game reports a level
+        # for every unit, but only these earn experience).
+        xp_flag = ""
+        if u.level is not None and (u.combat_strength > 0 or u.ranged_strength > 0):
+            xp_flag = (
+                f" level:{u.level} xp:{u.experience}/{u.experience_for_next_level}"
+            )
         promo_flag = " **CAN PROMOTE**" if u.available_promotions else ""
         upgrade_flag = ""
         if u.can_upgrade:
@@ -290,7 +297,7 @@ def narrate_units(
         )
         lines.append(
             f"  {u.name} ({u.unit_type}) at ({u.x},{u.y}) —{strength} "
-            f"moves {moves_disp}{charges}{religion_flag}{status}{route_flag}{queued_flag}{levy_flag}{promo_flag}{upgrade_flag} "
+            f"moves {moves_disp}{charges}{xp_flag}{religion_flag}{status}{route_flag}{queued_flag}{levy_flag}{promo_flag}{upgrade_flag} "
             f"[id:{u.unit_id}]"
         )
         if u.formation_linked_to is not None:
@@ -302,6 +309,10 @@ def narrate_units(
         if u.targets:
             for t in u.targets:
                 lines.append(_format_attack_target(t))
+        for p in u.promotions:
+            lines.append(
+                f"    >> HAS PROMOTION: {p.name} ({p.promotion_type}) — {p.description}"
+            )
         if u.available_promotions:
             for p in u.available_promotions:
                 lines.append(

@@ -349,6 +349,47 @@ class TestCityStateOps:
         assert "at (12,10) — religious:110 moves 4/4" in text
         assert text.count("religious:") == 1
 
+    def test_promotions_level_and_xp_are_shown(self):
+        from civ_mcp.lua.units import parse_units_response
+
+        archer = (
+            "2359302|Archer|UNIT_ARCHER|3,5|2/2|100/100|15|25|0||"
+            "PROMOTION_ARROW_STORM~Arrow Storm~+7 Ranged Strength vs. land units."
+            "|0||0||||||2~47~45|"
+            "PROMOTION_VOLLEY~Volley~+5 Ranged Strength vs. land units."
+            ";PROMOTION_GARRISON~Garrison~+10 Strength when in a district."
+        )
+        # An Apostle has a promotion but earns no experience
+        apostle = (
+            "2228243|Apostle|UNIT_APOSTLE|12,10|4/4|100/100|0|0|5||0|0||0||"
+            "RELIGION_ZOROASTRIANISM|||110|1~0~15|"
+            "PROMOTION_ORATOR~Orator~+2 spread charges."
+        )
+        # A reply without the two new columns (older Lua)
+        warrior = "131073|Warrior|UNIT_WARRIOR|8,8|2/2|100/100|20|0|0||0|0||0|||||0"
+        units = parse_units_response([archer, apostle, warrior])
+        assert [p.promotion_type for p in units[0].promotions] == [
+            "PROMOTION_VOLLEY",
+            "PROMOTION_GARRISON",
+        ]
+        assert (units[0].level, units[0].experience) == (2, 47)
+        assert units[0].experience_for_next_level == 45
+        assert len(units[0].available_promotions) == 1
+        assert units[1].promotions[0].name == "Orator"
+        assert units[2].promotions == [] and units[2].level is None
+        text = nr.narrate_units(units)
+        assert "moves 2/2 level:2 xp:47/45 **CAN PROMOTE**" in text
+        assert (
+            "    >> HAS PROMOTION: Volley (PROMOTION_VOLLEY) — "
+            "+5 Ranged Strength vs. land units."
+        ) in text
+        assert "HAS PROMOTION: Orator (PROMOTION_ORATOR) — +2 spread charges." in text
+        assert text.count("HAS PROMOTION") == 3
+        # Level and XP only on the unit that fights
+        assert text.count("level:") == 1
+        # Owned promotions come before the ones on offer
+        assert text.index("HAS PROMOTION: Garrison") < text.index("CAN PROMOTE: Arrow")
+
 
 class TestForeignUnitsSection:
     def test_section_follows_units(self):

@@ -305,6 +305,13 @@ class UnitInfo:
     religious_strength: int = 0
     build_charges: int = 0
     available_promotions: list[PromotionOption] = field(default_factory=list)
+    # Promotions the unit already has
+    promotions: list[PromotionOption] = field(default_factory=list)
+    # Experience level (1 = no level gained), XP and the XP at which the next
+    # promotion becomes available. None when the game did not report them.
+    level: int | None = None
+    experience: int | None = None
+    experience_for_next_level: int | None = None
     can_upgrade: bool = False
     upgrade_target: str = ""
     upgrade_cost: int = 0

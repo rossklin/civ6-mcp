@@ -708,6 +708,24 @@ def _parse_attack_target(token: str) -> AttackTarget:
     return AttackTarget(unit_type=token, x=0, y=0)
 
 
+def _parse_promotions(raw: str) -> list[PromotionOption]:
+    """Parse a ``TYPE~Name~Description;...`` column of a units.lua line."""
+    promotions: list[PromotionOption] = []
+    if not raw or raw == "0":
+        return promotions
+    for token in raw.split(";"):
+        if not token:
+            continue
+        f = token.split("~")
+        if len(f) >= 3:
+            promotions.append(
+                PromotionOption(promotion_type=f[0], name=f[1], description=f[2])
+            )
+        else:
+            log.warning("bad promotion token in units reply: %r", token)
+    return promotions
+
+
 def parse_units_response(lines: list[str]) -> list[UnitInfo]:
     units = []
     # Pass 1: collect FORMATION| and UACTION| lines first (they appear after
@@ -745,7 +763,7 @@ def parse_units_response(lines: list[str]) -> list[UnitInfo]:
                     )
                 )
     # Pass 2: parse unit lines with formation lookup
-    # Line format: id|name|type|x,y|moves/max|hp/max|cs|rs|charges|targets|promo|canUp|upName|upCost|imps|religion|queuedX,queuedY|levy|religiousStrength
+    # Line format: id|name|type|x,y|moves/max|hp/max|cs|rs|charges|targets|promo|canUp|upName|upCost|imps|religion|queuedX,queuedY|levy|religiousStrength|level~xp~xpNext|ownedPromos
     for line in lines:
         if line.startswith(("FORMATION|", "UACTION|")):
             continue
@@ -764,21 +782,19 @@ def parse_units_response(lines: list[str]) -> list[UnitInfo]:
             if targets_raw
             else []
         )
-        promos_raw = parts[10] if len(parts) > 10 else ""
-        available_promotions: list[PromotionOption] = []
-        if promos_raw and promos_raw != "0":
-            for pt in promos_raw.split(";"):
-                if not pt:
-                    continue
-                f = pt.split("~")
-                if len(f) >= 3:
-                    available_promotions.append(
-                        PromotionOption(
-                            promotion_type=f[0],
-                            name=f[1],
-                            description=f[2],
-                        )
-                    )
+        available_promotions = _parse_promotions(parts[10] if len(parts) > 10 else "")
+        # parts[19]: "level~xp~xpForNextLevel"; parts[20]: promotions the
+        # unit already has, in the format of parts[10]
+        level = experience = experience_for_next_level = None
+        if len(parts) > 19 and parts[19]:
+            try:
+                level, experience, experience_for_next_level = (
+                    int(float(v)) for v in parts[19].split("~")
+                )
+            except ValueError:
+                log.warning("bad experience for unit %s: %r", parts[0], parts[19])
+                level = experience = experience_for_next_level = None
+        promotions = _parse_promotions(parts[20] if len(parts) > 20 else "")
         can_upgrade = parts[11] == "1" if len(parts) > 11 else False
         upgrade_target = parts[12] if len(parts) > 12 else ""
         upgrade_cost = int(parts[13]) if len(parts) > 13 and parts[13].isdigit() else 0
@@ -832,6 +848,10 @@ def parse_units_response(lines: list[str]) -> list[UnitInfo]:
                 build_charges=charges,
                 targets=targets,
                 available_promotions=available_promotions,
+                promotions=promotions,
+                level=level,
+                experience=experience,
+                experience_for_next_level=experience_for_next_level,
                 can_upgrade=can_upgrade,
                 upgrade_target=upgrade_target,
                 upgrade_cost=upgrade_cost,

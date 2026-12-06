@@ -33,6 +33,26 @@
 __LUA_OCCUPANCY_CLASS__
 local id = Game.GetLocalPlayer()
 local tileUnits = {}
+-- Localized game text made safe for the pipe-delimited reply: markup tags
+-- ([ICON_..], [NEWLINE], ...) and the token delimiters are removed.
+-- Locale.Lookup raises on nil, and a promotion row can lack a Description.
+local function promoText(rawKey)
+    if rawKey == nil then return "" end
+    local t = tostring(Locale.Lookup(rawKey))
+    t = t:gsub("%b[]", " "):gsub("[|;~]", " "):gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+    return t
+end
+-- "TYPE~Name~Description" for a GameInfo.UnitPromotions index, used for both
+-- the promotions a unit has and the ones it can take. nil (with a trace
+-- line) when the index has no row.
+local function promoToken(pidx)
+    local pinfo = GameInfo.UnitPromotions[pidx]
+    if pinfo == nil then
+        print("MCP_TRACE|units|no UnitPromotions row for " .. tostring(pidx))
+        return nil
+    end
+    return pinfo.UnitPromotionType .. "~" .. promoText(pinfo.Name) .. "~" .. promoText(pinfo.Description)
+end
 for i, u in Players[id]:GetUnits():Members() do
     local x, y = u:GetX(), u:GetY()
     if x ~= -9999 then
@@ -341,12 +361,8 @@ for i, u in Players[id]:GetUnits():Members() do
                                 if idxs then
                                     local parts = {}
                                     for _, pidx in pairs(idxs) do
-                                        local pinfo = GameInfo.UnitPromotions[pidx]
-                                        if pinfo then
-                                            local pn = Locale.Lookup(pinfo.Name):gsub("[|;~]", " "):gsub("\\n", " ")
-                                            local pd = Locale.Lookup(pinfo.Description):gsub("[|;~]", " "):gsub("\\n", " ")
-                                            table.insert(parts, pinfo.UnitPromotionType .. "~" .. pn .. "~" .. pd)
-                                        end
+                                        local tok = promoToken(pidx)
+                                        if tok then table.insert(parts, tok) end
                                     end
                                     if #parts > 0 then promo = table.concat(parts, ";") end
                                 end
@@ -355,6 +371,25 @@ for i, u in Players[id]:GetUnits():Members() do
                     end
                 end
             end
+        end
+        -- Level, experience and the promotions the unit already has - the
+        -- same calls the unit panel uses (UnitPanel.lua ReadUnitData).
+        -- xpInfo is "level~xp~xpForNextLevel"; owned uses the format of the
+        -- available promotions above.
+        local xpInfo, owned = "", ""
+        local okOwn, errOwn = pcall(function()
+            local exp = u:GetExperience()
+            if exp == nil then return end
+            xpInfo = exp:GetLevel() .. "~" .. exp:GetExperiencePoints() .. "~" .. exp:GetExperienceForNextLevel()
+            local parts = {}
+            for _, pidx in ipairs(exp:GetPromotions()) do
+                local tok = promoToken(pidx)
+                if tok then table.insert(parts, tok) end
+            end
+            owned = table.concat(parts, ";")
+        end)
+        if not okOwn then
+            print("MCP_TRACE|units|experience lookup failed for unit " .. uid .. ": " .. tostring(errOwn):gsub("|", "/"))
         end
         -- Upgrade info (InGame only: CanStartCommand)
         local canUp, upName, upCost = "0", "", "0"
@@ -467,7 +502,7 @@ for i, u in Players[id]:GetUnits():Members() do
         elseif not okRS then
             print("MCP_TRACE|units|GetReligiousStrength failed: " .. tostring(liveRS))
         end
-        print(uid .. "|" .. nm .. "|" .. ut .. "|" .. x .. "," .. y .. "|" .. u:GetMovesRemaining() .. "/" .. u:GetMaxMoves() .. "|" .. (u:GetMaxDamage() - u:GetDamage()) .. "/" .. u:GetMaxDamage() .. "|" .. cs .. "|" .. rs .. "|" .. charges .. "|" .. targets .. "|" .. promo .. "|" .. canUp .. "|" .. upName .. "|" .. upCost .. "|" .. validImps .. "|" .. relName .. "|" .. queued .. "|" .. levied .. "|" .. relStr)
+        print(uid .. "|" .. nm .. "|" .. ut .. "|" .. x .. "," .. y .. "|" .. u:GetMovesRemaining() .. "/" .. u:GetMaxMoves() .. "|" .. (u:GetMaxDamage() - u:GetDamage()) .. "/" .. u:GetMaxDamage() .. "|" .. cs .. "|" .. rs .. "|" .. charges .. "|" .. targets .. "|" .. promo .. "|" .. canUp .. "|" .. upName .. "|" .. upCost .. "|" .. validImps .. "|" .. relName .. "|" .. queued .. "|" .. levied .. "|" .. relStr .. "|" .. xpInfo .. "|" .. owned)
         -- Track tile occupancy + formation state (checked via game API, not heuristic)
         local key = x .. "," .. y
         if not tileUnits[key] then tileUnits[key] = {} end
