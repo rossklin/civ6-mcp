@@ -768,13 +768,10 @@ async def lifespan(server: FastMCP) -> AsyncIterator[AppContext]:
 
 _INSTRUCTIONS = (
     "Read game state and issue commands to a running Civ 6 game. "
-    "Call get_agent_reference first to orient yourself. "
-    "The game tools need a seat_token: claim_seat returns one, and a sub "
-    "agent gets it from its manager. "
-    "Then call wait_for_turn to block until your turn has started. "
-    "Only after wait_for_turn reports that it is your turn, call "
-    "get_full_game_state to get the info needed to make decisions; "
-    "called earlier it is refused."
+    "If the human asked you directly to play the game, you are the Manager. "
+    "Call get_manager_reference to get the relevant instructions. "
+    "If the manager assigned you a seat token and asked you to play a single turn, "
+    "you are a turn agent. Call get_agent_reference to get the relevant instructions. "
 )
 
 mcp = FastMCP(
@@ -976,6 +973,15 @@ def _load_instructions() -> str:
     if path.is_file():
         return path.read_text(encoding="utf-8")
     log.warning("INSTRUCTIONS.md not found; server instructions will be empty.")
+    return ""
+
+def _load_manager_instructions() -> str:
+    """Load INSTRUCTIONS_MANAGER.md (the packaged manager reference) for the manager.
+    """
+    path = Path(__file__).resolve().parent / "INSTRUCTIONS_MANAGER.md"
+    if path.is_file():
+        return path.read_text(encoding="utf-8")
+    log.warning("INSTRUCTIONS_MANAGER.md not found; server instructions will be empty.")
     return ""
 
 # ---------------------------------------------------------------------------
@@ -2424,11 +2430,18 @@ async def _logged(
         annotations={"readOnlyHint": True},
         meta={"anthropic/maxResultSizeChars": 500000},
 )
-async def get_agent_reference(ctx: Context) -> str:
-    """Get the agent reference instructions.
+async def get_turn_agent_reference(ctx: Context) -> str:
+    """Get the turn agent reference instructions.
     Describes the game rules, game concepts and how to use the other tools.
     """
     return _load_instructions()
+
+@mcp.tool(annotations={"readOnlyHint": True})
+async def get_manager_reference(ctx: Context) -> str:
+    """Get the manager instructions.
+    Describes how to manage turn agents to play the game.
+    """
+    return _load_manager_instructions()
 
 # ---------------------------------------------------------------------------
 # Unified tools — get_full_game_state and execute_commands
@@ -3164,7 +3177,7 @@ async def claim_seat(ctx: Context, player_id: int) -> str:
 
     The game tools take the token as their seat_token parameter and act for
     the seat it belongs to, so whoever holds the token plays the civ. A manager
-    agent claims the seat and gives the token to the sub agent playing it. You
+    agent claims the seat and gives the token to the turn agent playing it. You
     can claim several seats; each has its own token.
 
     get_full_game_state and the write tools work only during the seat's own

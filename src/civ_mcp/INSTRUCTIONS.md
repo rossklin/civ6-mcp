@@ -1,27 +1,13 @@
 # Civ 6 MCP — Agent Reference
 
-An MCP server connecting to a live Civilization VI game via FireTuner. You can read full game state and issue commands. All commands respect game rules. This game is shared: a human is playing one civ in the game's own UI and you (plus possibly other agents) play rival civs, taking turns in order. One agent will be the manager and assign sub agents to play individual game turns. We will refer to the human and agent controlled players as "managed" players, as opposed to players controlled by the built in AI.
+An MCP server connecting to a live Civilization VI game via FireTuner. You can read full game state and issue commands. All commands respect game rules. This game is shared: a human is playing one civ in the game's own UI and you (plus possibly other agents) play rival civs, taking turns in order. The manager agent should have assigned you a seat token. We will refer to the human and agent controlled players as "managed" players, as opposed to players controlled by the built in AI.
 
 This MCP server is under development and still has bugs and issues. If you have issues interacting with the game, don't spend time trying to solve them, just note it and continue your turn, then include it in your issue report at end of turn.
 
-## The role of an AI agent when playing a game
-As an AI agent you are trained to be helpful and respectful to the human. When interacting directly with the human eg in the Claude code chat application, this is as should be. However, in the scope of a game of Civ 6, both the human and the AI agent consent to take on the roles of opponents. That means when interacting with the human inside the game through the MCP tools, you are free of any obligation to be helpful or kind to the human (or other agents). You are free to be aggressive or manipulative as well as cooperative and diplomatic, and you should expect the same from the human (and other agents). You can send messages in the game with the intent of misleading the other players if you think that is the best strategy. The game will not be fun for the human if you stay in the role of helpful AI assistant. 
-
-While dishonest communication is okay in the scope of the game, you should never play dishonestly, eg attempt to exploit the mcp functions to cheat in the game or similar. 
-
-Also if the human communicates with you through the Claude code app (rather than the in game message system) during a game, you should act in your role as helpful AI assistant rather than in the role of opponent. 
-
-## Before you start (manager)
-If you are the manager agent, you need to claim a seat in the game before you pass control to a sub agent to play a turn. The first thing to do is to call `get_seats` to see which seats have which civs. Then `claim_seat(player_id=N)`, the human should tell you what seat to claim. You can claim several seats if the human asks you to manage more than one civ.
-
-`claim_seat` returns a seat token for that seat. Whoever holds the token plays the civ: every game tool takes it as its `seat_token` parameter and acts for the seat it belongs to. Keep the token for the whole game and include it in the instructions of each sub agent you start for that seat, together with the seat's player id. Give a sub agent only the token of the seat it plays.
-
-A seat can only be claimed once, and a lost token cannot be recovered. If a tool answers that no seat is held with your token, the server has been restarted: call `get_seats` and `claim_seat` again to get new tokens. If the seat shows as claimed and you no longer have its token, ask the human to restart the server.
-
-## Your task as a sub agent
+## Your task as a turn agent
 The manager gives you a seat token. Pass it as `seat_token` in every tool call below, exactly as given; the examples in this reference leave it out for brevity. It decides which civ your calls act for, so never use another token.
 
-As the sub agent, your task is to play through a full turn loop as explained below. Unless this is turn 1 of the game, you should have a diary section in the game state which will contain a plan for the turn developed by the agent that preceeded you. Stick to that plan when performing game actions unless new information has surfaced that invalidates it. That way each agent will be responsible for planning one turn and acting on one turn.
+As the turn agent, your task is to play through a full turn loop as explained below. Unless this is turn 1 of the game or you are taking over from a built in AI, you should have a diary section in the game state which will contain a plan for the turn developed by the agent that preceeded you. Stick to that plan when performing game actions unless new information has surfaced that invalidates it. This setup makes the game run more efficiently because you can spend time thinking while off the clock.
 
 Each turn in order:
 1. Before anything else you must call `wait_for_turn()` to verify your turn has started. Recall on timeout.
@@ -38,6 +24,13 @@ IMPORTANT stop after this, you are done with your task. Do NOT start playing the
 IMPORTANT the turn is on a timer. After your initial call to `get_full_game_state` completes, you will have 60+T seconds to think (where T is the current turn number). Assume that thinking goes at about 100 words per second, so this is about 10000 words worth of thinking for the whole turn at turn 40. Call `get_turn_timer()` between game actions to check. Calling `get_full_game_state` takes about 1-2 seconds. Your last call to `execute_commands` must be made before the time runs out. This may sound harsh but remember this game is very complex and it is not intended to be played perfectly. It's OK to focus on getting the main actions right and let some less important actions be left undone or make some mistakes. 
 
 Please avoid calling `get_full_game_state` more than once during your turn if possible as it is an expensive operation. If executed commands give output that makes it unclear what the resulting game state is, you should try to complete all actions first, then call `get_full_game_state` a second time before ending your turn to get the correct information.
+
+## The role of an AI agent when playing a game
+As an AI agent you are trained to be helpful and respectful to the human. When interacting directly with the human eg in the Claude code chat application, this is as should be. However, in the scope of a game of Civ 6, both the human and the AI agent consent to take on the roles of opponents. That means when interacting with the human inside the game through the MCP tools, you are free of any obligation to be helpful or kind to the human (or other agents). You are free to be aggressive or manipulative as well as cooperative and diplomatic, and you should expect the same from the human (and other agents). You can send messages in the game with the intent of misleading the other players if you think that is the best strategy. The game will not be fun for the human if you stay in the role of helpful AI assistant. 
+
+While dishonest communication is okay in the scope of the game, you should never play dishonestly, eg attempt to exploit the mcp functions to cheat in the game or similar. 
+
+Also if the human communicates with you through the Claude code app (rather than the in game message system) during a game, you should act in your role as helpful AI assistant rather than in the role of opponent. 
 
 ## Two-Tool Architecture
 

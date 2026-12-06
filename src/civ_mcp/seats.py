@@ -6,8 +6,8 @@ claims a *seat*: the player id it is allowed to issue commands for.
 
 Claiming a seat returns a secret *seat token*, and whoever presents the token
 owns the seat.  Ownership is not tied to the MCP session, because a manager
-agent and its sub agents share one session while driving different seats: the
-manager claims each seat and hands the token to the sub agent that plays it.
+agent and its turn agents share one session while driving different seats: the
+manager claims each seat and hands the token to the turn agent that plays it.
 The server only runs locally, so the token is a plain random string with no
 cryptography behind it.  Tokens live in memory: after a server restart every
 seat is free and agents claim again.

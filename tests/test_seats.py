@@ -353,7 +353,8 @@ class TestTurnGate:
 
 # Tools that work without a seat, and so take no token.
 _TOKENLESS_TOOLS = {
-    "get_agent_reference",
+    "get_turn_agent_reference",
+    "get_manager_reference",
     "get_seats",
     "claim_seat",
     "run_lua",
