@@ -153,11 +153,22 @@ active turn to the AI is the right outcome.
 ### Seats
 
 A *seat* is a player id an agent is allowed to drive. `SeatRegistry`
-(`src/civ_mcp/seats.py`) holds one seat per configured agent player. Each MCP
-session claims a seat with `claim_seat(player_id=N)`; the binding key is the
-identity of the session object, which is stable per client connection under
-both stdio and HTTP. Every other tool is refused until a seat is claimed, so an
-agent cannot start playing an unassigned civ by accident.
+(`src/civ_mcp/seats.py`) holds one seat per configured agent player. An agent
+claims a free seat with `claim_seat(player_id=N)`, which returns a *seat
+token*: a random string kept in memory. Whoever presents the token owns the
+seat. Ownership is deliberately not tied to the MCP session, because a manager
+agent and the sub agents it starts share one session while playing different
+civs: the manager claims each seat and passes its token to the sub agent for
+that seat. The server only runs locally, so the token is a plain secret with no
+cryptography behind it.
+
+Every game tool takes the token as a required `seat_token` parameter. The
+parameter is not declared tool by tool: the tools are registered with the
+`seat_tool` decorator in `server.py` (in place of `mcp.tool`), which adds
+`seat_token` to the tool's schema, records it for the call so `_get_seat`
+resolves the right seat, and refuses the call when no seat owns the token. So
+an agent cannot play an unassigned civ by accident. Only `get_seats`,
+`claim_seat` and `get_agent_reference` work without a token.
 
 Each seat owns its own `GameState`, `GameLogger`, `SpatialTracker`,
 `MapCapture` and telemetry emitter over the one shared `GameConnection`. This
@@ -167,8 +178,10 @@ diff one agent's turn against another's baseline. Per-seat emitters also give
 each agent its own diary and log files (`..._p1.jsonl`, `..._p2.jsonl`) instead
 of interleaved rows in one.
 
-A seat held by a session that has gone away can be reclaimed — an agent whose
-client reconnects must be able to get its civ back.
+A claimed seat cannot be claimed again, and a lost token cannot be recovered:
+the holder either calls `release_seat` or the server is restarted. Tokens do
+not survive a restart (or the teardown when the last session disconnects), so
+afterwards every seat is free and the agents claim again.
 
 ### Read perspective
 
@@ -363,7 +376,8 @@ Then start each agent with its seat:
 
 ```
 You are playing Civilization VI against a human and another agent.
-Call get_seats(), then claim_seat(player_id=1), then play your turns.
+Call get_seats(), then claim_seat(player_id=1), and pass the seat token it
+returns as seat_token in every other tool call. Then play your turns.
 After end_turn(), call wait_for_turn() to pick up your next turn, then
 get_full_game_state() to orient (it includes the turn report for the round
 that just finished).

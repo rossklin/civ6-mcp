@@ -5,6 +5,8 @@ to the running game via FireTuner protocol.
 """
 
 import asyncio
+import functools
+import inspect
 import itertools
 import json
 import logging
@@ -16,9 +18,10 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, AsyncIterator, Awaitable, Callable, Optional
+from typing import Annotated, Any, AsyncIterator, Awaitable, Callable, Optional
 
 import uvicorn
+from pydantic import Field
 import mcp.types as mcp_types
 from mcp.server.fastmcp import Context, FastMCP
 
@@ -766,6 +769,8 @@ async def lifespan(server: FastMCP) -> AsyncIterator[AppContext]:
 _INSTRUCTIONS = (
     "Read game state and issue commands to a running Civ 6 game. "
     "Call get_agent_reference first to orient yourself. "
+    "The game tools need a seat_token: claim_seat returns one, and a sub "
+    "agent gets it from its manager. "
     "Then call wait_for_turn to block until your turn has started. "
     "Only after wait_for_turn reports that it is your turn, call "
     "get_full_game_state to get the info needed to make decisions; "
@@ -845,18 +850,83 @@ def _app(ctx: Context) -> AppContext:
 
 
 def _get_seat(ctx: Context) -> Seat:
-    """Seat this MCP session drives, defaulting to the single-agent seat.
+    """Seat this tool call drives, defaulting to the single-agent seat.
 
-    Also publishes the seat's player id as the read perspective for the rest of
-    this tool call, so queries answer for the caller's own civ even while
-    another player holds the local-player slot.  Every state accessor funnels
-    through here, so no tool can accidentally read as the wrong player.
+    The seat is the one owned by the seat token the call was made with (see
+    :func:`seat_tool`).  Also publishes the seat's player id as the read
+    perspective for the rest of this tool call, so queries answer for the
+    caller's own civ even while another player holds the local-player slot.
+    Every state accessor funnels through here, so no tool can accidentally read
+    as the wrong player.
     """
     app = _app(ctx)
-    seat = app.seats.resolve(seats_mod.session_key(ctx))
+    seat = app.seats.resolve(seats_mod.get_seat_token())
     if app.seats.enabled and seat is not app.seats.default:
         seats_mod.set_view_player(seat.player_id)
     return seat
+
+
+_SEAT_TOKEN_PARAM = "seat_token"
+
+
+def seat_tool(**tool_kwargs: Any) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """Register a tool that acts for a seat.  Use in place of ``mcp.tool``.
+
+    The registered tool takes one parameter more than the decorated function:
+    a required ``seat_token``, the secret claim_seat handed out.  The wrapper
+    records it for the call, so ``_get_seat`` resolves the caller's seat, and
+    refuses the call when no seat owns the token.  The decorated function never
+    sees the token, and it is returned unwrapped, so it can still be called
+    directly (tests do, after seats_mod.set_seat_token).
+
+    Keyword arguments are passed on to ``mcp.tool``.
+    """
+
+    def decorator(fn: Callable[..., Any]) -> Callable[..., Any]:
+        sig = inspect.signature(fn, eval_str=True)
+        if "ctx" not in sig.parameters:
+            raise TypeError(f"seat tool {fn.__name__} must take a ctx parameter")
+        if _SEAT_TOKEN_PARAM in sig.parameters:
+            raise TypeError(
+                f"seat tool {fn.__name__} must not declare {_SEAT_TOKEN_PARAM}"
+            )
+
+        @functools.wraps(fn)
+        async def wrapper(*args: Any, **kwargs: Any) -> Any:
+            token = kwargs.pop(_SEAT_TOKEN_PARAM)
+            seats_mod.set_seat_token(token)
+            registry = _app(kwargs["ctx"]).seats
+            if registry.enabled and registry.for_token(token) is None:
+                log.warning("%s refused: unknown seat token", fn.__name__)
+                return (
+                    f"{fn.__name__} refused: no seat is held with this "
+                    "seat_token. Pass the token exactly as claim_seat returned "
+                    "it. If the server was restarted, all tokens are gone: "
+                    "call get_seats() and claim_seat(player_id=N) again."
+                )
+            return await fn(*args, **kwargs)
+
+        # FastMCP builds the tool's input schema from the signature, so this
+        # is what makes seat_token a parameter of every seat tool.
+        token_param = inspect.Parameter(
+            _SEAT_TOKEN_PARAM,
+            inspect.Parameter.KEYWORD_ONLY,
+            annotation=Annotated[
+                str,
+                Field(
+                    description=(
+                        "Seat token returned by claim_seat for the civ you play."
+                    )
+                ),
+            ],
+        )
+        wrapper.__signature__ = sig.replace(
+            parameters=[*sig.parameters.values(), token_param]
+        )
+        mcp.tool(**tool_kwargs)(wrapper)
+        return fn
+
+    return decorator
 
 
 def _get_game(ctx: Context) -> GameState:
@@ -952,22 +1022,24 @@ async def _check_turn_gate(
     app = _app(ctx)
     if not app.seats.enabled:
         return None  # classic single-agent mode — unchanged
-    seat = app.seats.resolve(seats_mod.session_key(ctx))
+    seat = app.seats.resolve(seats_mod.get_seat_token())
     if tool_name in _GATE_EXEMPT:
         return None
-    if seat is app.seats.default:
-        available = ", ".join(f"P{p}" for p in app.handoff_config.agent_ids)
-        return (
-            "You have not claimed a seat yet. This game is shared between a "
-            f"human player and the agent seats {available}. "
-            "Call get_seats() to see which civ is yours, then "
-            "claim_seat(player_id=N) before doing anything else."
-        )
+    # Checked before the seat: these tools take no seat token, so the caller
+    # is never seated here and would otherwise be told to claim a seat.
     if tool_name in _HANDOFF_FORBIDDEN:
         return (
             f"{tool_name} is disabled in a shared human-vs-agent game — it "
             "would reload or kill the game for the human and every other "
             "agent. Ask the operator if the game needs recovering."
+        )
+    if seat is app.seats.default:
+        available = ", ".join(f"P{p}" for p in app.handoff_config.agent_ids)
+        return (
+            "You do not hold a seat. This game is shared between a "
+            f"human player and the agent seats {available}. "
+            "Call get_seats() to see which civ is yours, then "
+            "claim_seat(player_id=N) and pass the seat token it returns."
         )
     if tool_name not in _WRITE_TOOLS:
         return None
@@ -2427,7 +2499,7 @@ def _not_your_turn_warning(player_id: int) -> str:
     )
 
 
-@mcp.tool(
+@seat_tool(
     annotations={"readOnlyHint": True},
     meta={"anthropic/maxResultSizeChars": 500000},
 )
@@ -2628,7 +2700,7 @@ async def get_full_game_state(ctx: Context) -> str:
     return await _logged(ctx, "get_full_game_state", {}, _run)
 
 
-@mcp.tool()
+@seat_tool()
 async def execute_commands(ctx: Context, commands_json: str) -> str:
     """Execute a batch of game commands sequentially. This is your main interface for taking actions in the game.
     See the agent_reference for the full specification of each command.
@@ -2995,7 +3067,7 @@ async def execute_commands(ctx: Context, commands_json: str) -> str:
     return result
 
 
-@mcp.tool(annotations={"readOnlyHint": True})
+@seat_tool(annotations={"readOnlyHint": True})
 async def get_turn_timer(ctx: Context) -> str:
     """Check how much time you have left to play this turn.
 
@@ -3051,7 +3123,7 @@ async def get_seats(ctx: Context) -> str:
     """List the players in this shared game and which agent seats are free.
 
     This game has a human playing in the Civ 6 UI plus one or more agent
-    seats. Call this first, then claim_seat(player_id=N) to take your civ.
+    seats. Call this first, then claim_seat(player_id=N) to take a civ.
     """
     app = _app(ctx)
     cfg = app.handoff_config
@@ -3064,19 +3136,17 @@ async def get_seats(ctx: Context) -> str:
         dead = "" if alive else " [ELIMINATED]"
         return f"{civ} ({leader}){dead}"
 
-    mine = registry.for_session(seats_mod.session_key(ctx))
     lines = [f"Human player: P{cfg.human_id} {_name(cfg.human_id)} — plays in the UI"]
     lines.append("Agent seats:")
     for seat in registry.seats:
-        marker = " <-- YOURS" if seat is mine else ""
         held = "claimed" if seat.claimed else "FREE"
         client = f" by {seat.client_name}" if seat.claimed and seat.client_name else ""
-        lines.append(
-            f"  P{seat.player_id} {_name(seat.player_id)} — {held}{client}{marker}"
-        )
-    if mine is None:
-        lines.append("")
-        lines.append("You hold no seat. Call claim_seat(player_id=N) to take one.")
+        lines.append(f"  P{seat.player_id} {_name(seat.player_id)} — {held}{client}")
+    lines.append("")
+    lines.append(
+        "Call claim_seat(player_id=N) to take a FREE seat. A claimed seat "
+        "belongs to whoever holds its seat token."
+    )
 
     own = await handoff.try_ownership(conn)
     lines.append("")
@@ -3097,22 +3167,25 @@ async def get_seats(ctx: Context) -> str:
 
 @mcp.tool()
 async def claim_seat(ctx: Context, player_id: int) -> str:
-    """Take control of an agent seat for the rest of this session.
+    """Take control of a free agent seat. Returns the seat token that owns it.
 
     Args:
-        player_id: Player id of the civ you will play. See get_seats().
+        player_id: Player id of the civ to play. See get_seats().
 
-    Every other tool is refused until you claim a seat. Once claimed, read
-    tools answer for your civ at all times — including while other players are
-    taking their turns — and write tools work only during your own turn.
+    The game tools take the token as their seat_token parameter and act for
+    the seat it belongs to, so whoever holds the token plays the civ. A manager
+    agent claims the seat and gives the token to the sub agent playing it. You
+    can claim several seats; each has its own token.
+
+    With a valid token, read tools answer for that civ at all times — including
+    while other players are taking their turns — and write tools work only
+    during its own turn.
     """
     app = _app(ctx)
-    key = seats_mod.session_key(ctx)
-    if key is None:
-        return "Could not identify this MCP session; cannot bind a seat."
-    seat, message = app.seats.claim(player_id, key, seats_mod.client_name(ctx))
+    seat, message = app.seats.claim(player_id, seats_mod.client_name(ctx))
     if seat is None:
         return message
+    log.info("Seat P%s claimed by %s", player_id, seat.client_name or "unknown client")
     roster = await handoff.get_roster(app.game.conn, (player_id,))
     if player_id in roster:
         civ, leader, _alive = roster[player_id]
@@ -3126,35 +3199,37 @@ async def claim_seat(ctx: Context, player_id: int) -> str:
         # the (delayed, guarded) popup dismissal.
         app.popup_watcher.schedule_turn_start_dismiss()
     return (
-        f"You are playing {who}.\n"
+        f"Seat claimed: {who}.\n"
+        f"seat_token: {seat.token}\n"
+        "Pass this token as the seat_token parameter of every game tool. "
+        "Whoever holds it plays this civ, so give it only to the agent that "
+        "plays this seat. It is valid until the seat is released or the "
+        "server restarts; a lost token cannot be recovered.\n"
         f"{handoff.describe_ownership(own, app.handoff_config, player_id)}\n"
-        "Read tools answer for your empire at all times. Write tools (moving "
-        "units, production, research, diplomacy, end_turn) work only on your "
-        "turn. Use wait_for_turn() to block until you are on the clock; it "
-        "returns a report of everything that changed while you waited."
+        "Read tools answer for this empire at all times. Write tools (moving "
+        "units, production, research, diplomacy, end_turn) work only on its "
+        "turn. Use wait_for_turn() to block until it is on the clock."
     )
 
 
-@mcp.tool()
+@seat_tool()
 async def release_seat(ctx: Context) -> str:
-    """Give up your seat so another client can take over this civ."""
-    key = seats_mod.session_key(ctx)
-    if key is None:
-        return "Could not identify this MCP session."
-    seat = _app(ctx).seats.release(key)
+    """Give up the seat this token owns so it can be claimed again."""
+    seat = _app(ctx).seats.release(seats_mod.get_seat_token())
     if seat is None:
         return "You did not hold a seat."
-    return f"Released P{seat.player_id}."
+    log.info("Seat P%s released", seat.player_id)
+    return f"Released P{seat.player_id}. Its seat token is no longer valid."
 
 
-@mcp.tool(annotations={"readOnlyHint": True})
+@seat_tool(annotations={"readOnlyHint": True})
 async def get_turn_status(ctx: Context) -> str:
     """Check whether it is your turn, without blocking.
 
     Use this to decide between acting now and continuing to scout/plan.
     """
     app = _app(ctx)
-    seat = app.seats.resolve(seats_mod.session_key(ctx))
+    seat = app.seats.resolve(seats_mod.get_seat_token())
     own = await handoff.try_ownership(app.game.conn)
     if seat is app.seats.default:
         return (
@@ -3175,7 +3250,7 @@ async def get_turn_status(ctx: Context) -> str:
     )
 
 
-@mcp.tool(annotations={"readOnlyHint": True})
+@seat_tool(annotations={"readOnlyHint": True})
 async def wait_for_turn(ctx: Context, timeout_seconds: float = 90.0) -> str:
     """Block until it is your turn.
 
@@ -3187,7 +3262,7 @@ async def wait_for_turn(ctx: Context, timeout_seconds: float = 90.0) -> str:
     turn. Call it again on timeout — no diary interaction happens here.
     """
     app = _app(ctx)
-    seat = app.seats.resolve(seats_mod.session_key(ctx))
+    seat = app.seats.resolve(seats_mod.get_seat_token())
     if seat is app.seats.default:
         return (
             "You hold no seat — call get_seats() then claim_seat(player_id=N) "
@@ -3237,7 +3312,7 @@ async def wait_for_turn(ctx: Context, timeout_seconds: float = 90.0) -> str:
     app.popup_watcher.schedule_turn_start_dismiss()
     return report
 
-@mcp.tool(annotations={"readOnlyHint": True})
+@seat_tool(annotations={"readOnlyHint": True})
 async def get_pathing_estimate(
     ctx: Context, unit_id: int, target_x: int, target_y: int
 ) -> str:
@@ -3264,7 +3339,7 @@ async def get_pathing_estimate(
         _run,
     )
 
-@mcp.tool(annotations={"readOnlyHint": True})
+@seat_tool(annotations={"readOnlyHint": True})
 async def get_available_governors(ctx: Context) -> str:
     """Get all governors, including the ones not yet appointed.
 
@@ -3280,7 +3355,7 @@ async def get_available_governors(ctx: Context) -> str:
 
     return await _logged(ctx, "get_available_governors", {}, _run)
 
-@mcp.tool(annotations={"readOnlyHint": True})
+@seat_tool(annotations={"readOnlyHint": True})
 async def get_pantheon_beliefs(ctx: Context) -> str:
     """Get pantheon status and available beliefs for selection.
 
@@ -3295,7 +3370,7 @@ async def get_pantheon_beliefs(ctx: Context) -> str:
 
     return await _logged(ctx, "get_pantheon_beliefs", {}, _run)
 
-@mcp.tool(annotations={"readOnlyHint": True})
+@seat_tool(annotations={"readOnlyHint": True})
 async def get_religion_beliefs(ctx: Context) -> str:
     """Get religion founding status, available religions, and available beliefs.
 
@@ -3311,7 +3386,7 @@ async def get_religion_beliefs(ctx: Context) -> str:
 
     return await _logged(ctx, "get_religion_beliefs", {}, _run)
 
-@mcp.tool(annotations={"readOnlyHint": True})
+@seat_tool(annotations={"readOnlyHint": True})
 async def get_dedications(ctx: Context) -> str:
     """Get current era age, available dedications, and active ones.
 
@@ -3328,7 +3403,7 @@ async def get_dedications(ctx: Context) -> str:
     return await _logged(ctx, "get_dedications", {}, _run)
 
 
-@mcp.tool(annotations={"readOnlyHint": True})
+@seat_tool(annotations={"readOnlyHint": True})
 async def civilopedia_search(ctx: Context, query: str = "", section: str = "") -> str:
     """Find pages in the game's Civilopedia, its built-in rules encyclopedia.
 
@@ -3358,7 +3433,7 @@ async def civilopedia_search(ctx: Context, query: str = "", section: str = "") -
     )
 
 
-@mcp.tool(annotations={"readOnlyHint": True})
+@seat_tool(annotations={"readOnlyHint": True})
 async def civilopedia_page(ctx: Context, page_id: str, section: str = "") -> str:
     """Read one page of the game's Civilopedia.
 
@@ -3382,7 +3457,7 @@ async def civilopedia_page(ctx: Context, page_id: str, section: str = "") -> str
         ctx, "civilopedia_page", {"page_id": page_id, "section": section}, _run
     )
 
-@mcp.tool(annotations={"destructiveHint": True})
+@seat_tool(annotations={"destructiveHint": True})
 async def end_turn(ctx: Context, force: bool = False) -> str:
     """End the current turn.
 
@@ -3714,7 +3789,7 @@ async def end_turn(ctx: Context, force: bool = False) -> str:
 # ---------------------------------------------------------------------------
 
 
-@mcp.tool()
+@seat_tool()
 async def update_diary(
     ctx: Context,
     next_turn_plan: str = "",
@@ -3808,7 +3883,7 @@ async def update_diary(
         parts.append(f"Notes appended ({len(notes_in)} chars).")
     return " ".join(parts)
 
-@mcp.tool(annotations={"readOnlyHint": True})
+@seat_tool(annotations={"readOnlyHint": True})
 async def get_trade_destinations(ctx: Context, unit_id: int) -> str:
     """List valid trade route destinations for a trader unit.
 
@@ -3832,7 +3907,7 @@ async def get_trade_destinations(ctx: Context, unit_id: int) -> str:
 # ---------------------------------------------------------------------------
 
 
-@mcp.tool()
+@seat_tool()
 async def dismiss_popup(ctx: Context) -> str:
     """Dismiss any blocking popup in the game UI.
 

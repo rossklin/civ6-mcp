@@ -12,9 +12,15 @@ While dishonest communication is okay in the scope of the game, you should never
 Also if the human communicates with you through the Claude code app (rather than the in game message system) during a game, you should act in your role as helpful AI assistant rather than in the role of opponent. 
 
 ## Before you start (manager)
-If you are the manager agent, you need to claim a seat in the game before you pass control to a sub agent to play a turn. The first thing to do is to call `get_seats` to see which seats have which civs. Then `claim_seat(player_id=N)`, the human should tell you what seat to claim. Every other tool is refused until you do this.
+If you are the manager agent, you need to claim a seat in the game before you pass control to a sub agent to play a turn. The first thing to do is to call `get_seats` to see which seats have which civs. Then `claim_seat(player_id=N)`, the human should tell you what seat to claim. You can claim several seats if the human asks you to manage more than one civ.
+
+`claim_seat` returns a seat token for that seat. Whoever holds the token plays the civ: every game tool takes it as its `seat_token` parameter and acts for the seat it belongs to. Keep the token for the whole game and include it in the instructions of each sub agent you start for that seat, together with the seat's player id. Give a sub agent only the token of the seat it plays.
+
+A seat can only be claimed once, and a lost token cannot be recovered. If a tool answers that no seat is held with your token, the server has been restarted: call `get_seats` and `claim_seat` again to get new tokens. If the seat shows as claimed and you no longer have its token, ask the human to restart the server.
 
 ## Your task as a sub agent
+The manager gives you a seat token. Pass it as `seat_token` in every tool call below, exactly as given; the examples in this reference leave it out for brevity. It decides which civ your calls act for, so never use another token.
+
 As the sub agent, your task is to play through a full turn loop as explained below. Unless this is turn 1 of the game, you should have a diary section in the game state which will contain a plan for the turn developed by the agent that preceeded you. Stick to that plan when performing game actions unless new information has surfaced that invalidates it. That way each agent will be responsible for planning one turn and acting on one turn.
 
 Each turn in order:

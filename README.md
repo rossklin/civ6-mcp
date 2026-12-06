@@ -225,8 +225,10 @@ Don't copy this repo's `.mcp.json` — that's the stdio launcher, and it makes e
 agent spawn its own private server. They then have no seat tools and fight over
 the game's debug port, while the server you started sits idle.
 
-Each agent calls `claim_seat(player_id=N)` to take its civ, then plays only on
-its own turn — the server hands the human slot from civ to civ at each turn
+Each agent calls `claim_seat(player_id=N)` to take its civ and gets a seat
+token back, which it passes as `seat_token` in every other tool call. A manager
+agent can claim several seats and give each token to a sub agent. An agent plays
+only on its own turn — the server hands the human slot from civ to civ at each turn
 boundary and refuses any write from a civ that is not on the clock. Between its
 turns an agent can still read the map and plan, then call `wait_for_turn()` to
 pick up its next turn with a report of what changed. You play normally in the

@@ -265,8 +265,9 @@ def _make_ctx(agent_id=1, human_id=0, agent_ids=(1,)):
         request_context=types.SimpleNamespace(lifespan_context=app),
         session=types.SimpleNamespace(),
     )
-    seat, msg = reg.claim(agent_id, seats_mod.session_key(ctx))
+    seat, msg = reg.claim(agent_id)
     assert seat is not None, msg
+    seats_mod.set_seat_token(seat.token)
     return ctx, app
 
 

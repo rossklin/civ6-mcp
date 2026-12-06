@@ -6,6 +6,7 @@ agents (or an agent and the human) issuing orders on the same turn.
 """
 
 import asyncio
+import inspect
 import types
 
 from civ_mcp import handoff, server
@@ -45,7 +46,7 @@ class TestSeatRegistry:
         reg = SeatRegistry(default=_stub_seat(0))
         assert reg.enabled is False
         assert reg.seats == []
-        assert reg.resolve(12345) is reg.default
+        assert reg.resolve("anything") is reg.default
 
     def test_requires_a_factory_for_agent_seats(self):
         try:
@@ -67,71 +68,83 @@ class TestSeatRegistry:
         assert reg.get(1).game is not reg.get(2).game
         assert reg.get(1) is not reg.default
 
-    def test_claim_binds_a_session(self):
+    def test_claim_issues_a_token_that_owns_the_seat(self):
         reg = _registry()
-        seat, msg = reg.claim(1, session_key=100, client_name="claude 1.0")
+        seat, msg = reg.claim(1, client_name="claude 1.0")
         assert seat is reg.get(1)
         assert seat.claimed
+        assert seat.token
         assert "P1" in msg
-        assert reg.for_session(100) is seat
-        assert reg.resolve(100) is seat
+        assert reg.for_token(seat.token) is seat
+        assert reg.resolve(seat.token) is seat
 
-    def test_unclaimed_session_resolves_to_default(self):
+    def test_unknown_or_missing_token_resolves_to_default(self):
         reg = _registry()
-        reg.claim(1, session_key=100)
-        assert reg.resolve(999) is reg.default
+        reg.claim(1)
+        assert reg.resolve("not-a-token") is reg.default
+        assert reg.resolve(None) is reg.default
+        assert reg.resolve("") is reg.default
+
+    def test_unclaimed_seats_are_not_matched_by_a_missing_token(self):
+        """A free seat has token None; a call without a token must not land
+        on it."""
+        reg = _registry()
+        assert reg.for_token(None) is None
+        assert reg.for_token("") is None
 
     def test_claiming_a_non_agent_player_is_refused(self):
         reg = _registry((1, 2))
-        seat, msg = reg.claim(0, session_key=100)
+        seat, msg = reg.claim(0)
         assert seat is None
         assert "not an agent seat" in msg
         assert "1, 2" in msg
 
-    def test_reclaiming_the_same_seat_is_idempotent(self):
+    def test_claiming_a_claimed_seat_is_refused(self):
+        """The token is the only proof of ownership, so a second claim cannot
+        be told apart from another agent grabbing the seat."""
         reg = _registry()
-        reg.claim(1, session_key=100)
-        seat, _ = reg.claim(1, session_key=100)
-        assert seat is reg.get(1)
-        assert reg.for_session(100) is seat
-
-    def test_switching_seats_releases_the_previous_one(self):
-        reg = _registry()
-        reg.claim(1, session_key=100)
-        reg.claim(2, session_key=100)
-        assert reg.get(1).claimed is False
-        assert reg.get(2).claimed is True
-        assert reg.for_session(100) is reg.get(2)
-
-    def test_two_sessions_hold_different_seats(self):
-        reg = _registry()
-        reg.claim(1, session_key=100)
-        reg.claim(2, session_key=200)
-        assert reg.resolve(100).player_id == 1
-        assert reg.resolve(200).player_id == 2
-
-    def test_reconnecting_client_can_not_take_its_seat_back(self):
-        """A dropped session leaves the seat bound and it can't be taken back."""
-        reg = _registry()
-        reg.claim(1, session_key=100)
-        seat, _ = reg.claim(1, session_key=101)
+        first, _ = reg.claim(1)
+        token = first.token
+        seat, msg = reg.claim(1)
         assert seat is None
+        assert "already claimed" in msg
+        assert reg.get(1).token == token
+
+    def test_one_caller_can_hold_several_seats(self):
+        """A manager claims every seat and gives each token to a sub agent."""
+        reg = _registry()
+        one, _ = reg.claim(1)
+        two, _ = reg.claim(2)
+        assert one.token != two.token
+        assert reg.resolve(one.token).player_id == 1
+        assert reg.resolve(two.token).player_id == 2
 
     def test_release(self):
         reg = _registry()
-        reg.claim(1, session_key=100)
-        released = reg.release(100)
+        seat, _ = reg.claim(1)
+        token = seat.token
+        released = reg.release(token)
         assert released is reg.get(1)
         assert not released.claimed
-        assert reg.resolve(100) is reg.default
+        assert reg.resolve(token) is reg.default
+
+    def test_released_seat_gets_a_new_token(self):
+        reg = _registry()
+        seat, _ = reg.claim(1)
+        old = seat.token
+        reg.release(old)
+        seat, _ = reg.claim(1)
+        assert seat.token != old
+        assert reg.resolve(old) is reg.default
 
     def test_release_without_a_seat(self):
-        assert _registry().release(100) is None
+        assert _registry().release("not-a-token") is None
+        assert _registry().release(None) is None
 
     def test_describe(self):
         reg = _registry()
         assert "unclaimed" in reg.get(1).describe()
-        reg.claim(1, session_key=100, client_name="claude")
+        reg.claim(1, client_name="claude")
         assert "claimed (claude)" in reg.get(1).describe()
 
 
@@ -171,8 +184,9 @@ class TestViewPlayer:
 def _ctx(registry: SeatRegistry, cfg: HandoffConfig, claims: int | None = None):
     """Minimal stand-in for an MCP Context.
 
-    ``claims`` claims that player id for this context's session, using the same
-    session key the server derives from the real Context.
+    ``claims`` claims that player id and makes its token the current call's
+    seat token, as the seat_tool wrapper does in the server.  Without it the
+    call carries no token.
     """
     app = types.SimpleNamespace(
         seats=registry,
@@ -187,8 +201,11 @@ def _ctx(registry: SeatRegistry, cfg: HandoffConfig, claims: int | None = None):
         session=types.SimpleNamespace(),
     )
     if claims is not None:
-        seat, msg = registry.claim(claims, seats_mod.session_key(ctx))
+        seat, msg = registry.claim(claims)
         assert seat is not None, msg
+        seats_mod.set_seat_token(seat.token)
+    else:
+        seats_mod.set_seat_token(None)
     return ctx
 
 
@@ -303,6 +320,81 @@ class TestTurnGate:
         assert "get_full_game_state" not in server._WRITE_TOOLS
         # Seat/turn/diary tools are exempt rather than gated.
         assert server._WRITE_TOOLS.isdisjoint(server._GATE_EXEMPT)
+
+
+# ---------------------------------------------------------------------------
+# seat_tool — the seat_token parameter of the registered tools
+# ---------------------------------------------------------------------------
+
+
+# Tools that work without a seat, and so take no token.
+_TOKENLESS_TOOLS = {
+    "get_agent_reference",
+    "get_seats",
+    "claim_seat",
+    "run_lua",
+} | server._HANDOFF_FORBIDDEN
+
+
+def _call_tool(name, ctx, **arguments):
+    """Call a tool the way the MCP server does: through its registered entry,
+    with arguments validated against its schema."""
+    tool = server.mcp._tool_manager.get_tool(name)
+    return asyncio.run(tool.run(arguments, context=ctx))
+
+
+class TestSeatTool:
+    cfg = HandoffConfig(enabled=True, human_id=0, agent_ids=(1, 2))
+
+    def test_every_seat_tool_requires_the_token(self):
+        """Derived from the registered tools, so a new tool that forgets
+        seat_tool shows up here instead of silently acting for no seat."""
+        for tool in server.mcp._tool_manager.list_tools():
+            takes_token = "seat_token" in tool.parameters.get("properties", {})
+            if tool.name in _TOKENLESS_TOOLS:
+                assert not takes_token, tool.name
+            else:
+                assert takes_token, tool.name
+                assert "seat_token" in tool.parameters["required"], tool.name
+
+    def test_tool_body_does_not_see_the_token(self):
+        assert "seat_token" not in inspect.signature(server.end_turn).parameters
+
+    def test_call_without_token_is_rejected_by_the_schema(self):
+        ctx = _ctx(_registry(), self.cfg)
+        try:
+            _call_tool("release_seat", ctx)
+        except Exception as e:
+            assert "seat_token" in str(e)
+        else:
+            raise AssertionError("expected a validation error")
+
+    def test_unknown_token_is_refused(self):
+        reg = _registry()
+        reg.claim(1)
+        ctx = _ctx(reg, self.cfg)
+        msg = _call_tool("release_seat", ctx, seat_token="p1-wrong")
+        assert "refused" in msg
+        assert "claim_seat" in msg
+        assert reg.get(1).claimed
+
+    def test_token_selects_the_seat_within_one_session(self):
+        """Two seats driven through the same ctx (one MCP session) are told
+        apart by the token alone."""
+        reg = _registry()
+        one, _ = reg.claim(1)
+        two, _ = reg.claim(2)
+        ctx = _ctx(reg, self.cfg)
+        msg = _call_tool("release_seat", ctx, seat_token=two.token)
+        assert "Released P2" in msg
+        assert reg.get(1).claimed
+        assert not reg.get(2).claimed
+
+    def test_classic_mode_ignores_the_token(self):
+        reg = SeatRegistry(default=_stub_seat(0))
+        ctx = _ctx(reg, HandoffConfig())
+        msg = _call_tool("release_seat", ctx, seat_token="anything")
+        assert msg == "You did not hold a seat."
 
 
 # ---------------------------------------------------------------------------

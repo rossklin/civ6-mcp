@@ -1,8 +1,16 @@
-"""Seat registry — maps each connected MCP client to the player it drives.
+"""Seat registry — maps each agent to the player it drives.
 
 In handoff mode one MCP server process owns the single FireTuner connection and
-serves several agents at once (plus a human playing in the game UI).  Each MCP
-session claims a *seat*: the player id it is allowed to issue commands for.
+serves several agents at once (plus a human playing in the game UI).  An agent
+claims a *seat*: the player id it is allowed to issue commands for.
+
+Claiming a seat returns a secret *seat token*, and whoever presents the token
+owns the seat.  Ownership is not tied to the MCP session, because a manager
+agent and its sub agents share one session while driving different seats: the
+manager claims each seat and hands the token to the sub agent that plays it.
+The server only runs locally, so the token is a plain random string with no
+cryptography behind it.  Tokens live in memory: after a server restart every
+seat is free and agents claim again.
 
 Two things hang off a seat:
 
@@ -24,6 +32,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import secrets
 from collections.abc import Iterator
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -68,6 +77,22 @@ def view_as(player_id: int | None) -> Iterator[None]:
         _view_player.reset(token)
 
 
+# Seat token presented with the current tool call, or None.  Set by the
+# seat_tool wrapper in server.py before the tool body runs; per-task like
+# _view_player, so concurrent calls never see each other's token.
+_seat_token: ContextVar[str | None] = ContextVar("civ_mcp_seat_token", default=None)
+
+
+def get_seat_token() -> str | None:
+    """Seat token the current tool call was made with, or None."""
+    return _seat_token.get()
+
+
+def set_seat_token(token: str | None) -> None:
+    """Record the seat token for the rest of this tool call."""
+    _seat_token.set(token)
+
+
 @dataclass
 class PendingTurnReport:
     """Baseline captured when a seat ended its turn, for the next turn's diff.
@@ -93,7 +118,8 @@ class Seat:
     spatial: SpatialTracker
     map_capture: MapCapture
     label: str = ""
-    session_key: int | None = None
+    # Secret handed out by claim(); None while the seat is free.
+    token: str | None = None
     client_name: str = ""
     pending_report: PendingTurnReport | None = None
     # Turn-timer bookkeeping (see the unified tools in server.py): monotonic
@@ -105,7 +131,7 @@ class Seat:
 
     @property
     def claimed(self) -> bool:
-        return self.session_key is not None
+        return self.token is not None
 
     def describe(self) -> str:
         who = self.label or f"P{self.player_id}"
@@ -152,27 +178,28 @@ class SeatRegistry:
     def get(self, player_id: int) -> Seat | None:
         return self._seats.get(player_id)
 
-    def for_session(self, session_key: int) -> Seat | None:
-        """Seat claimed by this MCP session, if any."""
+    def for_token(self, token: str | None) -> Seat | None:
+        """Seat owned by the holder of this token, if any."""
+        if not token:
+            return None
         for seat in self._seats.values():
-            if seat.session_key == session_key:
+            if seat.token == token:
                 return seat
         return None
 
-    def resolve(self, session_key: int | None) -> Seat:
-        """Seat for this session, falling back to the default seat."""
-        if session_key is None or not self.enabled:
+    def resolve(self, token: str | None) -> Seat:
+        """Seat for this token, falling back to the default seat."""
+        if not self.enabled:
             return self.default
-        return self.for_session(session_key) or self.default
+        return self.for_token(token) or self.default
 
-    def claim(
-        self, player_id: int, session_key: int, client_name: str = ""
-    ) -> tuple[Seat | None, str]:
-        """Bind a session to a seat.  Returns ``(seat, message)``.
+    def claim(self, player_id: int, client_name: str = "") -> tuple[Seat | None, str]:
+        """Claim a free seat.  Returns ``(seat, message)``.
 
-        Re-claiming the seat a session already holds is a no-op.  Taking over a
-        seat held by a session that has gone away is not allowed. If an agent
-        loses its connection, restart the server and let agents claim seats again.
+        On success ``seat.token`` is the new secret that owns the seat.  A seat
+        that is already claimed is refused, whoever asks: a holder that lost
+        its token releases nothing, so the way out is to restart the server and
+        let agents claim again.
         """
         seat = self._seats.get(player_id)
         if seat is None:
@@ -181,35 +208,24 @@ class SeatRegistry:
                 f"P{player_id} is not an agent seat in this game. "
                 f"Agent seats: {available}."
             )
-        if seat.session_key is not None and seat.session_key != session_key:
-            return None, f"Seat P{player_id} is already claimed by another agent."
-        
-        existing = self.for_session(session_key)
-        if existing is not None and existing is not seat:
-            existing.session_key = None
-            existing.client_name = ""
-        seat.session_key = session_key
+        if seat.token is not None:
+            return None, (
+                f"Seat P{player_id} is already claimed. Whoever holds its seat "
+                "token owns it. If the token is lost, ask the operator to "
+                "restart the server, then claim again."
+            )
+        # The player id prefix is only there so a manager holding several
+        # tokens can tell them apart.
+        seat.token = f"p{player_id}-{secrets.token_hex(4)}"
         seat.client_name = client_name
         return seat, f"Claimed {seat.describe()}"
 
-    def release(self, session_key: int) -> Seat | None:
-        seat = self.for_session(session_key)
+    def release(self, token: str | None) -> Seat | None:
+        seat = self.for_token(token)
         if seat is not None:
-            seat.session_key = None
+            seat.token = None
             seat.client_name = ""
         return seat
-
-
-def session_key(ctx) -> int | None:
-    """Stable per-connection key for an MCP request context.
-
-    ``ctx.session`` is one ``ServerSession`` object per client connection for
-    both stdio and streamable-http, so its identity distinguishes agents.
-    """
-    try:
-        return id(ctx.session)
-    except Exception:  # pragma: no cover — defensive
-        return None
 
 
 def client_name(ctx) -> str:
