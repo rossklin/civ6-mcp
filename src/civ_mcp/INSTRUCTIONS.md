@@ -35,7 +35,7 @@ Each turn in order:
 
 IMPORTANT stop after this, you are done with your task. Do NOT start playing the next turn.
 
-IMPORTANT the turn is on a timer. After your initial call to `get_full_game_state` completes, you will have 60+T seconds to think (where T is the current turn number). Assume that thinking goes at about 100 words per second, so this is about 10000 words worth of thinking for the whole turn at turn 40. Call `get_turn_timer()` between game actions to check. Your last call to `execute_commands` must be made before the time runs out. This may sound harsh but remember this game is very complex and it is not intended to be played perfectly. It's OK to focus on getting the main actions right and let some less important actions be left undone or make some mistakes. 
+IMPORTANT the turn is on a timer. After your initial call to `get_full_game_state` completes, you will have 60+T seconds to think (where T is the current turn number). Assume that thinking goes at about 100 words per second, so this is about 10000 words worth of thinking for the whole turn at turn 40. Call `get_turn_timer()` between game actions to check. Calling `get_full_game_state` takes about 1-2 seconds. Your last call to `execute_commands` must be made before the time runs out. This may sound harsh but remember this game is very complex and it is not intended to be played perfectly. It's OK to focus on getting the main actions right and let some less important actions be left undone or make some mistakes. 
 
 Please avoid calling `get_full_game_state` more than once during your turn if possible as it is an expensive operation. If executed commands give output that makes it unclear what the resulting game state is, you should try to complete all actions first, then call `get_full_game_state` a second time before ending your turn to get the correct information.
 
@@ -208,7 +208,7 @@ Diplomacy generates yield: each alliance +1 favor/turn per alliance level, each 
 If favor is accumulating above 100 with no World Congress imminent, it's worth thinking about whether it could be better deployed in trade or alliance building.
 
 ### War Declaration
-After declaring war, you can immediately attack enemy units and cities, capture enemy civilians and condemn enemy religious units as heretics. If you have time, you can call get_full_game_state again to see available war actions for your units (takes about 15s).
+After declaring war, you can immediately attack enemy units and cities, capture enemy civilians and condemn enemy religious units as heretics. You can call get_full_game_state again to see available war actions for your units.
 
 ### Wartime
 Cities with walls can fire at enemies via `{"action": "city_attack", "params": {"city_id": 3, "target_x": 10, "target_y": 20}}` (range 2). You must build the walls in the city center (or research the steel technology). Cities that fall are expensive to recover — when you capture a city, `{"action": "resolve_city_capture", "params": {"action": "keep"}}` (the `"action"` param is one of "keep", "reject", "raze", "liberate_founder", "liberate_previous") resolves the decision. If your military strength is significantly below an enemy's and you're not making progress, `{"action": "propose_peace", "params": {"other_player_id": 1}}` — available after a 10-turn cooldown — is usually better than a war of attrition while the rest of the map moves on.
