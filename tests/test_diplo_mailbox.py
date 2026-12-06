@@ -484,19 +484,33 @@ class TestRespondToDiploAction:
 
         assert app.diplo_mailbox.get(pid).status == "executed"
 
-    def test_no_match_falls_through_to_engine(self, monkeypatch):
-        """No pending mailbox proposal → fall through to engine
-        respond_to_diplomacy (e.g. a real AI-opened session)."""
+    def test_no_match_is_reported_and_not_forwarded(self, monkeypatch):
+        """No pending mailbox proposal → say so. The engine executor has no
+        respond_to_diplo_action command, so forwarding it only produced
+        "UNKNOWN — no such command"."""
         ctx, _ = _make_ctx()
         rec = _patch_engine(monkeypatch)
         cmds = [{"action": "respond_to_diplo_action",
                  "params": {"other_player_id": 0, "accept": True}}]
 
-        asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
+        result = asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
 
-        assert len(rec.engine) == 1
-        forwarded = json.loads(rec.engine[0])
-        assert forwarded[0]["action"] == "respond_to_diplo_action"
+        assert rec.engine == []
+        assert "No pending diplomacy proposal from P0" in result
+
+    def test_trade_response_without_proposal_is_reported(self, monkeypatch):
+        """Same for respond_to_trade, e.g. a second accept of a proposal that
+        was already answered (seen live 2026-12-06)."""
+        ctx, app = _make_ctx()
+        app.mailbox = server.DealMailbox()
+        rec = _patch_engine(monkeypatch)
+        cmds = [{"action": "respond_to_trade",
+                 "params": {"other_player_id": 0, "accept": True}}]
+
+        result = asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
+
+        assert rec.engine == []
+        assert "No pending trade proposal from P0" in result
 
     def test_only_matches_proposal_from_target(self, monkeypatch):
         """respond_to_diplo_action(other_player_id=X) must match a proposal
@@ -508,10 +522,11 @@ class TestRespondToDiploAction:
 
         cmds = [{"action": "respond_to_diplo_action",
                  "params": {"other_player_id": 0, "accept": True}}]
-        asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
+        result = asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
 
-        # No match for P0 → fall through to engine; P2's proposal untouched.
-        assert len(rec.engine) == 1
+        # No match for P0 → reported, not forwarded; P2's proposal untouched.
+        assert rec.engine == []
+        assert "No pending diplomacy proposal from P0" in result
         assert app.diplo_mailbox.all_pending()[0].from_player == 2
         assert app.diplo_mailbox.all_pending()[0].status == "pending"
 

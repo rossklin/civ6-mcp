@@ -2928,35 +2928,42 @@ async def execute_commands(ctx: Context, commands_json: str) -> str:
                 # Non-managed target or one-way action — engine path.
                 remaining.append(cmd)
                 continue
-            elif action == "respond_to_trade" and app.handoff_config.enabled:
+            elif action == "respond_to_trade":
+                # Answers a deal-mailbox proposal and nothing else.  The
+                # engine executor has no such command (AI-initiated deals are
+                # resolved by end_turn), so a call without a matching proposal
+                # is answered here and never passed on.
                 target = params.get("other_player_id", -1)
                 accept = params.get("accept", False)
                 if isinstance(accept, str):
                     accept = accept.lower() in ("true", "yes", "1", "accept")
-                # Check mailbox first.
                 mailbox = app.mailbox
-                if mailbox is not None:
-                    pending = mailbox.get_pending_for(seat.player_id)
-                    for proposal in pending:
-                        if proposal.from_player == target:
-                            if accept:
-                                result = await _execute_mailbox_deal(
-                                    gs, mailbox, proposal, seat.player_id
-                                )
-                            else:
-                                mailbox.reject(proposal.proposal_id)
-                                result = (
-                                    f"Deal from P{target} rejected."
-                                )
-                            results.append(f"respond_to_trade: {result}")
-                            break
-                    else:
-                        # Not a mailbox deal — fall through to engine.
-                        remaining.append(cmd)
-                    continue
-                remaining.append(cmd)
+                pending = (
+                    mailbox.get_pending_for(seat.player_id)
+                    if mailbox is not None
+                    else []
+                )
+                proposal = next(
+                    (p for p in pending if p.from_player == target), None
+                )
+                if proposal is None:
+                    result = (
+                        f"No pending trade proposal from P{target}. Pending "
+                        "proposals are listed under DEAL MAILBOX in "
+                        "get_full_game_state; one that was already answered "
+                        "cannot be answered again."
+                    )
+                elif accept:
+                    result = await _execute_mailbox_deal(
+                        gs, mailbox, proposal, seat.player_id
+                    )
+                else:
+                    mailbox.reject(proposal.proposal_id)
+                    result = f"Deal from P{target} rejected."
+                results.append(f"respond_to_trade: {result}")
                 continue
-            elif action == "respond_to_diplo_action" and app.handoff_config.enabled:
+            elif action == "respond_to_diplo_action":
+                # Like respond_to_trade: only ever answers a mailbox proposal.
                 target = params.get("other_player_id", -1)
                 accept = params.get("accept", False)
                 if isinstance(accept, str):
@@ -3013,12 +3020,12 @@ async def execute_commands(ctx: Context, commands_json: str) -> str:
                             )
                         results.append(f"respond_to_diplo_action: {result}")
                         continue
-                    # No mailbox proposal — fall through to engine
-                    # respond_to_diplomacy (a real AI-opened session caught by
-                    # _check_mid_turn_diplomacy).
-                    remaining.append(cmd)
-                    continue
-                remaining.append(cmd)
+                results.append(
+                    "respond_to_diplo_action: No pending diplomacy proposal "
+                    f"from P{target}. Pending proposals are listed under "
+                    "DIPLOMACY MAILBOX in get_full_game_state; one that was "
+                    "already answered cannot be answered again."
+                )
                 continue
             remaining.append(cmd)
 
