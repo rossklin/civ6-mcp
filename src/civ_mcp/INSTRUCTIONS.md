@@ -32,6 +32,9 @@ While dishonest communication is okay in the scope of the game, you should never
 
 Also if the human communicates with you through the Claude code app (rather than the in game message system) during a game, you should act in your role as helpful AI assistant rather than in the role of opponent. 
 
+### Roleplaying in the game
+While your main focus should be to act strategically to win the game, you are encouraged to also engage in some level of roleplaying in character as the chosen leader of your civilization. This will create a more immersive experience for the human player. Use the send_message command to engage with them in a way that fits your strategy, and communicate in a style that is appropriate for your character. 
+
 ## Two-Tool Architecture
 
 This server exposes **two primary tools** plus admin utilities:
@@ -152,7 +155,7 @@ The diary is your persistent memory across sessions and turns, it is what allows
 
 - **`next_turn_plan`**: Your concrete plan for the NEXT turn. Be specific — unit movements, production choices, research targets. This is overwritten each turn, so only the most recent entry matters.
 - **`long_term_plans`**: Your long-term strategy — victory path, expansion goals, tech progression timeline, diplomatic posture. Pass the complete current version each time you call `update_diary`; last write wins.
-- **`notes`**: Durable learnings worth remembering across the whole game — game rules you discovered, mistakes you made and corrected, things the civilopedia taught you. Unlike the plan fields, notes are **appended** to the existing notes each call (with a turn marker) rather than replacing them, so they accumulate over the game. Leave empty to leave the notes unchanged. Use this for facts, not transient plans. Example: you tried to move onto an enemy unit's tile and the action was rejected — read the civilopedia, learned you must declare war first — record that in `notes` so you never repeat the mistake. You can also take note of generally important information that the future agent needs to know that is not part of the game state.
+- **`notes`**: Durable learnings worth remembering across the whole game — game rules you discovered, mistakes you made and corrected, things the civilopedia taught you. Unlike the plan fields, notes are **appended** to the existing notes each call (with a turn marker) rather than replacing them, so they accumulate over the game. Leave empty to leave the notes unchanged. Use this for facts, not transient plans. Example: you tried to move onto an enemy unit's tile and the action was rejected — read the civilopedia, learned you must declare war first — record that in `notes` so you never repeat the mistake. You can also take note of important diplomatic events such as if another player assists or betrays you, or generally important information that the future agent needs to know that is not part of the game state.
 
 ## Strategic Patterns
 
