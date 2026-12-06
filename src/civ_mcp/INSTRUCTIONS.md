@@ -26,7 +26,7 @@ As the sub agent, your task is to play through a full turn loop as explained bel
 Each turn in order:
 1. Before anything else you must call `wait_for_turn()` to verify your turn has started. Recall on timeout.
 2. Call `get_full_game_state` only AFTER `wait_for_turn()` completed. It is refused while it is not your turn.
-3. Execute planned items from the diary, unless new information has surfaced in the game state that contradicts them.
+3. Execute planned items from the diary, unless new information has surfaced in the game state that makes the plan invalid. If there is no diary in the game state, skip this step.
 4. Take any other game actions.
 5. `end_turn` — advance the turn. If it answers "World Congress in session", vote and call `end_turn` again (see "World Congress").
 6. Think about what to do next turn and whether your long-term plans need updating. Make a detailed action plan for next turn. It should be concrete. It should not contain items like "think about X" or multiple options for an action, it should be directly applicable to `execute_commands`. The exception is enemy units, since of course they may have moved next turn. Don't write a concrete plan for handling enemy units, instead just write something like "handle enemy units at location X" and leave it up to the next turn agent. When mentioning coordinates of enemy units, clarify that they are historical, eg "the barb warrior that was at (x,y) turn N", since you don't know where it will be on the next turn. At this point you are no longer on the clock so you can take your time to think about the plans and notes. Do not reiterate game mechanics clarifications or examples in the next turn plan, these belong in the notes.
