@@ -228,7 +228,13 @@ def narrate_units(
     units: list[lq.UnitInfo],
     threats: list[lq.ThreatInfo] | None = None,
     trade_status: lq.TradeRouteStatus | None = None,
+    heading: str | None = None,
 ) -> str:
+    """Render units as the Units section of the game state.
+
+    ``heading`` replaces the default "N units:" first line, for callers
+    that show a subset (the units an action just created).
+    """
     if not units:
         return "No units."
     # Build trader route lookup: unit_id -> TraderInfo
@@ -237,7 +243,7 @@ def narrate_units(
         for t in trade_status.traders:
             if t.on_route:
                 trader_routes[t.unit_id] = t
-    lines = [f"{len(units)} units:"]
+    lines = [heading if heading is not None else f"{len(units)} units:"]
     for u in units:
         strength = ""
         if u.combat_strength > 0:

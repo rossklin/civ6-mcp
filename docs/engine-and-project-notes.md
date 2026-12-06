@@ -135,6 +135,8 @@ The Foreign Units section (`foreign_units.lua`), the map lines (`tile_describe.l
 
 The effects of `UI.RequestPlayerOperation` and `CityManager.RequestOperation` are not visible in the same script round-trip. Verifying there gives false negatives. Verify on the following round-trip.
 
+A unit created by such a request (a recruited Great Person, a purchased unit, a unit whose production a harvest or feature removal completes) is therefore found by comparing our unit ids before the request with the ids on later round-trips. `GameState._report_new_units` does this and describes the unit with `units.lua` limited to the new ids (`build_units_query(only_unit_ids=...)`), so the action result carries the same detail as the Units section. Live-verified at T86 on 2026-12-06 for a gold purchase (Scout, appears with 0 moves) and for a forest chop (`UNITOPERATION_REMOVE_FEATURE`) that completed a Scout in the same turn: the unit appears at once, with full moves, not at the next turn start. The Great Person and `UNITOPERATION_HARVEST_RESOURCE` paths use the same code but are not yet live-verified.
+
 ## Which context has fresh state
 
 The two Lua contexts update at different times for different subsystems, and the direction is opposite for combat and diplomacy.

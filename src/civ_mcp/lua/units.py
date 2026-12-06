@@ -24,8 +24,13 @@ from civ_mcp.lua.models import (
 
 log = logging.getLogger(__name__)
 
-def build_units_query() -> str:
+def build_units_query(only_unit_ids: list[int] | None = None) -> str:
     """InGame context: lists all units with upgrade and builder improvement info.
+
+    ``only_unit_ids`` limits the reply to those units (used to describe a
+    unit an action just created without scanning every unit); None lists
+    all of them. With a filter, formation links are only reported between
+    units in the filter.
 
     The Lua lives in ``units.lua`` (loaded via ``load_lua_template``) and emits
     pipe-delimited lines for :func:`parse_units_response` — not narrated prose
@@ -50,9 +55,16 @@ def build_units_query() -> str:
     deny-list of actions owned by dedicated commands). Parsed into
     :attr:`UnitInfo.available_actions`.
     """
-    return load_lua_template("units.lua").replace(
-        "__LUA_OCCUPANCY_CLASS__", _LUA_OCCUPANCY_CLASS
-    ).replace("__MCP_SENTINEL_TAG__", SENTINEL)
+    if only_unit_ids is None:
+        id_filter = "nil"
+    else:
+        id_filter = "{" + ",".join(f"[{int(i)}]=true" for i in only_unit_ids) + "}"
+    return (
+        load_lua_template("units.lua")
+        .replace("__LUA_OCCUPANCY_CLASS__", _LUA_OCCUPANCY_CLASS)
+        .replace("__ONLY_UNIT_IDS__", id_filter)
+        .replace("__MCP_SENTINEL_TAG__", SENTINEL)
+    )
 
 
 def build_foreign_units_query() -> str:
@@ -72,8 +84,9 @@ def build_own_unit_ids_query() -> str:
     """GameCore context: the ids of the local player's units.
 
     Emits one ``UNITID|id|UNIT_TYPE|x|y`` line per unit on the map. Used to
-    find a unit that an action just created (a recruited Great Person) by
-    comparing the ids before and after. The Lua lives in
+    find a unit that an action just created (a recruited Great Person, a
+    purchased unit, a unit completed by a harvest) by comparing the ids
+    before and after. The Lua lives in
     ``own_unit_ids.lua``.
     """
     return load_lua_template("own_unit_ids.lua").replace(

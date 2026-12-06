@@ -32,6 +32,11 @@
 
 __LUA_OCCUPANCY_CLASS__
 local id = Game.GetLocalPlayer()
+-- Optional unit filter, set by build_units_query(only_unit_ids=...): nil for
+-- every unit, else a set {[unitId] = true} and only those units are reported
+-- (used to describe a unit an action just created). Formation lines only
+-- pair units that pass the filter.
+local ONLY_IDS = __ONLY_UNIT_IDS__
 local tileUnits = {}
 -- Localized game text made safe for the pipe-delimited reply: markup tags
 -- ([ICON_..], [NEWLINE], ...) and the token delimiters are removed.
@@ -55,7 +60,7 @@ local function promoToken(pidx)
 end
 for i, u in Players[id]:GetUnits():Members() do
     local x, y = u:GetX(), u:GetY()
-    if x ~= -9999 then
+    if x ~= -9999 and (ONLY_IDS == nil or ONLY_IDS[u:GetID()]) then
         local uid = u:GetID()
         local entry = GameInfo.Units[u:GetType()]
         local ut = entry and entry.UnitType or "UNKNOWN"
@@ -664,7 +669,7 @@ local function uactionNeeds(row, h, isCommand)
 end
 for _, u2 in Players[id]:GetUnits():Members() do
     local x2 = u2:GetX()
-    if x2 ~= -9999 then
+    if x2 ~= -9999 and (ONLY_IDS == nil or ONLY_IDS[u2:GetID()]) then
         local uid2 = u2:GetID()
         local uEntry = GameInfo.Units[u2:GetType()]
         local isProphet = uEntry ~= nil and uEntry.UnitType == "UNIT_GREAT_PROPHET"

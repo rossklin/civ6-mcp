@@ -41,7 +41,7 @@ from civ_mcp.lua.map_tacks import (
     build_map_tacks_query,
     normalize_tack_type,
 )
-from civ_mcp.narrate import narrate_settle_candidates
+from civ_mcp.narrate import narrate_settle_candidates, narrate_units
 from civ_mcp.narrate_unified import narrate_full_state
 
 if TYPE_CHECKING:
@@ -51,6 +51,12 @@ log = logging.getLogger(__name__)
 
 # Placing a map tack takes separate round-trips (create, set type, read back)
 # with a pause between them; see GameState.place_map_tack.
+# Unit actions that add production to a city and can thereby complete the
+# unit it is building at once; unit_action reports the new unit for these.
+_UNIT_CREATING_ACTIONS = frozenset(
+    {"UNITOPERATION_HARVEST_RESOURCE", "UNITOPERATION_REMOVE_FEATURE"}
+)
+
 _MAP_TACK_SETTLE_SECONDS = 0.5
 _MAP_TACK_SET_ATTEMPTS = 3
 
@@ -540,8 +546,116 @@ class GameState:
             promotion_type=promotion_type,
             wmd_type=wmd_type,
         )
+        # A harvest or feature removal adds production to the city, which
+        # can complete the unit it is building at once.
+        may_create = unit_action.upper() in _UNIT_CREATING_ACTIONS
+        before = (
+            await self._snapshot_own_unit_ids("Unit action") if may_create else None
+        )
         lines = await self.conn.execute_write(lua)
-        return _action_result(lines)
+        result = _action_result(lines)
+        if may_create and any(l.startswith("OK:") for l in lines):
+            result += await self._report_new_units(
+                before, what="Unit action", polls=3, none_text=None
+            )
+        return result
+
+    async def _snapshot_own_unit_ids(
+        self, what: str
+    ) -> dict[int, tuple[str, int, int]] | None:
+        """Our unit ids before an action that may create a unit.
+
+        None (with a logged warning) when the list could not be read.
+        """
+        try:
+            return lq.parse_own_unit_ids(
+                await self.conn.execute_read(lq.build_own_unit_ids_query())
+            )
+        except Exception:
+            log.warning("%s: unit snapshot failed", what, exc_info=True)
+            return None
+
+    async def _report_new_units(
+        self,
+        before: dict[int, tuple[str, int, int]] | None,
+        *,
+        what: str,
+        polls: int,
+        none_text: str | None,
+    ) -> str:
+        """Describe the units created since ``before`` was taken.
+
+        Returns text to append to the action's result: the new units with
+        the same detail as the Units section of the full game state, so the
+        agent does not have to fetch the state to learn about them.
+
+        The effects of a request land asynchronously (see
+        docs/engine-and-project-notes.md, "Player and city operations land
+        asynchronously"), so the unit ids are re-read up to ``polls`` times,
+        0.25 s apart, and compared with ``before`` (from
+        :meth:`_snapshot_own_unit_ids`).
+
+        ``none_text`` is what to say when no unit appears. Pass None for an
+        action that only sometimes creates a unit: then nothing is appended
+        when none appears or when ``before`` could not be read.
+        """
+        if before is None:
+            if none_text is None:
+                return ""
+            return "\nNew unit: unknown (unit list could not be read)"
+
+        new: dict[int, tuple[str, int, int]] = {}
+        for _ in range(polls):
+            await asyncio.sleep(0.25)
+            try:
+                after = lq.parse_own_unit_ids(
+                    await self.conn.execute_read(lq.build_own_unit_ids_query())
+                )
+            except Exception:
+                log.warning("%s: unit readback failed", what, exc_info=True)
+                continue
+            new = {uid: info for uid, info in after.items() if uid not in before}
+            if new:
+                break
+        if not new:
+            if none_text is None:
+                return ""
+            log.warning("%s: no new unit appeared", what)
+            return "\n" + none_text
+
+        # Full details from the Units query, limited to the new units. It
+        # runs in InGame, which can learn of the unit a moment after
+        # GameCore, hence the second attempt.
+        units: list[lq.UnitInfo] = []
+        for attempt in range(2):
+            if attempt:
+                await asyncio.sleep(0.25)
+            try:
+                unit_lines = await self.conn.execute_write(
+                    lq.build_units_query(only_unit_ids=sorted(new))
+                )
+                units = [
+                    u for u in lq.parse_units_response(unit_lines) if u.unit_id in new
+                ]
+            except Exception:
+                log.warning("%s: new unit details query failed", what, exc_info=True)
+                continue
+            if len(units) == len(new):
+                break
+
+        text = ""
+        if units:
+            heading = "New unit:" if len(new) == 1 else "New units:"
+            text += "\n" + narrate_units(units, heading=heading)
+        described = {u.unit_id for u in units}
+        for uid, (utype, x, y) in new.items():
+            if uid not in described:
+                log.warning("%s: no details for new unit %s (%s)", what, uid, utype)
+                text += (
+                    f"\nNew unit: {utype} [id:{uid}] at ({x},{y})"
+                    " (details could not be read)"
+                )
+        return text
 
     async def skip_unit(self, unit_id: int) -> str:
         lua = lq.build_skip_unit(unit_id)
@@ -665,8 +779,21 @@ class GameState:
         yield_type: str = "YIELD_GOLD",
     ) -> str:
         lua = lq.build_purchase_item(city_id, item_type, item_name, yield_type)
+        is_unit = item_type.upper() == "UNIT"
+        before = await self._snapshot_own_unit_ids("Purchase") if is_unit else None
         lines = await self.conn.execute_write(lua)
-        return _action_result(lines)
+        result = _action_result(lines)
+        if is_unit and any(l.startswith("OK:") for l in lines):
+            result += await self._report_new_units(
+                before,
+                what="Purchase",
+                polls=8,
+                none_text=(
+                    "New unit: none appeared yet — check the Units section"
+                    " of get_full_game_state"
+                ),
+            )
+        return result
 
     async def set_research(self, tech_name: str) -> str:
         lua = lq.build_set_research(tech_name)
@@ -1604,48 +1731,22 @@ class GameState:
     async def _claim_great_person(self, lua: str) -> str:
         """Run a recruit/patronize request and report the unit it created.
 
-        The request is asynchronous (see docs/engine-and-project-notes.md,
-        "Player and city operations land asynchronously"), so the new unit
-        is found by comparing our unit ids before the request with the ids
-        on later round-trips.
+        The unit is found and described by :meth:`_report_new_units`.
         """
-        before: dict[int, tuple[str, int, int]] | None = None
-        try:
-            before = lq.parse_own_unit_ids(
-                await self.conn.execute_read(lq.build_own_unit_ids_query())
-            )
-        except Exception:
-            log.warning("Great person: unit snapshot failed", exc_info=True)
-
+        before = await self._snapshot_own_unit_ids("Great person")
         lines = await self.conn.execute_write(lua)
         result = lines[0] if lines else "No response"
         if not result.startswith("OK:"):
             return result
-        if before is None:
-            return result + "|new unit: unknown (unit list could not be read)"
-
-        for _ in range(8):
-            await asyncio.sleep(0.25)
-            try:
-                after = lq.parse_own_unit_ids(
-                    await self.conn.execute_read(lq.build_own_unit_ids_query())
-                )
-            except Exception:
-                log.warning("Great person: unit readback failed", exc_info=True)
-                continue
-            new_units = [
-                (uid, info) for uid, info in after.items() if uid not in before
-            ]
-            if new_units:
-                return result + "".join(
-                    f"|new unit: {utype} [id:{uid}] at ({x},{y})"
-                    for uid, (utype, x, y) in new_units
-                )
-        log.warning("Great person: no new unit appeared after %r", result)
-        return (
-            result
-            + "|new unit: none appeared yet — some Great People take effect"
-            " immediately without a unit; otherwise check the Units section"
+        return result + await self._report_new_units(
+            before,
+            what="Great person",
+            polls=8,
+            none_text=(
+                "New unit: none appeared yet — some Great People take effect"
+                " immediately without a unit; otherwise check the Units section"
+                " of get_full_game_state"
+            ),
         )
 
     async def recruit_great_person(self, individual_id: int) -> str:
