@@ -183,6 +183,7 @@ Command output:
 - When one of your units dies, the report does not say what killed it.
 - A tribal village gives one random reward out of many: gold, faith, XP, era score, a tech or civic boost, population, a unit and others. What the `game:` lines show is the whole reward, also when it is only XP and era score.
 - The population reward of a tribal village is reported at the tile of the unit that entered the village, and the city that grew is not named. The population goes to your nearest city.
+- Command output for actions related to diplomacy, trade and messages is ordered separately from other actions.
 
 Unit actions:
 - A new unit that shares a tile with another unit of the same class, such as a new Warrior in a city with a garrisoned Slinger, needs to move to an un-stacked tile before performing any other actions.

@@ -3046,7 +3046,7 @@ async def execute_commands(ctx: Context, commands_json: str) -> str:
         # Pass remaining commands to the executor.
         if remaining:
             rem_json = json.dumps(remaining)
-            rest_result = await _execute_commands(gs, rem_json)
+            rest_result = await _execute_commands(gs, rem_json, len(results))
             if results:
                 results.append(rest_result)
             else:

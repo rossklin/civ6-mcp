@@ -265,7 +265,7 @@ def _convert_params(params: dict[str, Any]) -> dict[str, Any]:
     return converted
 
 
-async def execute_commands(gs: GameState, commands_json: str) -> str:
+async def execute_commands(gs: GameState, commands_json: str, already_counted: int) -> str:
     """Parse and execute a JSON array of commands.
 
     Args:
@@ -288,7 +288,7 @@ async def execute_commands(gs: GameState, commands_json: str) -> str:
         return "No commands to execute."
 
     results: list[str] = []
-    total = len(commands)
+    total = len(commands) + already_counted
 
     # Game feedback (notifications, popups, floating text): report what each
     # command adds to the log. Some of it lands seconds late (a war
