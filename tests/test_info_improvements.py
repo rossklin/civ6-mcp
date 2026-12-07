@@ -349,6 +349,94 @@ class TestCityStateOps:
         assert "at (12,10) — religious:110 moves 4/4" in text
         assert text.count("religious:") == 1
 
+    def test_standing_state_range_and_promotion_class_are_shown(self):
+        from civ_mcp.lua.units import parse_units_response
+
+        # columns 21-24: activity~fortifyTurns | range | class | operation
+        tail = "||0||0|||||0|1~0~15|"
+        tgt = "UNIT_WARRIOR@4,5~hp:80~dd:30~da:0~r:1~class:MELEE~m:hills +3"
+        # A reply without the new columns (older Lua)
+        old = "7|Warrior|UNIT_WARRIOR|1,1|2/2|100/100|20|0|0||0|0||0|||||0"
+
+        def reply(ops):
+            # Activities as seen live: fortify and alert are both SENTRY,
+            # heal and auto-explore both OPERATION; a woken unit keeps its
+            # fortify turns
+            return [
+                f"1|Archer|UNIT_ARCHER|3,5|2/2|100/100|15|25|0|{tgt}{tail}"
+                f"|AWAKE~2|3|RANGED|{ops[0]}",
+                f"2|Scout|UNIT_SCOUT|9,9|0/3|100/100|10|0|0|{tail}"
+                f"|OPERATION~0|0|RECON|{ops[1]}",
+                f"3|Warrior|UNIT_WARRIOR|8,8|2/2|60/100|20|0|0|{tail}"
+                f"|OPERATION~2|0|MELEE|{ops[2]}",
+                f"4|Spearman|UNIT_SPEARMAN|7,7|2/2|100/100|25|0|0|{tail}"
+                f"|SENTRY~2|0|ANTI_CAVALRY|{ops[3]}",
+                f"5|Builder|UNIT_BUILDER|6,6|2/2|100/100|0|0|3|{tail}"
+                f"|OPERATION~1|0||{ops[4]}",
+                f"6|Warrior|UNIT_WARRIOR|5,5|2/2|100/100|20|0|0|{tail}"
+                f"|SENTRY~2|0|MELEE|{ops[5]}",
+                old,
+            ]
+
+        def line_of(unit_id):
+            lines = nr.narrate_units(units).split("\n")
+            return next(ln for ln in lines if f"[id:{unit_id}]" in ln)
+
+        def tags(unit_id):
+            return line_of(unit_id).replace(f"[id:{unit_id}]", "")
+
+        # The bridge is not installed: units.lua says so and reports "?"
+        units = parse_units_response(
+            ["MCP_TRACE|units|unit operation bridge is not installed"]
+            + reply(["?"] * 6)
+        )
+        assert len(units) == 7
+        assert all(u.operation is None for u in units)
+        assert (units[0].activity, units[0].fortify_turns) == ("AWAKE", 2)
+        assert units[0].attack_range == 3
+        assert units[0].promotion_class == "RANGED"
+        assert units[0].targets[0].promotion_class == "MELEE"
+        assert (units[6].activity, units[6].fortify_turns) == ("", 0)
+        assert units[6].promotion_class == ""
+        # Without the operation fortify and alert look the same
+        assert "[FORTIFIED OR ON ALERT]" in line_of(4)
+        assert "[FORTIFIED OR ON ALERT]" in line_of(6)
+        assert "[" not in tags(2) and "[HP: 60/100]" in tags(3)
+
+        units = parse_units_response(
+            reply(
+                [
+                    "NONE",
+                    "UNITOPERATION_AUTOMATE_EXPLORE",
+                    "UNITOPERATION_HEAL",
+                    "UNITOPERATION_ALERT",
+                    "UNITOPERATION_FORTIFY",
+                    "NONE",
+                ]
+            )
+        )
+        assert units[0].operation == ""
+        assert units[2].operation == "UNITOPERATION_HEAL"
+        assert units[6].operation is None
+
+        assert "— CS:15 RS:25 range:3 class:RANGED moves 2/2" in line_of(1)
+        # A woken unit still has fortify turns but no standing order
+        assert "[" not in tags(1)
+        assert "CAN ATTACK: UNIT_WARRIOR at (4,5) HP:80 class:MELEE — est" in (
+            nr.narrate_units(units)
+        )
+        assert "[AUTO-EXPLORING]" in line_of(2) and "class:RECON" in line_of(2)
+        assert "[HEALING]" in line_of(3) and "FORTIFIED" not in line_of(3)
+        assert "[ON ALERT]" in line_of(4) and "class:ANTI_CAVALRY" in line_of(4)
+        assert "FORTIFIED" not in line_of(4)
+        # No class or range on a unit that does not fight
+        assert "class:" not in line_of(5) and "range:" not in line_of(5)
+        # The fortify operation is still running: not fortified yet
+        assert "[FORTIFYING]" in line_of(5) and "FORTIFIED" not in line_of(5)
+        # Fully fortified: SENTRY without an operation
+        assert "[FORTIFIED]" in line_of(6)
+        assert "[" not in tags(7)
+
     def test_promotions_level_and_xp_are_shown(self):
         from civ_mcp.lua.units import parse_units_response
 

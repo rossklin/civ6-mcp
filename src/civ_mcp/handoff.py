@@ -294,6 +294,38 @@ async def install_government_screen_fix(conn: GameConnection) -> str:
     return ", ".join(results) if results else "no government contexts"
 
 
+def build_unit_operation_bridge_lua() -> str:
+    """Lua (GameCore) that installs ``ExposedMembers.MCP_UnitOperation``.
+
+    The units query runs in InGame, where a unit's standing operation
+    cannot be read; this function reads it in GameCore for it. See the
+    template for the details.
+    """
+    return load_lua_template("unit_operation_bridge.lua").replace(
+        "__MCP_SENTINEL_TAG__", SENTINEL
+    )
+
+
+async def install_unit_operation_bridge(conn: GameConnection) -> str:
+    """Install the unit operation bridge in GameCore. Returns status string.
+
+    The function is lost when a save is loaded, so this is re-applied by
+    :class:`HandoffKeeper` with the other installs. Until then the units
+    query reports the operation as unknown.
+    """
+    lines = await conn.execute_read(
+        build_unit_operation_bridge_lua(), perspective=False
+    )
+    status = next(
+        (l[13:] for l in lines if l.startswith("UNITOPBRIDGE|")), "unknown"
+    )
+    if status != "installed":
+        log.warning("Unit operation bridge: unexpected reply %r", lines)
+    else:
+        log.info("Unit operation bridge: %s", status)
+    return status
+
+
 def build_status_lua() -> str:
     """GameCore Lua reporting turn, local player, and handler presence."""
     return (

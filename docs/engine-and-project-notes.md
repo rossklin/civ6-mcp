@@ -125,6 +125,34 @@ Verified at T57 on 2026-12-06 (Sumeria), from InGame. Used by `units.lua` and `f
 - Religious units earn no experience, so the Units section shows level and XP only for units with combat or ranged strength.
 - The call works on foreign units too (a Russian Apostle, Scouts and an Archer each reported one promotion). The game itself shows only the count for them, as the number on the unit's flag (`UnitFlagManager.lua`, `UpdatePromotions`), so the Foreign Units section shows `promotions:N` and not which ones.
 
+### A unit's standing order: activity, operation and fortify turns
+
+Verified at T32 on 2026-12-07 (Zulu), by giving each order through `unit_action` and reading both contexts. Used by `units.lua`, `unit_operation_bridge.lua` and `narrate._standing_order_tag`.
+
+| Order given | `UnitManager.GetActivityType(u)` (InGame) | `u:GetOperationType()` (GameCore) | Startable to end it |
+|---|---|---|---|
+| none, or woken | `ACTIVITY_AWAKE` | -1 | |
+| `UNITOPERATION_FORTIFY` (Warrior) | `ACTIVITY_SENTRY` | -1 | `UNITCOMMAND_WAKE` |
+| `UNITOPERATION_ALERT` (Warrior) | `ACTIVITY_SENTRY` | hash of `UNITOPERATION_ALERT` | `WAKE` and `UNITCOMMAND_CANCEL` |
+| `UNITOPERATION_HEAL` (Scout) | `ACTIVITY_OPERATION` | hash of `UNITOPERATION_HEAL` | `CANCEL` |
+| `UNITOPERATION_AUTOMATE_EXPLORE` (Scout) | `ACTIVITY_OPERATION` | hash of `UNITOPERATION_AUTOMATE_EXPLORE` | `CANCEL` |
+
+- **Only GameCore names the operation.** `GetOperationType` does not exist on the InGame unit object. It returns a hash that matches `GameInfo.UnitOperations` rows, and it was up to date on the round-trip after the order.
+- **InGame reaches it through `ExposedMembers`.** That table is shared by the two Lua states, and a function stored in it from GameCore runs in GameCore when InGame calls it: a probe function returning `GetOperationType()` gave the three operations above when called from InGame. `unit_operation_bridge.lua` installs `ExposedMembers.MCP_UnitOperation(playerId, unitId)` this way and `units.lua` calls it, so the operation is a column of the units reply. The function lives in the GameCore state and is expected to be lost on a save load, so `handoff.install_unit_operation_bridge` is run at server start and by the keeper's post-install hooks. After a save load on the same day the function was present once the keeper had re-armed (the local player had changed from P1 to P0, so the hooks ran); whether it would have survived the load by itself was not separated from that.
+- **The fortify operation runs while the fortification builds up.** In the loaded save (start of T32, after `skip_remaining_units` on T31) a Scout that had moved on T30 reported `UNITOPERATION_FORTIFY`, `ACTIVITY_OPERATION`, pending operations and 1 fortify turn. The two Warriors and the Archer, which had stood still for longer, reported no operation, `ACTIVITY_SENTRY`, no pending operations and 2 fortify turns. The Warrior fortified by hand already had 2 fortify turns and went straight to that second state. So the operation is shown as `[FORTIFYING]` and sentry without an operation as `[FORTIFIED]`. No value above 2 was seen for the fortify turns; a unit fortified with 0 fortify turns was not tried. Verified through `get_full_game_state` on that save: the Scout showed `[FORTIFYING]`, the Warriors and the Archer `[FORTIFIED]`, and the Scout with the heal order `[HEALING]`. Without it `units.lua` prints a trace line and reports `?`. Verified through `get_full_game_state` after a server restart on the same turn: the five units showed `[HEALING]`, `[FORTIFIED]`, `[AUTO-EXPLORING]`, `[ON ALERT]` and no tag, matching the orders given.
+- **InGame cannot tell fortify from alert, or heal from auto-explore.** The activity is the same for each pair. `u:HasPendingOperations()` is true for alert, heal and auto-explore and false for fortify.
+- **There is no automation flag.** `u:IsAutomated()` (InGame only) stayed false for the auto-exploring Scout, and `UNITCOMMAND_STOP_AUTOMATION` was not startable on it, neither loose nor strict. `CANCEL` is what ends auto-explore.
+- **`GetFortifyTurns()` is not a standing order.** It counts turns without moving (2 after two idle turns) and stays above 0 after `WAKE`, so a woken unit with no order still has it. It was 0 right after the auto-exploring Scout moved. The game draws the fortified flag from it (`UnitFlagManager.lua`, `UpdateFlagType`).
+- **The auto-exploring Scout moved at once** when the order was given (moves 3 to 0), and on later turns it shows full moves until the end of the turn.
+- **A unit that can fortify has no sleep order.** `UNITOPERATION_SLEEP` was not startable on Warriors, the Archer or Scouts; it is the civilian counterpart. `ACTIVITY_SLEEP` and `ACTIVITY_HEAL` were not seen.
+- **`skip_remaining_units` leaves these orders behind.** After it ran on T31 the Warriors and the Archer were in `ACTIVITY_SENTRY` and the Scouts in `ACTIVITY_OPERATION`.
+- **Two fortify turns are the full bonus.** A Hungarian Scout that the human fortified (T33, after standing still the turn before) reported 2 fortify turns, `ACTIVITY_SENTRY` and no operation, read from the Zulu seat. The combat preview for our Archer listed "+6 Fortified Defense" for it, and the Foreign Units section showed `fortified`. So `GetFortifyTurns()`, `GetActivityType` and the bridge all answer for a foreign unit.
+- **Auto-explore persists.** On the turn after the order the Scout showed full moves (3/3) and still reported `UNITOPERATION_AUTOMATE_EXPLORE`, so the `[AUTO-EXPLORING]` tag stays.
+- **Moving ends the fortified state.** The fortified Archer moved one tile and showed no standing-order tag afterwards.
+- **A war declaration moves the other side's units out of our territory at once.** A Hungarian Scout standing inside Zulu borders was one tile further away, outside them, on the next read.
+- `ActivityTypes` values are hashes, and `ActivityTypes.NO_ACTIVITY` is -1.
+- `u:GetRange()` works in both contexts: 2 for an Archer, 0 for melee units and for a foreign Scout. `GetFortifyTurns()` also answered for the foreign Scout (0). A foreign ranged unit and a foreign fortified unit are not yet seen.
+
 ### `PlayersVisibility:IsUnitVisible` exists only in InGame
 
 Verified at T85 on 2026-12-02. `PlayersVisibility[me]:IsUnitVisible(unit)` is a function in InGame and nil in GameCore. The game's UI uses it together with tile visibility to decide whether to show a foreign unit (`MapSearchPanel.lua`, `WorldInput.lua`). In the test game it agreed with tile visibility for all 37 foreign units; no stealth unit was present, so the filtering of an unseen unit is not yet observed.

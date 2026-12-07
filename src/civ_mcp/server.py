@@ -505,6 +505,13 @@ async def _open_app_context() -> AsyncIterator[AppContext]:
         except Exception:
             log.warning("Chat panel unhide failed", exc_info=True)
 
+        # Install the unit operation bridge (GameCore): lets the units query
+        # in InGame read each unit's standing operation.
+        try:
+            await handoff.install_unit_operation_bridge(conn)
+        except Exception:
+            log.warning("Unit operation bridge install failed", exc_info=True)
+
         # Register the notification click handler in InGame.
         try:
             note_lines = await conn.execute_write(
@@ -655,6 +662,16 @@ async def _open_app_context() -> AsyncIterator[AppContext]:
 
         keeper.add_post_install_hook(_rearm_chat_shim)
         keeper.add_post_install_hook(_rearm_chat_unhide)
+
+        # Re-arm the unit operation bridge on every keeper cycle (the
+        # function it stores is lost on save load).
+        async def _rearm_unit_operation_bridge():
+            try:
+                await handoff.install_unit_operation_bridge(conn)
+            except Exception:
+                log.warning("Unit operation bridge re-arm failed", exc_info=True)
+
+        keeper.add_post_install_hook(_rearm_unit_operation_bridge)
 
         # Stash for cleanup.
 

@@ -166,6 +166,9 @@ Game state:
 - Positive Y is north on the map, ositive X is east.
 - Your own units show HP only when they are damaged. A unit without an HP tag is at full health.
 - A unit tagged `[MOVING TO (x,y)]` still has full movement points at the start of your turn. It makes its queued move when `end_turn` is called, so do not issue the move again.
+- A unit tagged `[AUTO-EXPLORING]` also shows full movement points. It explores by itself when `end_turn` is called and keeps doing so every turn, so do not issue the order again. `UNITCOMMAND_CANCEL` or any new order ends it.
+- `[FORTIFIED]`, `[FORTIFYING]`, `[SLEEPING]`, `[ON ALERT]` and `[HEALING]` on a unit show the standing order it already has. These units need no new order. `[FORTIFYING]` means the unit has the fortify order but is still building its fortifications; it shows `[FORTIFIED]` once they are complete. A unit without such a tag has none, also when it stood still last turn.
+- `class:` on a unit, a foreign unit or an attack target is its promotion class (MELEE, RANGED, ANTI_CAVALRY, ...). A bonus worded "vs. melee units" applies to targets with `class:MELEE`.
 - A diplomacy modifier can be listed as "Unknown Reason". The game engine gives no text for some modifiers. The value still counts.
 - A unit gets a new id and expends all movement points when it is upgraded.
 

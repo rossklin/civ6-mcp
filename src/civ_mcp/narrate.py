@@ -146,6 +146,8 @@ def _format_attack_target(t: lq.AttackTarget) -> str:
         parts.append(f" HP:{t.hp}/{t.hp_max}")
     elif t.hp > 0:
         parts.append(f" HP:{t.hp}")
+    if t.promotion_class:
+        parts.append(f" class:{t.promotion_class}")
     if t.est_damage_to_defender > 0:
         parts.append(f" — est ~{t.est_damage_to_defender} dmg")
         if t.is_kill and not is_district:
@@ -224,6 +226,43 @@ def _format_unit_actions(actions: list[lq.UnitActionInfo]) -> str:
     return ", ".join(parts)
 
 
+# UnitInfo.operation -> tag on the unit's line. Other operations get none:
+# a queued move has its own [MOVING TO] tag, and a spy's mission is shown
+# in the Spies section.
+_OPERATION_TAGS = {
+    "UNITOPERATION_AUTOMATE_EXPLORE": " [AUTO-EXPLORING]",
+    "UNITOPERATION_HEAL": " [HEALING]",
+    "UNITOPERATION_ALERT": " [ON ALERT]",
+    "UNITOPERATION_SLEEP": " [SLEEPING]",
+    # Still building up: the fortify operation ends once the unit is fully
+    # fortified, and the unit is then in the SENTRY activity without one.
+    "UNITOPERATION_FORTIFY": " [FORTIFYING]",
+}
+# UnitInfo.activity -> tag, for the states that are not operations (AWAKE
+# and HOLD get none: a skipped turn is not a standing order)
+_ACTIVITY_TAGS = {
+    "SLEEP": " [SLEEPING]",
+    "HEAL": " [HEALING]",
+    "INTERCEPT": " [INTERCEPTING]",
+}
+
+
+def _standing_order_tag(u: lq.UnitInfo) -> str:
+    """The tag for the standing order a unit already has, "" for none.
+
+    The operation (GameCore) names heal, alert, auto-explore and a fortify
+    that is still building up. A fully fortified unit has no operation: it
+    is the SENTRY activity without one. When the operation was not read,
+    SENTRY cannot be told apart.
+    """
+    tag = _OPERATION_TAGS.get(u.operation or "", "")
+    if tag:
+        return tag
+    if u.activity == "SENTRY":
+        return " [FORTIFIED]" if u.operation is not None else " [FORTIFIED OR ON ALERT]"
+    return _ACTIVITY_TAGS.get(u.activity, "")
+
+
 def narrate_units(
     units: list[lq.UnitInfo],
     threats: list[lq.ThreatInfo] | None = None,
@@ -250,8 +289,15 @@ def narrate_units(
             strength = f" CS:{u.combat_strength}"
             if u.ranged_strength > 0:
                 strength += f" RS:{u.ranged_strength}"
+                if u.attack_range > 0:
+                    strength += f" range:{u.attack_range}"
         if u.religious_strength > 0:
             strength += f" religious:{u.religious_strength}"
+        # Promotion class only for units that fight: it decides which
+        # "vs <class> units" bonuses apply.
+        if u.promotion_class and (u.combat_strength > 0 or u.ranged_strength > 0):
+            strength += f" class:{u.promotion_class}"
+        standing_flag = _standing_order_tag(u)
         status = ""
         if u.health < u.max_health:
             status = f" [HP: {u.health}/{u.max_health}]"
@@ -303,7 +349,7 @@ def narrate_units(
         )
         lines.append(
             f"  {u.name} ({u.unit_type}) at ({u.x},{u.y}) —{strength} "
-            f"moves {moves_disp}{charges}{xp_flag}{religion_flag}{status}{route_flag}{queued_flag}{levy_flag}{promo_flag}{upgrade_flag} "
+            f"moves {moves_disp}{charges}{xp_flag}{religion_flag}{status}{route_flag}{queued_flag}{standing_flag}{levy_flag}{promo_flag}{upgrade_flag} "
             f"[id:{u.unit_id}]"
         )
         if u.formation_linked_to is not None:

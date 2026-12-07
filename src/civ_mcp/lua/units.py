@@ -645,7 +645,7 @@ def _parse_attack_target(token: str) -> AttackTarget:
     """Parse one target token from the units query into an AttackTarget.
 
     Formats (most-derived first):
-      new:   ``eName@tx,ty~hp:EHP~dd:N~da:N~r:0~kind:K~captures:NAME~m:mod1,mod2``
+      new:   ``eName@tx,ty~hp:EHP~dd:N~da:N~r:0~kind:K~captures:NAME~class:C~m:mod1,mod2``
              dd/da are the engine's predicted damage to the defender/attacker
              (from CombatManager.SimulateAttackInto), carried verbatim.
              kind: attack (default) | capture (unescorted civilian — move
@@ -654,7 +654,8 @@ def _parse_attack_target(token: str) -> AttackTarget:
              defensible district: eName is the DISTRICT_* type, with
              ``~max:N`` the defense layer's max HP and ``~city:NAME`` the
              owning city). captures names a civilian escorted by the
-             defender (melee kill captures it).
+             defender (melee kill captures it). class is the target unit's
+             promotion class without the PROMOTION_CLASS_ prefix.
       old:   ``eName@tx,ty(EHP hp)``
       legacy:``tx,ty``  (bare — tests only; no estimate)
     """
@@ -695,6 +696,7 @@ def _parse_attack_target(token: str) -> AttackTarget:
             captures=fields.get("captures", "") or "",
             hp_max=int(fields.get("max", "0") or "0"),
             city=(fields.get("city", "") or "").strip(),
+            promotion_class=fields.get("class", "") or "",
         )
     # Old format: eName@tx,ty(EHP hp)
     if "@" in token:
@@ -776,9 +778,13 @@ def parse_units_response(lines: list[str]) -> list[UnitInfo]:
                     )
                 )
     # Pass 2: parse unit lines with formation lookup
-    # Line format: id|name|type|x,y|moves/max|hp/max|cs|rs|charges|targets|promo|canUp|upName|upCost|imps|religion|queuedX,queuedY|levy|religiousStrength|level~xp~xpNext|ownedPromos
+    # Line format: id|name|type|x,y|moves/max|hp/max|cs|rs|charges|targets|promo|canUp|upName|upCost|imps|religion|queuedX,queuedY|levy|religiousStrength|level~xp~xpNext|ownedPromos|activity~fortifyTurns|range|promotionClass|operation
     for line in lines:
         if line.startswith(("FORMATION|", "UACTION|")):
+            continue
+        if line.startswith("MCP_TRACE|"):
+            # A lookup that failed in units.lua (it says which and why)
+            log.warning("units query: %s", line[len("MCP_TRACE|") :])
             continue
         parts = line.split("|")
         if len(parts) < 6:
@@ -843,6 +849,28 @@ def parse_units_response(lines: list[str]) -> list[UnitInfo]:
                 log.warning(
                     "bad religious strength for unit %s: %r", parts[0], parts[18]
                 )
+        # parts[21]: "<activity>~<fortify turns>", empty when the lookup
+        # failed in Lua (which then printed a trace line)
+        activity = ""
+        fortify_turns = 0
+        if len(parts) > 21 and parts[21]:
+            activity, _, fort_raw = parts[21].partition("~")
+            try:
+                fortify_turns = int(float(fort_raw))
+            except ValueError:
+                log.warning("bad activity for unit %s: %r", parts[0], parts[21])
+        attack_range = 0
+        if len(parts) > 22 and parts[22]:
+            try:
+                attack_range = int(float(parts[22]))
+            except ValueError:
+                log.warning("bad range for unit %s: %r", parts[0], parts[22])
+        promotion_class = parts[23] if len(parts) > 23 else ""
+        # parts[24]: the unit's standing operation: an OperationType, "NONE"
+        # for none, "?" when units.lua could not read it
+        operation: str | None = None
+        if len(parts) > 24 and parts[24] and parts[24] != "?":
+            operation = "" if parts[24] == "NONE" else parts[24]
         fm = formations.get(int(parts[0]))
         units.append(
             UnitInfo(
@@ -858,6 +886,11 @@ def parse_units_response(lines: list[str]) -> list[UnitInfo]:
                 combat_strength=cs,
                 ranged_strength=rs,
                 religious_strength=religious_strength,
+                attack_range=attack_range,
+                promotion_class=promotion_class,
+                activity=activity,
+                operation=operation,
+                fortify_turns=fortify_turns,
                 build_charges=charges,
                 targets=targets,
                 available_promotions=available_promotions,

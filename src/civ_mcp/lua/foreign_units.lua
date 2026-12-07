@@ -86,9 +86,34 @@ for pid = 0, 63 do
                     local rs = info and info.RangedCombat or 0
                     local rel = info and info.ReligiousStrength or 0
                     if cs > 0 then line = line .. " CS:" .. cs end
-                    if rs > 0 then line = line .. " RS:" .. rs .. " range:" .. (info.Range or 0) end
+                    if rs > 0 then
+                        -- Range as the unit panel shows it for a target
+                        -- (UnitPanel.lua: pkDefender:GetRange()), else the
+                        -- GameInfo base value.
+                        local range = info.Range or 0
+                        local okRng, liveRng = pcall(function() return u:GetRange() end)
+                        if okRng and liveRng ~= nil then
+                            range = liveRng
+                        elseif not okRng then
+                            print("WARN: could not read the range of a unit of player " .. pid .. ": " .. tostring(liveRng))
+                        end
+                        line = line .. " RS:" .. rs .. " range:" .. range
+                    end
                     if rel > 0 then line = line .. " religious:" .. rel end
                     if cs <= 0 and rs <= 0 and rel <= 0 then line = line .. " (no combat strength)" end
+                    -- Promotion class of a fighting unit: decides whether a
+                    -- "vs melee units" style bonus applies against it.
+                    if (cs > 0 or rs > 0) and info.PromotionClass ~= nil then
+                        line = line .. " class:" .. tostring(info.PromotionClass):gsub("^PROMOTION_CLASS_", "")
+                    end
+                    -- Fortified, as the game draws the unit's flag
+                    -- (UnitFlagManager.lua UpdateFlagType).
+                    local okFort, fortTurns = pcall(function() return u:GetFortifyTurns() end)
+                    if okFort then
+                        if fortTurns ~= nil and fortTurns > 0 then line = line .. " fortified" end
+                    else
+                        print("WARN: could not read the fortify state of a unit of player " .. pid .. ": " .. tostring(fortTurns))
+                    end
                     -- Number of promotions: all the game shows for a foreign
                     -- unit (the number on its flag, UnitFlagManager.lua
                     -- UpdatePromotions). Which promotions is not shown.

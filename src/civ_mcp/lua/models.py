@@ -232,6 +232,9 @@ class AttackTarget:
     captures: str = ""
     hp_max: int = 0  # district targets only
     city: str = ""  # district targets only: owning city's name
+    # Promotion class of a unit target without the PROMOTION_CLASS_ prefix
+    # ("MELEE", "ANTI_CAVALRY"); "" for districts and classless units.
+    promotion_class: str = ""
 
 
 @dataclass
@@ -303,6 +306,22 @@ class UnitInfo:
     ranged_strength: int = 0
     # Strength in theological combat (Apostle, Inquisitor, ...), 0 otherwise
     religious_strength: int = 0
+    # Attack range of a ranged unit, with the unit's range bonuses
+    attack_range: int = 0
+    # Promotion class without the PROMOTION_CLASS_ prefix ("MELEE",
+    # "RANGED"), "" when the unit has none.
+    promotion_class: str = ""
+    # Standing state. activity is the engine's activity name from InGame
+    # (AWAKE, HOLD, SLEEP, HEAL, SENTRY, INTERCEPT, OPERATION; "" when not
+    # reported): SENTRY covers both fortify and alert, OPERATION both heal
+    # and auto-explore. operation is the operation the unit is carrying out,
+    # from GameCore (UNITOPERATION_HEAL, UNITOPERATION_AUTOMATE_EXPLORE,
+    # UNITOPERATION_ALERT, ...): "" for none, None when it was not read.
+    # fortify_turns counts the turns the unit has not moved; it stays > 0
+    # on a unit that was woken, so it is not a standing order.
+    activity: str = ""
+    operation: str | None = None
+    fortify_turns: int = 0
     build_charges: int = 0
     available_promotions: list[PromotionOption] = field(default_factory=list)
     # Promotions the unit already has

@@ -58,6 +58,45 @@ local function promoToken(pidx)
     end
     return pinfo.UnitPromotionType .. "~" .. promoText(pinfo.Name) .. "~" .. promoText(pinfo.Description)
 end
+-- Promotion class of a GameInfo.Units row without its PROMOTION_CLASS_
+-- prefix ("MELEE", "ANTI_CAVALRY"), "" when the unit has none.
+local function promoClass(info)
+    local pc = info and info.PromotionClass or nil
+    if pc == nil then return "" end
+    return (tostring(pc):gsub("^PROMOTION_CLASS_", ""))
+end
+-- Name of a unit's activity ("SLEEP", "SENTRY", "HEAL", ...) from
+-- UnitManager.GetActivityType, the call the unit list uses for its status
+-- icons (UnitPanel.lua). "" for a value that matches no known constant.
+local ACTIVITY_NAMES = {"AWAKE", "HOLD", "SLEEP", "HEAL", "SENTRY", "INTERCEPT", "OPERATION"}
+local function activityName(u)
+    local a = UnitManager.GetActivityType(u)
+    for _, n in ipairs(ACTIVITY_NAMES) do
+        if a == ActivityTypes["ACTIVITY_" .. n] then return n end
+    end
+    return ""
+end
+-- The operation a unit is carrying out (UNITOPERATION_HEAL,
+-- UNITOPERATION_AUTOMATE_EXPLORE, UNITOPERATION_ALERT, ...), read in
+-- GameCore through the bridge that unit_operation_bridge.lua installs in
+-- ExposedMembers: only the GameCore unit object has GetOperationType.
+-- Returns the OperationType, "NONE" for a unit without an operation, and
+-- "?" when it could not be read (a trace line says why; a missing bridge
+-- is reported once).
+local opBridge = ExposedMembers and ExposedMembers.MCP_UnitOperation or nil
+if opBridge == nil then
+    print("MCP_TRACE|units|unit operation bridge is not installed; standing orders are not reported")
+end
+local function unitOperation(unitId)
+    if opBridge == nil then return "?" end
+    local ok, op, why = pcall(opBridge, id, unitId)
+    if not ok or op == nil then
+        print("MCP_TRACE|units|operation lookup failed for unit " .. unitId .. ": " .. tostring(ok and why or op):gsub("|", "/"))
+        return "?"
+    end
+    if op == "" then return "NONE" end
+    return op
+end
 for i, u in Players[id]:GetUnits():Members() do
     local x, y = u:GetX(), u:GetY()
     if x ~= -9999 and (ONLY_IDS == nil or ONLY_IDS[u:GetID()]) then
@@ -67,6 +106,16 @@ for i, u in Players[id]:GetUnits():Members() do
         local nm = Locale.Lookup(u:GetName())
         local cs = entry and entry.Combat or 0
         local rs = entry and entry.RangedCombat or 0
+        -- Attack range as the unit panel shows it (UnitPanel.lua
+        -- ReadUnitData: unit:GetRange()), so range bonuses count; the
+        -- GameInfo base value when the call fails.
+        local unitRange = entry and entry.Range or 0
+        local okRng, liveRng = pcall(function() return u:GetRange() end)
+        if okRng and liveRng ~= nil then
+            unitRange = liveRng
+        elseif not okRng then
+            print("MCP_TRACE|units|GetRange failed for unit " .. uid .. ": " .. tostring(liveRng):gsub("|", "/"))
+        end
         local charges = u:GetBuildCharges() or 0
         local gp = u:GetGreatPerson()
         if gp then
@@ -95,7 +144,7 @@ for i, u in Players[id]:GetUnits():Members() do
         local targets = ""
         local aIsReligious = occupancyClass(entry) == "RELIGIOUS"
         if u:GetMovesRemaining() > 0 and (cs > 0 or rs > 0 or aIsReligious) then
-            local rng = (rs > 0) and (entry and entry.Range or 1) or 1
+            local rng = (rs > 0 and unitRange > 0) and unitRange or 1
             local tgtList = {}
             for dy = -rng, rng do
                 for dx = -rng, rng do
@@ -115,10 +164,10 @@ for i, u in Players[id]:GetUnits():Members() do
                             -- military defender. A support unit is a target
                             -- only when it stands alone (attacking it kills
                             -- it) - same rules as attack_unit.lua.
-                            local def, defHP = nil, 0
+                            local def, defHP, defPC = nil, 0, ""
                             local civ, civHP = nil, 0
-                            local sup, supHP = nil, 0
-                            local rel, relHP = nil, 0
+                            local sup, supHP, supPC = nil, 0, ""
+                            local rel, relHP, relPC = nil, 0, ""
                             -- The list is empty for a tile with no units; a
                             -- district can still be there (below).
                             if plotUnits then
@@ -136,8 +185,9 @@ for i, u in Players[id]:GetUnits():Members() do
                                         if isHostile then
                                             local oName = oInfo and oInfo.UnitType or "UNKNOWN"
                                             local oHP = other:GetMaxDamage() - other:GetDamage()
+                                            local oPC = promoClass(oInfo)
                                             if oClass == "RELIGIOUS" then
-                                                if rel == nil then rel, relHP = oName, oHP end
+                                                if rel == nil then rel, relHP, relPC = oName, oHP, oPC end
                                             elseif oInfo and oInfo.MakeTradeRoute then
                                                 -- A trader is not a capture
                                                 -- target (its route is
@@ -146,9 +196,9 @@ for i, u in Players[id]:GetUnits():Members() do
                                             elseif oClass == "FORMATION_CLASS_CIVILIAN" then
                                                 if civ == nil then civ, civHP = oName, oHP end
                                             elseif oClass == "FORMATION_CLASS_SUPPORT" then
-                                                if sup == nil then sup, supHP = oName, oHP end
+                                                if sup == nil then sup, supHP, supPC = oName, oHP, oPC end
                                             elseif def == nil then
-                                                def, defHP = oName, oHP
+                                                def, defHP, defPC = oName, oHP, oPC
                                             end
                                         end
                                     end
@@ -204,18 +254,18 @@ for i, u in Players[id]:GetUnits():Members() do
                             -- A hostile district outranks every unit on its
                             -- tile (they are not separately targetable, so no
                             -- civilian capture there either).
-                            local simName, simHP = nil, 0
+                            local simName, simHP, simPC = nil, 0, ""
                             local isDistrict = false
                             if dist ~= nil then
                                 simName, simHP = dist, distHP
                                 isDistrict = true
                                 civ = nil
                             elseif def ~= nil and not aIsReligious then
-                                simName, simHP = def, defHP
+                                simName, simHP, simPC = def, defHP, defPC
                             elseif rel ~= nil and aIsReligious then
-                                simName, simHP = rel, relHP
+                                simName, simHP, simPC = rel, relHP, relPC
                             elseif sup ~= nil and not aIsReligious then
-                                simName, simHP = sup, supHP
+                                simName, simHP, simPC = sup, supHP, supPC
                             end
                             -- Engine validity gate - the same operation the
                             -- UI's own move chain (Civ6Common.RequestMoveOperation)
@@ -330,7 +380,12 @@ for i, u in Players[id]:GetUnits():Members() do
                                             distStr = "~kind:district~max:" .. distMax
                                             if distCity ~= "" then distStr = distStr .. "~city:" .. distCity end
                                         end
-                                        table.insert(tgtList, simName .. "@" .. tx .. "," .. ty .. "~hp:" .. simHP .. "~dd:" .. eDD .. "~da:" .. eDA .. "~r:" .. (eR and "1" or "0") .. kindStr .. distStr .. capStr .. modStr)
+                                        -- The target's promotion class, which
+                                        -- decides whether a "vs melee units"
+                                        -- style bonus applies to it.
+                                        local pcStr = ""
+                                        if simPC ~= "" then pcStr = "~class:" .. simPC end
+                                        table.insert(tgtList, simName .. "@" .. tx .. "," .. ty .. "~hp:" .. simHP .. "~dd:" .. eDD .. "~da:" .. eDA .. "~r:" .. (eR and "1" or "0") .. kindStr .. distStr .. capStr .. pcStr .. modStr)
                                     end
                                 elseif civ ~= nil and cs > 0 and d == 1 then
                                     -- Unescorted civilian adjacent to a melee-capable
@@ -507,7 +562,20 @@ for i, u in Players[id]:GetUnits():Members() do
         elseif not okRS then
             print("MCP_TRACE|units|GetReligiousStrength failed: " .. tostring(liveRS))
         end
-        print(uid .. "|" .. nm .. "|" .. ut .. "|" .. x .. "," .. y .. "|" .. u:GetMovesRemaining() .. "/" .. u:GetMaxMoves() .. "|" .. (u:GetMaxDamage() - u:GetDamage()) .. "/" .. u:GetMaxDamage() .. "|" .. cs .. "|" .. rs .. "|" .. charges .. "|" .. targets .. "|" .. promo .. "|" .. canUp .. "|" .. upName .. "|" .. upCost .. "|" .. validImps .. "|" .. relName .. "|" .. queued .. "|" .. levied .. "|" .. relStr .. "|" .. xpInfo .. "|" .. owned)
+        -- Standing state: "<activity>~<fortify turns>". Live-verified T32:
+        -- fortify and alert both give SENTRY, heal and auto-explore both
+        -- give OPERATION, and the fortify turns stay > 0 on a unit that was
+        -- woken. UNITCOMMAND_STOP_AUTOMATION is not startable on an
+        -- auto-exploring unit and unit:IsAutomated() is false for it, so
+        -- InGame has no automation signal: the operation is read below.
+        local activity = ""
+        local okAct, errAct = pcall(function()
+            activity = activityName(u) .. "~" .. (u:GetFortifyTurns() or 0)
+        end)
+        if not okAct then
+            print("MCP_TRACE|units|activity lookup failed for unit " .. uid .. ": " .. tostring(errAct):gsub("|", "/"))
+        end
+        print(uid .. "|" .. nm .. "|" .. ut .. "|" .. x .. "," .. y .. "|" .. u:GetMovesRemaining() .. "/" .. u:GetMaxMoves() .. "|" .. (u:GetMaxDamage() - u:GetDamage()) .. "/" .. u:GetMaxDamage() .. "|" .. cs .. "|" .. rs .. "|" .. charges .. "|" .. targets .. "|" .. promo .. "|" .. canUp .. "|" .. upName .. "|" .. upCost .. "|" .. validImps .. "|" .. relName .. "|" .. queued .. "|" .. levied .. "|" .. relStr .. "|" .. xpInfo .. "|" .. owned .. "|" .. activity .. "|" .. unitRange .. "|" .. promoClass(entry) .. "|" .. unitOperation(uid))
         -- Track tile occupancy + formation state (checked via game API, not heuristic)
         local key = x .. "," .. y
         if not tileUnits[key] then tileUnits[key] = {} end
