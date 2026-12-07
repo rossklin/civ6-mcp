@@ -459,7 +459,7 @@ def _patch(monkeypatch, elig=_elig_ok):
         mailed.append((target, dict(params)))
         return f"mailed-{target}"
 
-    async def fake_exec(gs, js):
+    async def fake_exec(gs, js, already_counted):
         executed.append(js)
         return "engine-ok"
 

@@ -39,7 +39,7 @@ class _FakeGame:
 
 
 def _run(gs, commands) -> str:
-    return asyncio.run(execute_commands(gs, json.dumps(commands)))
+    return asyncio.run(execute_commands(gs, json.dumps(commands), 0))
 
 
 # --- builder ---------------------------------------------------------------
