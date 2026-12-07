@@ -85,7 +85,7 @@ def build_victory_progress_query() -> str:
       ME|pid   (the player this report is for — NOT necessarily player 0)
       PLAYER|pid|name|score|sciVP|sciNeeded|diploVP|tourism|milStr|techs|civics|relCities|staycationers|hasReligion
       CULTURE|civName|ourTourists|theirStaycationers|dominant
-      CAPITAL|civName|holdsOwn
+      CAPITAL|civName|holdsOwn   (true, false, or none = no city founded yet)
       RELMAJ|civName|religionName
     """
     return f"""
@@ -211,7 +211,11 @@ for i = 0, 62 do
             end
             local cap = p:GetCities():GetCapitalCity()
             local holdsOwn = cap and cap:IsOriginalCapital() or false
-            print("CAPITAL|" .. name .. "|" .. tostring(holdsOwn))
+            -- "none" = no city founded yet (start of the game), which is
+            -- not a lost capital.
+            local capState = tostring(holdsOwn)
+            if not cap and p:GetCities():GetCount() == 0 then capState = "none" end
+            print("CAPITAL|" .. name .. "|" .. capState)
             local majRel = p:GetReligion():GetReligionInMajorityOfCities()
             local relName = "none"
             if majRel >= 0 then
@@ -284,7 +288,7 @@ def parse_victory_progress_response(lines: list[str]) -> VictoryProgress:
     players: list[VictoryPlayerProgress] = []
     our_tourists: dict[str, int] = {}
     their_stay: dict[str, int] = {}
-    capitals: dict[str, bool] = {}
+    capitals: dict[str, bool | None] = {}
     rel_majority: dict[str, str] = {}
     rel_founded_names: dict[str, str] = {}
     religions_founded = 0
@@ -341,7 +345,7 @@ def parse_victory_progress_response(lines: list[str]) -> VictoryProgress:
         elif line.startswith("CAPITAL|"):
             p = line.split("|")
             if len(p) >= 3:
-                capitals[p[1]] = p[2] == "true"
+                capitals[p[1]] = None if p[2] == "none" else p[2] == "true"
         elif line.startswith("RELMAJ|"):
             p = line.split("|")
             if len(p) >= 3:

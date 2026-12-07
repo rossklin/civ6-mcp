@@ -96,7 +96,13 @@ local function finish()
     print(table.concat(out, "\n"))
     print("__MCP_SENTINEL_TAG__")
 end
-if emptySlots > 0 then
+-- The first policy cards come with Code of Laws. Before it the slots of the
+-- starting government cannot be filled, so an empty slot is not a problem.
+local codeOfLaws = GameInfo.Civics["CIVIC_CODE_OF_LAWS"]
+local cardsExist = (codeOfLaws == nil) or pCulture:HasCivic(codeOfLaws.Index)
+if not cardsExist then
+    emit("No policy cards unlocked yet (the first come with the Code of Laws civic); the slots stay empty until then.")
+elseif emptySlots > 0 then
     emit("!! " .. emptySlots .. " slot(s) EMPTY - no card is in effect until every slot is filled: call set_policies with an assignment for ALL " .. numSlots .. " slots.")
 end
 
@@ -186,7 +192,11 @@ for policy in GameInfo.Policies() do
     end
 end
 emit("")
-emit("Unlocked policy cards (a card goes in a slot of its own type or in a Wildcard slot):")
+if cardsExist then
+    emit("Unlocked policy cards (a card goes in a slot of its own type or in a Wildcard slot):")
+else
+    emit("No policy cards unlocked yet (the first come with the Code of Laws civic).")
+end
 for _, label in ipairs(groupOrder) do
     local cards = groups[label]
     if #cards > 0 then
@@ -211,7 +221,9 @@ if #darkCards > 0 then
     for _, c in ipairs(darkCards) do emit("    " .. c) end
 end
 
-emit("")
-emit("Use set_policies to fill ALL slots at once, keyed by slot index, e.g. {\"action\": \"set_policies\", \"params\": {\"assignments\": {\"0\": \"POLICY_AGOGE\", \"1\": \"POLICY_URBAN_PLANNING\"}}}")
+if cardsExist then
+    emit("")
+    emit("Use set_policies to fill ALL slots at once, keyed by slot index, e.g. {\"action\": \"set_policies\", \"params\": {\"assignments\": {\"0\": \"POLICY_AGOGE\", \"1\": \"POLICY_URBAN_PLANNING\"}}}")
+end
 
 finish()

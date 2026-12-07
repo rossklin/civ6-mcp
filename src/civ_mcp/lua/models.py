@@ -630,9 +630,9 @@ class VictoryProgress:
         default_factory=dict
     )  # civ_name -> domestic tourists
     # Domination: who holds their original capital?
-    capitals_held: dict[str, bool] = field(
+    capitals_held: dict[str, bool | None] = field(
         default_factory=dict
-    )  # civ_name -> still_holds_own_capital
+    )  # civ_name -> still_holds_own_capital; None = no city founded yet
     # Religion majority per civ
     religion_majority: dict[str, str] = field(
         default_factory=dict

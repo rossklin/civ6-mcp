@@ -59,6 +59,19 @@ def test_rival_intelligence_excludes_us():
     assert [line.strip().split(":")[0] for line in rivals] == ["Cree", "Rome"]
 
 
+def test_capital_states_in_domination_block():
+    """A civ without a city yet has not lost its capital."""
+    lines = _LINES + ["CAPITAL|Cree|true", "CAPITAL|Maya|none", "CAPITAL|Rome|false"]
+    vp = parse_victory_progress_response(lines)
+    assert vp.capitals_held == {"Cree": True, "Maya": None, "Rome": False}
+    block = _section(nr.narrate_victory_progress(vp), "DOMINATION")
+    by_civ = {line.strip().split(":")[0]: line for line in block}
+    assert "holds own capital" in by_civ["Cree"]
+    assert "no capital founded yet" in by_civ["Maya"]
+    assert "CAPITAL LOST" not in by_civ["Maya"]
+    assert "CAPITAL LOST" in by_civ["Rome"]
+
+
 def test_no_marker_when_our_player_is_unknown():
     vp = parse_victory_progress_response(_LINES[1:])  # no ME| line
     assert vp.our_player_id == -1

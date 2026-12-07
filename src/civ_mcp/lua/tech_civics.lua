@@ -39,13 +39,19 @@ local completed = ""
 if completedTechs > 0 or completedCivics > 0 then
     completed = " | Completed: " .. completedTechs .. " techs, " .. completedCivics .. " civics"
 end
+-- The engine gives -1 turns while there is no science or culture income
+-- (before the first city). yieldName is "science" or "culture".
+local function turnsText(turns, yieldName)
+    if turns == nil or turns < 0 then return "no " .. yieldName .. " yet" end
+    return turns .. " turns"
+end
 if techName ~= "None" then
-    emit("Researching: " .. techName .. " (" .. techTurns .. " turns)" .. completed)
+    emit("Researching: " .. techName .. " (" .. turnsText(techTurns, "science") .. ")" .. completed)
 else
     emit("No technology being researched!" .. completed)
 end
 if civicName ~= "None" then
-    emit("Civic: " .. civicName .. " (" .. civicTurns .. " turns)")
+    emit("Civic: " .. civicName .. " (" .. turnsText(civicTurns, "culture") .. ")")
 else
     emit("No civic being progressed!")
 end
@@ -245,8 +251,8 @@ for tech in GameInfo.Technologies() do
         if techPrereqs[tech.TechnologyType] then
             prereqStr = " (needs: " .. table.concat(techPrereqs[tech.TechnologyType], ",") .. ")"
         end
-        local flag = (turns <= 2) and " !! GRAB THIS" or ""
-        local line = "  " .. Locale.Lookup(tech.Name) .. " (" .. tech.TechnologyType .. ")" .. eraStr .. " - " .. pct .. "%, " .. turns .. " turns" .. boostStr .. boostDescStr .. unlocksStr .. abilityStr .. prereqStr .. flag
+        local flag = (turns >= 0 and turns <= 2) and " !! GRAB THIS" or ""
+        local line = "  " .. Locale.Lookup(tech.Name) .. " (" .. tech.TechnologyType .. ")" .. eraStr .. " - " .. pct .. "%, " .. turnsText(turns, "science") .. boostStr .. boostDescStr .. unlocksStr .. abilityStr .. prereqStr .. flag
         table.insert(techOptions, {turns = turns, line = line})
     end
 end
@@ -285,8 +291,8 @@ for civic in GameInfo.Civics() do
             if civicPrereqs[civic.CivicType] then
                 prereqStr = " (needs: " .. table.concat(civicPrereqs[civic.CivicType], ",") .. ")"
             end
-            local flag = (turns2 <= 2) and " !! GRAB THIS" or ""
-            local line = "  " .. Locale.Lookup(civic.Name) .. " (" .. civic.CivicType .. ")" .. eraStr .. " - " .. pct2 .. "%, " .. turns2 .. " turns" .. boostStr .. boostDescStr .. unlocksStr .. abilityStr .. prereqStr .. flag
+            local flag = (turns2 >= 0 and turns2 <= 2) and " !! GRAB THIS" or ""
+            local line = "  " .. Locale.Lookup(civic.Name) .. " (" .. civic.CivicType .. ")" .. eraStr .. " - " .. pct2 .. "%, " .. turnsText(turns2, "culture") .. boostStr .. boostDescStr .. unlocksStr .. abilityStr .. prereqStr .. flag
             table.insert(civicOptions, {turns = turns2, line = line})
         end
     end

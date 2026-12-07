@@ -672,3 +672,11 @@ Governments and policies are unlocked only by civics, never by techs.
 Verified from InGame at T85 on 2026-11-30. Five of the six future-era civics have no rows in `GameInfo.CivicPrereqs` (only `CIVIC_FUTURE_CIVIC` does), because their prerequisites are randomized per game. A static prerequisite check therefore reads them as available from turn 1. Ask the engine instead: `GetCulture():CanProgress(index)` and `GetTechs():CanResearch(index)` return false for them, and `IsCivicRevealed(index)` / `IsTechRevealed(index)` return false until the engine reveals them. `tech_civics.lua` uses these.
 
 Relevant game UI source files, under `Base/Assets/UI`: `TechAndCivicSupport.lua`, `TechAndCivicUnlockables.lua`, `Screens/TechTree.lua` and `Screens/CivicsTree.lua`.
+
+## Before the first city
+
+Seen in the game state output of a turn-1 game before the settler had settled (reported 2026-12-07). The fixes below were verified live the same day through `get_full_game_state` (Spain, T1, settler not settled). On a later save (Maya, T85) the Policies section was unchanged with both slots filled, and `change_government` to Classical Republic reported "!! 3 slot(s) EMPTY" for its three new slots.
+
+- **Turns to research are -1.** `GetTurnsToResearch`, `GetTurnsLeft` and `GetTurnsToProgressCivic` give -1 while there is no science or culture income. `tech_civics.lua` prints "no science yet" / "no culture yet" for a negative value and does not flag such an entry with "GRAB THIS".
+- **The starting government has two slots and no cards.** The first policy cards come with Code of Laws, so `policies.lua` only warns about empty slots once `HasCivic(CIVIC_CODE_OF_LAWS)` is true. This assumes that no slot is un-fillable after that civic.
+- **`GetCapitalCity()` is nil.** The victory query reports the capital as `none` when the player also has no cities (`GetCities():GetCount() == 0`), and the Domination block shows "no capital founded yet" instead of "CAPITAL LOST".

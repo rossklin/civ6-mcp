@@ -1267,7 +1267,10 @@ def narrate_victory_progress(vp: lq.VictoryProgress) -> str:
         lines.append("DOMINATION (own all original capitals)")
         for p in vp.players:
             holds = vp.capitals_held.get(p.name, True)
-            status = "holds own capital" if holds else "CAPITAL LOST"
+            if holds is None:
+                status = "no capital founded yet"
+            else:
+                status = "holds own capital" if holds else "CAPITAL LOST"
             marker = " <--" if us and p.player_id == us.player_id else ""
             lines.append(
                 f"  {p.name}: {status} | military {p.military_strength}{marker}"
