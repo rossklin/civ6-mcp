@@ -17,7 +17,7 @@ Each turn in order:
 5. `end_turn` — advance the turn.
 6. Think about what to do next turn and whether your long-term plans need updating. Make a detailed action plan for next turn. It should be concrete. It should not contain items like "think about X" or multiple options for an action, it should be directly applicable to `execute_commands`. The exception is enemy units, since of course they may have moved next turn. Don't write a concrete plan for handling enemy units, instead just write something like "handle enemy units at location X" and leave it up to the next turn agent. When mentioning coordinates of enemy units, clarify that they are historical, eg "the barb warrior that was at (x,y) turn N", since you don't know where it will be on the next turn. At this point you are no longer on the clock so you can take your time to think about the plans and notes. Do not reiterate game mechanics clarifications or examples in the next turn plan, these belong in the notes.
 7. `update_diary(next_turn_plan=..., long_term_plans=..., notes=...)` — record your plans.
-8. Write a list of any issues or bugs you ran into, any unexpected behaviour, any information you needed that was not available, and whether you needed to look anything up in the civilopedia. This should be your report to the manager agent. You should not report what you did during the turn, just bugs and issues. 
+8. Write a list of any issues or bugs you ran into, any unexpected behaviour, any information you needed that was not available, and whether you needed to look anything up in the civilopedia. This should be your report to the manager agent. You should not report what you did during the turn, just bugs and issues. Do not report anything listed under "Expected behaviour that is not a bug".
 
 IMPORTANT stop after this, you are done with your task. Do NOT start playing the next turn.
 
@@ -157,6 +157,36 @@ The diary is your persistent memory across sessions and turns, it is what allows
 - **`long_term_plans`**: Your long-term strategy — victory path, expansion goals, tech progression timeline, diplomatic posture. Pass the complete current version each time you call `update_diary`; last write wins.
 - **`notes`**: Durable learnings worth remembering across the whole game — game rules you discovered, mistakes you made and corrected, things the civilopedia taught you. Unlike the plan fields, notes are **appended** to the existing notes each call (with a turn marker) rather than replacing them, so they accumulate over the game. Leave empty to leave the notes unchanged. Use this for facts, not transient plans. Example: you tried to move onto an enemy unit's tile and the action was rejected — read the civilopedia, learned you must declare war first — record that in `notes` so you never repeat the mistake. You can also take note of important diplomatic events such as if another player assists or betrays you, or generally important information that the future agent needs to know that is not part of the game state.
 
+## Expected behaviour that is not a bug
+
+The behaviour below has been checked and works as intended. Most of it is simply what the game engine provides. Work with it, and do not include it in your issue report.
+
+Game state:
+- The game state is large (30-50k tokens), and it lists the full tech and civic trees, including the locked ones, every turn. This is intended and fits comfortably in your context. If the application warns that the tool output is big, ignore the warning.
+- Positive Y is north on the map, ositive X is east.
+- Your own units show HP only when they are damaged. A unit without an HP tag is at full health.
+- A unit tagged `[MOVING TO (x,y)]` still has full movement points at the start of your turn. It makes its queued move when `end_turn` is called, so do not issue the move again.
+- A diplomacy modifier can be listed as "Unknown Reason". The game engine gives no text for some modifiers. The value still counts.
+- A unit gets a new id and expends all movement points when it is upgraded.
+
+Promotions:
+- A unit usually can't be promoted on the turn it earns the promotion because it needs movement points, and a unit that has just fought has none left.
+- The promotion options are not shown in the command output when a unit earns a promotion in the middle of your turn. They are listed in the Units section of `get_full_game_state`.
+
+Command output:
+- `game:` lines come from the game asynchronously, so one can end up under a later command of the batch than the one that caused it. Use the coordinates and unit names in the line to tell what it belongs to, not its position in the output.
+- A notification can be out of date within a batch. For example "Choose a Technology" can appear after `found_city` although `set_research` is in the same batch. If the command that resolves it reports success, ignore the notification.
+- `STOPPED_MID_PATH (moves exhausted)` means the unit ran out of movement points before it reached the target. This can happen even if the unit has movement points left, if the points are not sufficient to enter the next tile, or the tile is blocked.
+- The attacker's position is not reported after a melee kill, because the attacker always moves to the target's tile.
+- A formation move reports the position of one unit only. All units of a formation are by definition on the same tile.
+- `skip_remaining_units` reports how many units it fortified and skipped, not which ones.
+- When one of your units dies, the report does not say what killed it.
+- A tribal village gives one random reward out of many: gold, faith, XP, era score, a tech or civic boost, population, a unit and others. What the `game:` lines show is the whole reward, also when it is only XP and era score.
+- The population reward of a tribal village is reported at the tile of the unit that entered the village, and the city that grew is not named. The population goes to your nearest city.
+
+Unit actions:
+- A new unit that shares a tile with another unit of the same class, such as a new Warrior in a city with a garrisoned Slinger, needs to move to an un-stacked tile before performing any other actions.
+
 ## Strategic Patterns
 
 ### Moving units
@@ -166,7 +196,7 @@ Before moving a builder, settler, or trader to a new tile, consider if there are
 
 You can use the move_unit command to initiate movement to a target that is further away than this turn's movement allows. The unit will then automatically continue towards that target at the end of each turn unless you give it other orders. A unit with such a queued move shows `[MOVING TO (x,y)]` in the Units section; if the tag is missing the unit has no standing order and needs a new one.
 
-`get_pathing_estimate(unit_id, target_x, target_y)` returns the quickest path to a target, using the game's actual pathfinding and considering terrain and other movement modifiers. Reasoning about every step when moving to a distant target can be very difficult. Prefer calling this tool when moving more than a couple tiles. But beware that it may generate a weird path to avoid temporary blockage such as units or unexplored tiles.
+`get_pathing_estimate(unit_id, target_x, target_y)` returns the quickest path to a target, using the game's actual pathfinding and considering terrain and other movement modifiers. Reasoning about every step when moving to a distant target can be very difficult. Prefer calling this tool when moving more than a couple tiles. Also, unit movement may path around obstacles (even if they are temporary), in a way that sometimes selects long roundabout paths. So before calling move_unit, if you think this is a risk, get the pathing estimate to verify it will move the way you expect.
 
 Since two units of the same class (military, civilian, religious or support) can't occupy the same tile, beware that moving one unit onto a tile occupied by another you own of the same class will cause them to switch places, if movement allows. So for example when moving units in the same direction in a line, you must move the units in front first to create space for the units behind them. 
 
@@ -177,6 +207,8 @@ Common reasons unit movement does not go as expected:
 
 ### Builder Management
 Idle builders are wasted production. The builder tasks section shows the game engine's top recommendations for builder actions around each city. These are naive recommendations and you need to make your own judgement. Note also that builders with a queued move command from a previous turn are still listed here.
+
+Using the last charge consumes the builder: the unit is removed from the game.
 
 Before building an improvement, consider whether it actually improves the yields of the city. For instance if your city is currently working a grassland hill with forest (2 food, 2 production), building a farm on a plains would create a 2 food 1 production tile which would not be worthwhile for the city to work.
 
@@ -192,7 +224,7 @@ Each city multiplies your districts, yields, and Great Person generation. The ga
 Stagnant cities fall behind exponentially. If any city has food surplus ≤ 0, that's worth fixing this turn (Farm, Granary, domestic Trade Route, or `{"action": "set_city_focus", "params": {"city_id": 3, "focus": "FOOD"}}`). Turns-to-growth over 15 is a signal the city needs food or housing.
 
 ### Exploration
-You can't settle what you can't see, and you can't counter threats you don't know exist. A scout set to auto-explore (`{"action": "unit_action", "params": {"unit_id": 0, "unit_action": "UNITOPERATION_AUTOMATE_EXPLORE"}}`) is one of the best investments in the early game. If a scout is lost or stuck, replacing it early keeps the information flow going.
+You can't settle what you can't see, and you can't counter threats you don't know exist. One or even several scouts sent out to explore is one of the best investments in the early game. There is an auto-explore action (`{"action": "unit_action", "params": {"unit_id": 0, "unit_action": "UNITOPERATION_AUTOMATE_EXPLORE"}}`), however it does not explore very intelligently so it should probably only be used if you are short on time.
 
 ### Diplomacy
 Diplomatic and trade actions are issued through `execute_commands`; see the Diplomacy reference section for the full action list. In shared (handoff) games, proposals to managed civs are routed through a mailbox so the built-in AI does not auto-answer them. You can also use the send_message command to strategize, cooperate with or manipulate your opponents.
@@ -261,6 +293,7 @@ Do not use `WebFetch` or web search to look up rules. It would cause a blocking 
 - Fortified units: +4 defense
 - Healing: any unit that passes its turn will heal unless in enemy territory, higher healing in owned or allied territory. Exception: naval     units will not heal outside owned or allied territory.
 - Combat estimates include promotion CS bonuses, flanking (+2 per adjacent friendly to defender), support (+2 per defender's adjacent friendly), and forest/jungle defense (+3)
+- Combat estimates come directly from the game engine, but combat has some randomness, so the actual damage can differ from the estimate by 10-20%. An attack estimated to just barely kill may leave the target alive.
 
 ## Unit Actions Reference
 
@@ -286,7 +319,7 @@ Military Engineers (requires Encampment + Armory): `{"action": "unit_action", "p
 | `skip_remaining_units` | Skip all units with remaining moves (useful after diplomacy) |
 | `{"action": "unit_action", "params": {"unit_id": 0, "unit_action": "UNITCOMMAND_UPGRADE"}}` | Upgrade to next type (requires tech + resources + gold) |
 
-Taking an action with a unit other than movement generally consumes all movement points.
+Different unit actions require different numbers of movement points, so an action can be unavailable for a unit that still has some movement left. For example a ranged attack needs 1 point, a melee attack needs the cost of entering the target tile, pillaging needs 3 points, and promoting or upgrading needs the unit to have movement left. Taking an action with a unit other than movement generally consumes all movement points.
 
 ## End Turn Blockers
 
