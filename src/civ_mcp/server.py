@@ -2408,6 +2408,19 @@ async def _logged(
         # The error goes back to the caller as it is. The server never
         # restarts or reloads the game on its own.
         return result
+    except Exception:
+        # Unexpected errors are turned into a tool error by FastMCP without
+        # any log line, so record the traceback here before passing it on.
+        ms = int((time.monotonic() - start) * 1000)
+        log.error(
+            "[T%s] %s(%s) CRASHED %dms",
+            turn,
+            tool_name,
+            _param_summary(params),
+            ms,
+            exc_info=True,
+        )
+        raise
     # Success — refresh heartbeat
     heartbeat.write("playing", turn=turn or 0)
     ms = int((time.monotonic() - start) * 1000)
@@ -2643,20 +2656,20 @@ async def get_full_game_state(ctx: Context) -> str:
                         )
                     for p in outgoing:
                         if p.status == "pending":
-                            status = "awaiting response"
+                            status_text = "awaiting response"
                         elif p.status == "accepted":
-                            status = (
+                            status_text = (
                                 "accepted but execution did not complete "
                                 "(it will not be retried)"
                             )
                         elif p.status == "executed":
-                            status = "took effect"
+                            status_text = "took effect"
                         else:
-                            status = "rejected"
+                            status_text = "rejected"
                         text += (
                             f"\n\nOutgoing to P{p.to_player}"
                             f" (proposal {p.proposal_id}): {p.action_name}"
-                            f" — {status}."
+                            f" — {status_text}."
                         )
         except Exception:
             log.warning("Failed to append diplo mailbox", exc_info=True)

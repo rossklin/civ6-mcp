@@ -34,8 +34,11 @@ Covers:
 
 import asyncio
 import json
+import logging
 import re
 import types
+
+import pytest
 
 from civ_mcp import game_state, handoff, server, seats as seats_mod
 from civ_mcp.diplo_mailbox import DiploMailbox, PendingDiploProposal
@@ -1128,6 +1131,113 @@ class TestAgentToHumanValidityGate:
 
         assert app.diplo_mailbox.pending_count == 1
         assert "awaiting response" in result
+
+
+# ---------------------------------------------------------------------------
+# get_full_game_state — DIPLOMACY MAILBOX section
+# ---------------------------------------------------------------------------
+
+
+class TestFullGameStateDiploMailbox:
+    def _ctx(self, monkeypatch, turn=32):
+        """A ctx for agent P1 on the clock, with the game queries stubbed."""
+        ctx, app = _make_ctx()  # agent P1, human P0
+        app.mailbox = None
+        app.message_mailbox = None
+        # Not server._get_seat: outside a task it would leave the view player
+        # set for the tests that follow.
+        seat = app.seats.resolve(seats_mod.get_seat_token())
+
+        async def fake_state(managed_ids):
+            return "STATE"
+
+        async def fake_identity():
+            return ("CIV", 1)
+
+        seat.game.get_full_game_state = fake_state
+        seat.game.get_game_identity = fake_identity
+        for tracker in (seat.logger, seat.spatial):
+            tracker.set_turn = lambda turn: None
+            tracker.bind_game = lambda civ, seed: None
+
+        async def fake_ownership(conn):
+            return handoff.TurnOwnership(
+                turn=turn, local_player=1, handler_installed=True
+            )
+
+        monkeypatch.setattr(handoff, "get_ownership", fake_ownership)
+        monkeypatch.setattr(server.heartbeat, "bind_game", lambda civ, seed: None)
+        monkeypatch.setattr(server, "_logged", _passthrough_logged)
+        return ctx, app, seat
+
+    def test_outgoing_proposal_does_not_break_the_turn_timer(self, monkeypatch):
+        """Regression: the status text of an outgoing proposal used to
+        overwrite the turn ownership that starts the turn timer, so the call
+        failed with "'str' object has no attribute 'local_player'"."""
+        ctx, app, seat = self._ctx(monkeypatch, turn=32)
+        app.diplo_mailbox.propose(PendingDiploProposal(
+            from_player=1, to_player=0, action_name="DECLARE_FRIENDSHIP"
+        ))
+
+        result = asyncio.run(server.get_full_game_state(ctx))
+
+        assert "=== DIPLOMACY MAILBOX ===" in result
+        assert "Outgoing to P0" in result
+        assert "DECLARE_FRIENDSHIP — awaiting response." in result
+        assert "=== TURN TIMER ===" in result
+        assert seat.timer_turn == 32  # the timer started
+
+    def test_outgoing_status_texts(self, monkeypatch):
+        ctx, app, seat = self._ctx(monkeypatch)
+        mb = app.diplo_mailbox
+        accepted = mb.propose(PendingDiploProposal(
+            from_player=1, to_player=0, action_name="DECLARE_FRIENDSHIP"
+        ))
+        executed = mb.propose(PendingDiploProposal(
+            from_player=1, to_player=0, action_name="DIPLOMATIC_DELEGATION"
+        ))
+        rejected = mb.propose(PendingDiploProposal(
+            from_player=1, to_player=0, action_name="OPEN_BORDERS"
+        ))
+        mb.accept(accepted)
+        mb.accept(executed)
+        mb.mark_executed(executed)
+        mb.reject(rejected)
+
+        result = asyncio.run(server.get_full_game_state(ctx))
+
+        assert "DECLARE_FRIENDSHIP — accepted but execution did not complete" in result
+        assert "DIPLOMATIC_DELEGATION — took effect." in result
+        assert "OPEN_BORDERS — rejected." in result
+
+
+# ---------------------------------------------------------------------------
+# _logged — unexpected errors reach the server log
+# ---------------------------------------------------------------------------
+
+
+class TestLoggedUnexpectedError:
+    def test_unexpected_error_is_logged_and_reraised(self, monkeypatch, caplog):
+        """FastMCP turns an unexpected exception into a tool error without a
+        log line, so _logged must record the traceback itself."""
+        ctx, app = _make_ctx()
+        app.seats.resolve(seats_mod.get_seat_token()).logger._turn = 32
+
+        async def no_gate(ctx, tool_name, params):
+            return None
+
+        async def boom():
+            raise AttributeError("'str' object has no attribute 'local_player'")
+
+        monkeypatch.setattr(server, "_check_turn_gate", no_gate)
+
+        with caplog.at_level(logging.ERROR, logger=server.log.name):
+            with pytest.raises(AttributeError):
+                asyncio.run(server._logged(ctx, "some_tool", {}, boom))
+
+        assert "some_tool" in caplog.text
+        assert "CRASHED" in caplog.text
+        assert "no attribute 'local_player'" in caplog.text  # the traceback
 
 
 # ---------------------------------------------------------------------------
