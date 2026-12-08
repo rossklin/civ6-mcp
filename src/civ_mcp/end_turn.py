@@ -2119,15 +2119,6 @@ async def build_post_turn_report(
     except Exception:
         log.debug("Empire warnings failed", exc_info=True)
 
-    # Save scumming detection
-    try:
-        scum_events, hard_stop = _check_save_scumming(gs)
-        events.extend(scum_events)
-        if hard_stop:
-            gs._run_aborted = True
-    except Exception:
-        log.debug("Save scumming check failed", exc_info=True)
-
     events.sort(key=lambda e: e.priority)
     return gs._build_turn_report(
         turn_before,
