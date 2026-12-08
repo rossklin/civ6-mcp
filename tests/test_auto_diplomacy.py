@@ -47,6 +47,7 @@ class _FakeGS:
         self.declined: list[int] = []
         self.cleanup_scheduled = False
         self._diplo_state_watch: dict[int, str] = {}
+        self._diplo_watch_seeded = False
         self._diplo_auto_notes: list[str] = []
 
     async def get_pending_deals(self):
@@ -141,6 +142,32 @@ class TestDiploStateWatch:
         gs2._diplo_state_watch = dict(gs._diplo_state_watch)
         _, notes = _run(gs2)
         assert notes == []
+
+
+class TestNewlyMet:
+    def test_first_query_seeds_silently(self):
+        gs = _FakeGS(state_lines=[_state(2, "Rome", "Trajan", "NEUTRAL")])
+        _, notes = _run(gs)
+        assert notes == []
+        assert gs._diplo_watch_seeded is True
+
+    def test_new_player_after_seeding_reported_once(self):
+        gs = _FakeGS(state_lines=[_state(2, "Rome", "Trajan", "NEUTRAL")])
+        _run(gs)
+        gs.conn._state_lines.append(_state(3, "Brazil", "Pedro II", "NEUTRAL"))
+        _, notes = _run(gs)
+        assert len(notes) == 1
+        assert "MET" in notes[0] and "Brazil" in notes[0] and "Pedro II" in notes[0]
+        _, notes = _run(gs)
+        assert notes == []
+
+    def test_first_civ_met_after_empty_seed_reported(self):
+        """Nobody met at the first query — the first meeting still counts."""
+        gs = _FakeGS(state_lines=[])
+        _run(gs)
+        gs.conn._state_lines.append(_state(2, "Rome", "Trajan", "NEUTRAL"))
+        _, notes = _run(gs)
+        assert len(notes) == 1 and "Rome" in notes[0]
 
 
 class TestSilentResolve:

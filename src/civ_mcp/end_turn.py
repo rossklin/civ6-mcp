@@ -311,11 +311,13 @@ async def _auto_clear_diplomacy(gs: GameState) -> tuple[bool, list[str]]:
     """
     notes: list[str] = []
 
-    # 0. Diplomatic-state watch: report transitions into WAR or DENOUNCED.
-    # The first observation of each player is adopted silently so standing
-    # wars/denouncements are not replayed as fresh events after a server
-    # restart; our own declarations/denounces are pre-marked by
-    # GameState.send_diplomatic_action for the same reason.
+    # 0. Diplomatic-state watch: report transitions into WAR or DENOUNCED,
+    # and newly met civilizations.  The first observation of each player is
+    # adopted silently so standing wars/denouncements are not replayed as
+    # fresh events after a server restart; our own declarations/denounces
+    # are pre-marked by GameState.send_diplomatic_action for the same
+    # reason.  Once the watch has been seeded by a first successful query, a
+    # player seen for the first time is reported as newly met.
     try:
         lines = await gs.conn.execute_write(
             lq.build_diplo_state_watch_query(), perspective=False
@@ -331,7 +333,16 @@ async def _auto_clear_diplomacy(gs: GameState) -> tuple[bool, list[str]]:
             state = parts[4].upper()
             prev = gs._diplo_state_watch.get(pid)
             gs._diplo_state_watch[pid] = state
-            if prev is None or prev == state:
+            if prev is None:
+                # The query lists met civs only, so a player that appears
+                # after the first observation has just been met.
+                if gs._diplo_watch_seeded:
+                    notes.append(
+                        f"MET — {civ} ({leader}), a new civilization."
+                        " See the diplomacy state."
+                    )
+                continue
+            if prev == state:
                 continue
             if "WAR" in state and "WAR" not in prev:
                 notes.append(
@@ -344,6 +355,7 @@ async def _auto_clear_diplomacy(gs: GameState) -> tuple[bool, list[str]]:
                     f"DENOUNCED by {civ} ({leader}) — expect relationship"
                     " penalties; check grievances in the diplomacy state."
                 )
+        gs._diplo_watch_seeded = True
     except Exception:
         log.debug("Diplomatic-state watch failed", exc_info=True)
 

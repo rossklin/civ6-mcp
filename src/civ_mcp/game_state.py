@@ -138,6 +138,9 @@ class GameState:
         # (end_turn._auto_clear_diplomacy).  Pre-marked by our own
         # declarations so they are not announced as foreign events.
         self._diplo_state_watch: dict[int, str] = {}
+        # True once the watch query has succeeded once.  From then on a
+        # player that is new to the watch is reported as a newly met civ.
+        self._diplo_watch_seeded: bool = False
         # World Congress (see end_turn.py).  The turn at whose end a session
         # is due, set by end_turn on that turn and cleared once the outcome
         # has gone into a turn report.
