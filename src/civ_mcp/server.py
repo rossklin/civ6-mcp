@@ -3681,19 +3681,12 @@ async def update_diary(
             for durable facts (e.g. "tried to move onto an enemy unit's tile
             — illegal; must declare war first"), not transient plans.
     """
+    # Since we aren't sure if the agent called this on its turn or not, we don't add the current turn in the diary.
     gs = _get_game(ctx)
     try:
         civ_type, seed = await gs.get_game_identity()
     except Exception:
         return "Could not detect current game. Is the game running?"
-
-    # Capture current turn for the diary row
-    diary_turn = 0
-    try:
-        status: TurnOwnership = await handoff.get_ownership(gs.conn)
-        diary_turn = status.turn
-    except Exception:
-        log.warning("update_diary: failed to capture overview", exc_info=True)
 
     path = game_keyed_diary_path(civ_type, seed)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -3711,14 +3704,12 @@ async def update_diary(
         ltp = previous.get("long_term_plans", "")
     prev_notes = previous.get("notes", "")
     if notes_in:
-        entry = f"[Turn {diary_turn}] {notes_in}"
-        combined_notes = f"{prev_notes}\n{entry}" if prev_notes else entry
+        combined_notes = f"{prev_notes}\n{notes_in}" if prev_notes else notes_in
     else:
         combined_notes = prev_notes
 
     ts = datetime.now(timezone.utc).isoformat()
     row = {
-        "turn": diary_turn,
         "next_turn_plan": ntp,
         "long_term_plans": ltp,
         "notes": combined_notes,
@@ -3731,12 +3722,12 @@ async def update_diary(
             f.write(json.dumps(row, separators=(",", ":")) + "\n")
         # Emit to telemetry sinks
         await _get_logger(ctx)._emitter.emit(EVENT_DIARY_ROW, row)
-        log.info("Diary updated for turn %s", diary_turn)
+        log.info("Diary updated")
     except Exception:
         log.warning("update_diary: failed to write entry", exc_info=True)
         return "Error: failed to write diary entry."
 
-    parts = [f"Diary updated for turn {diary_turn}."]
+    parts = [f"Diary updated"]
     if next_turn_plan.strip():
         parts.append(f"Next-turn plan recorded ({len(next_turn_plan)} chars).")
     if long_term_plans.strip():
