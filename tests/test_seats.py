@@ -37,6 +37,77 @@ def _registry(agent_ids=(1, 2), human_id=0) -> SeatRegistry:
 
 
 # ---------------------------------------------------------------------------
+# Reset after a save load
+# ---------------------------------------------------------------------------
+
+
+class TestResetAfterSaveLoad:
+    """What a seat remembers of the game's past is from the abandoned game
+    once a save is loaded (HandoffKeeper.add_reload_callback)."""
+
+    @staticmethod
+    def _seat() -> Seat:
+        from civ_mcp.game_state import GameState
+
+        return Seat(
+            player_id=1,
+            game=GameState(object()),
+            logger=types.SimpleNamespace(),
+            spatial=types.SimpleNamespace(),
+            map_capture=types.SimpleNamespace(),
+        )
+
+    def test_seat_keeps_its_claim_and_drops_report_and_timer(self):
+        seat = self._seat()
+        seat.token = "p1-abc"
+        seat.client_name = "client"
+        seat.pending_report = seats_mod.PendingTurnReport(
+            snapshot=object(), turn_before=33
+        )
+        seat.timer_start = 123.0
+        seat.timer_turn = 33
+
+        seat.reset_after_save_load()
+
+        assert seat.token == "p1-abc" and seat.client_name == "client"
+        assert seat.pending_report is None
+        assert seat.timer_start is None and seat.timer_turn is None
+
+    def test_game_state_goes_back_to_a_fresh_one(self):
+        """Every field the reset is meant to cover equals its value on a new
+        GameState, so a field added to the reset cannot be left half done."""
+        from civ_mcp.game_state import GameState
+
+        seat = self._seat()
+        gs = seat.game
+        gs._game_identity = ("zulu", 42)
+        gs._local_player_id = 1
+        gs._last_snapshot = object()
+        gs._end_turn_blocked = True
+        gs._pending_end_turn = True
+        gs._pending_end_turn_from = 33
+        gs._last_game_over = object()
+        gs._high_water_turn = 33
+        gs._diary_written_turn = 33
+        gs._advisor_calls_this_turn = 7
+        gs._advisor_budget_warning = "slow down"
+        gs._diplo_state_watch = {0: "DENOUNCED"}
+        gs._diplo_watch_seeded = True
+        gs._diplo_auto_notes = ["WAR"]
+        gs._effect_seq = 512
+        gs._congress_due_turn = 33
+        gs._wc_auto_turn = 33
+        gs._wc_auto_submits = 2
+
+        seat.reset_after_save_load()
+
+        fresh = vars(GameState(gs.conn))
+        kept = {"_game_identity": ("zulu", 42), "_local_player_id": 1}
+        for name, value in vars(gs).items():
+            assert value == kept.get(name, fresh[name]), name
+
+
+# ---------------------------------------------------------------------------
 # SeatRegistry
 # ---------------------------------------------------------------------------
 

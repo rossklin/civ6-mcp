@@ -138,6 +138,19 @@ class Seat:
     def claimed(self) -> bool:
         return self.token is not None
 
+    def reset_after_save_load(self) -> None:
+        """Drop what this seat remembers about the game's past.
+
+        The claim (token, client name) stays: the same agent plays on. The
+        pending report's baseline is from the abandoned game, so the first
+        turn after a load has no rollover report. The turn timer would
+        otherwise keep running from a turn that was played before the load.
+        """
+        self.pending_report = None
+        self.timer_start = None
+        self.timer_turn = None
+        self.game.reset_after_save_load()
+
     def describe(self) -> str:
         who = self.label or f"P{self.player_id}"
         if not self.claimed:

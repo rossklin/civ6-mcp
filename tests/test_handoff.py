@@ -291,6 +291,83 @@ class TestApplyPerspective:
 
 
 # ---------------------------------------------------------------------------
+# HandoffKeeper: save-load detection
+# ---------------------------------------------------------------------------
+
+
+class TestKeeperReloadCallback:
+    """The hook dies when a save is loaded, so an install that had to create
+    it again is the signal to drop what the server remembers about the
+    game's past."""
+
+    cfg = HandoffConfig(enabled=True, human_id=0, agent_ids=(1,))
+
+    def _ensure(
+        self, monkeypatch, status_lines, install_state="installed", force=False
+    ):
+        calls: list[str] = []
+
+        async def fake_ownership(conn):
+            return handoff.parse_status(status_lines)
+
+        async def fake_install(conn, cfg, force=False):
+            calls.append("install")
+            return install_state
+
+        monkeypatch.setattr(handoff, "get_ownership", fake_ownership)
+        monkeypatch.setattr(handoff, "install", fake_install)
+        keeper = handoff.HandoffKeeper(object(), self.cfg)
+        keeper.add_reload_callback(lambda: calls.append("reload"))
+        asyncio.run(keeper.ensure_installed(force=force))
+        return calls
+
+    def test_install_that_created_the_hook_runs_the_callback(self, monkeypatch):
+        calls = self._ensure(monkeypatch, ["TURN|30", "LOCAL|0", "HOOK|false"])
+        assert calls == ["install", "reload"]
+
+    def test_cut_short_status_reply_during_a_load_still_counts(self, monkeypatch):
+        """Seen live: the status query timed out while the save loaded, so
+        its reply had no HOOK line, and the install that followed created the
+        hook. That install is the only sign of the reload."""
+        calls = self._ensure(monkeypatch, ["TURN|30"])
+        assert calls == ["install", "reload"]
+
+    def test_install_that_found_the_hook_is_not_a_reload(self, monkeypatch):
+        """A cut-short status reply with the hook still there."""
+        calls = self._ensure(monkeypatch, ["TURN|30"], install_state="updated")
+        assert calls == ["install"]
+
+    def test_present_hook_does_nothing(self, monkeypatch):
+        calls = self._ensure(monkeypatch, ["TURN|30", "LOCAL|0", "HOOK|true"])
+        assert calls == []
+
+    def test_forced_install_is_not_a_reload(self, monkeypatch):
+        """A forced install removes the handler first, so it always reports
+        that it created one."""
+        calls = self._ensure(
+            monkeypatch, ["TURN|30", "LOCAL|0", "HOOK|true"], force=True
+        )
+        assert calls == ["install"]
+
+    def test_failing_callback_does_not_stop_the_keeper(self, monkeypatch):
+        async def fake_ownership(conn):
+            return handoff.parse_status(["HOOK|false"])
+
+        async def fake_install(conn, cfg, force=False):
+            return "installed"
+
+        def boom():
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(handoff, "get_ownership", fake_ownership)
+        monkeypatch.setattr(handoff, "install", fake_install)
+        keeper = handoff.HandoffKeeper(object(), self.cfg)
+        keeper.add_reload_callback(boom)
+        own = asyncio.run(keeper.ensure_installed())
+        assert own.handler_installed is False  # returned, did not raise
+
+
+# ---------------------------------------------------------------------------
 # describe_ownership
 # ---------------------------------------------------------------------------
 

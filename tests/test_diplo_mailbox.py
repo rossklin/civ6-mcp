@@ -99,6 +99,23 @@ class TestDiploMailboxLifecycle:
     def test_get_returns_none_for_unknown(self):
         assert DiploMailbox().get("nope") is None
 
+    def test_clear_drops_proposals_of_every_status(self):
+        """Run when a save is loaded: nothing from the abandoned game may be
+        accepted or reported afterwards."""
+        mb = DiploMailbox()
+        pending = mb.propose(PendingDiploProposal(from_player=1, to_player=0))
+        rejected = mb.propose(PendingDiploProposal(from_player=1, to_player=2))
+        mb.reject(rejected)
+        executed = mb.propose(PendingDiploProposal(from_player=0, to_player=1))
+        mb.mark_executed(executed)
+
+        mb.clear()
+
+        assert mb.pending_count == 0
+        assert mb.get(pending) is None
+        assert mb.get_pending_for(0) == []
+        assert mb.get_sent_by(1) == [] and mb.get_sent_by(0) == []
+
     def test_accept_marks_accepted_and_keeps(self):
         """Key difference from DealMailbox: accept keeps the proposal so the
         proposer can drain (execute) it on its next turn."""

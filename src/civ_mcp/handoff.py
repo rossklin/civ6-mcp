@@ -566,6 +566,18 @@ class HandoffKeeper:
         self.last_ownership: TurnOwnership | None = None
         self.installs = 0
         self._post_install_hooks: list = []
+        self._reload_callbacks: list = []
+
+    def add_reload_callback(self, callback) -> None:
+        """Register a plain callable to run when a save load is detected.
+
+        The hook lives in a Lua state that the game destroys when a save is
+        loaded (or the game restarts), so having to create it again is the
+        signal. The
+        game may now be at an earlier point than before, so whatever the
+        server remembers about the game's past must be dropped.
+        """
+        self._reload_callbacks.append(callback)
 
     def add_post_install_hook(self, hook) -> None:
         """Register an async callable to run after each keeper re-arm cycle.
@@ -593,7 +605,21 @@ class HandoffKeeper:
         """Arm the hook if it is missing.  Returns fresh ownership state."""
         own = await get_ownership(self._conn)
         if force or not own.handler_installed:
-            await install(self._conn, self._cfg, force=force)
+            state = await install(self._conn, self._cfg, force=force)
+            # The install reports "installed" when it had to create the
+            # handler and "updated" when it was there. The status reply above
+            # cannot be used for this: while a save loads it is cut short,
+            # which reads as "no hook" whether the hook is there or not. A
+            # forced install removes the handler first, so it says nothing.
+            if state == "installed" and not force:
+                log.info(
+                    "Handoff hook was gone: a save was loaded or the game restarted"
+                )
+                for callback in self._reload_callbacks:
+                    try:
+                        callback()
+                    except Exception:
+                        log.warning("Reload callback failed", exc_info=True)
             self.installs += 1
             own = await get_ownership(self._conn)
         self.last_ownership = own

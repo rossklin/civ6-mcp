@@ -639,6 +639,21 @@ async def _open_app_context() -> AsyncIterator[AppContext]:
         keeper.add_post_install_hook(_rearm_deal_shim)
         keeper.add_post_install_hook(_rearm_note_handler)
 
+        # A loaded save may be from an earlier point than the server has
+        # seen, so every seat forgets the game's past. The MCP autosave of
+        # the loaded turn is written again, since the one on disk may be
+        # from the abandoned game. Deal and diplomacy proposals are dropped
+        # too: one could otherwise be accepted in a game where it was never
+        # made. The chat messages are kept.
+        def _reset_after_save_load():
+            for seat in [registry.default, *registry.seats]:
+                seat.reset_after_save_load()
+            conn.last_autosave_turn = None
+            mailbox.clear()
+            diplo_mailbox.clear()
+
+        keeper.add_reload_callback(_reset_after_save_load)
+
         # Re-arm the diplo shim on every keeper cycle (the
         # DiplomacyActionView context is rebuilt on save load).
         async def _rearm_diplo_shim():

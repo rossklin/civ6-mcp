@@ -240,6 +240,21 @@ In the human-vs-agent handoff, the keeper makes one managed civ the local player
 
 Consequence (verified at T49): opening a diplomacy session with `DiplomacyManager.RequestSession` to any non-local player makes the engine's AI answer for that player within seconds. A `DECLARE_FRIEND` to AI Brazil was auto-accepted. The same request to the managed Cree civ was auto-rejected during the agent's turn. `SendWorkingDeal` auto-resolves deals for managed civs for the same reason. There is no Lua-visible moment between "proposed" and "AI decided".
 
+### A missing handoff hook means a save was loaded
+
+The handoff hook (`__civmcp_handoff`) lives in the GameCore tuner state, which the game destroys when a save is loaded or the game restarts. `HandoffKeeper` polls for it every 10 seconds and re-installs it when it is gone. Seen in the server log when the human reloaded an earlier save while the server kept running (2026-12-08): the status queries failed during the load, then `Handoff installed` was logged about 18 seconds after the load began.
+
+The server has no other reload signal: seat tokens stay valid and each seat's `GameState` keeps what it remembered. So the keeper runs its reload callbacks (`add_reload_callback`) when a non-forced install reports `HANDOFF|installed`, which the install Lua prints only when it had to create the handler (`HANDOFF|updated` when it was there). The keeper's status query cannot be used for this: while the save loads it times out with a partial reply and no `HOOK|` line, the keeper installs on that, and by the next poll the hook is back (seen live the same day, where a check on the status reply missed the reload). The callback registered in `server.py` calls `Seat.reset_after_save_load` on every seat, clears `conn.last_autosave_turn` and empties the deal and diplomacy mailboxes (`DealMailbox.clear`, `DiploMailbox.clear`). A seat keeps its claim and drops its pending turn report and turn timer; its `GameState.reset_after_save_load` drops the turn-report baselines, the end-turn bookkeeping, the turn high-water mark, the diplomatic-state watch, the place in the feedback log and the World Congress bookkeeping. What this looked like before the reset existed (live, same day): a civ met again after a reload to before the meeting was not reported, and a replayed turn got a turn-timer warning from the turn played before the load.
+
+Two consequences of the reset:
+
+- **No rollover report on the first turn after a load.** The baseline it would be diffed against is from the abandoned game.
+- **The first diplomatic-state query after a load is silent.** It adopts what it sees as the standing state, as after a server restart. It runs when the seat ends its turn (or when its pending report is built), so a meeting, war or denouncement that lands before the seat's first end_turn after the load is not in a rollover report. Tested live with a denouncement by the human: reload, one full round, then the denouncement, and it was reported.
+
+The mailboxes are emptied whole, also of proposals made before the save point: the server cannot tell those from later ones on the loaded turn itself, and a proposal accepted in a game where it was never made is the worse error. A proposal lost this way has to be made again.
+
+Not reset: the message mailbox (chat). It is in memory only and can hold messages from the abandoned game.
+
 ### The human is local while the built-in AI players move
 
 The handoff handler moves the local-player slot to a managed player when that player's turn starts, and to nobody else. Left at that, the last agent in turn order stays local while the built-in AI players move, and the engine treats it as the human for that whole phase:

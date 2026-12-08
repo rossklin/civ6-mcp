@@ -170,6 +170,54 @@ class TestNewlyMet:
         assert len(notes) == 1 and "Rome" in notes[0]
 
 
+class TestForgetAfterSaveLoad:
+    """GameState.reset_after_save_load, run when a save load is detected."""
+
+    @staticmethod
+    def _forget(gs):
+        from civ_mcp.game_state import GameState
+
+        GameState.reset_after_save_load(gs)
+
+    def test_civ_met_again_after_reload_is_reported_again(self):
+        gs = _FakeGS(state_lines=[])
+        _run(gs)
+        gs.conn._state_lines.append(_state(2, "Rome", "Trajan", "NEUTRAL"))
+        _, notes = _run(gs)
+        assert len(notes) == 1
+
+        # Reload to before the meeting: seeded silently, then met again.
+        self._forget(gs)
+        gs.conn._state_lines.clear()
+        _, notes = _run(gs)
+        assert notes == []
+        gs.conn._state_lines.append(_state(2, "Rome", "Trajan", "NEUTRAL"))
+        _, notes = _run(gs)
+        assert len(notes) == 1 and "MET" in notes[0]
+
+    def test_war_declared_again_after_reload_is_reported_again(self):
+        gs = _FakeGS(state_lines=[_state(2, "Rome", "Trajan", "NEUTRAL")])
+        _run(gs)
+        gs.conn._state_lines[0] = _state(2, "Rome", "Trajan", "WAR")
+        _, notes = _run(gs)
+        assert len(notes) == 1
+
+        # Reload to before the declaration.
+        self._forget(gs)
+        gs.conn._state_lines[0] = _state(2, "Rome", "Trajan", "NEUTRAL")
+        _, notes = _run(gs)
+        assert notes == []
+        gs.conn._state_lines[0] = _state(2, "Rome", "Trajan", "WAR")
+        _, notes = _run(gs)
+        assert len(notes) == 1 and "WAR" in notes[0]
+
+    def test_pending_notes_are_dropped(self):
+        gs = _FakeGS()
+        gs._diplo_auto_notes = ["WAR — from the abandoned timeline"]
+        self._forget(gs)
+        assert gs._diplo_auto_notes == []
+
+
 class TestSilentResolve:
     def test_pending_deal_declined_and_session_closed(self):
         gs = _FakeGS(

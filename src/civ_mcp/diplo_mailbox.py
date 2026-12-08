@@ -170,6 +170,17 @@ class DiploMailbox:
         """Remove a stale proposal (e.g. a player was eliminated)."""
         return self._pending.pop(proposal_id, None)
 
+    def clear(self) -> None:
+        """Drop every proposal, whatever its status.
+
+        For a save load: the loaded game may be from before a proposal was
+        made or answered, so accepting one, or reporting its outcome, would
+        act on something that did not happen in that game.
+        """
+        if self._pending:
+            log.info("DiploMailbox: cleared (%d proposals dropped)", len(self._pending))
+        self._pending.clear()
+
     # ------------------------------------------------------------------
     # Queries
     # ------------------------------------------------------------------

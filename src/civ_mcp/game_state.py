@@ -150,6 +150,42 @@ class GameState:
         self._wc_auto_turn: int | None = None
         self._wc_auto_submits: int = 0
 
+    def reset_after_save_load(self) -> None:
+        """Drop everything this object remembers about the game's past.
+
+        Called when a save was loaded (see HandoffKeeper.add_reload_callback).
+        The game may be at an earlier point now, so what was seen before may
+        not have happened yet, and comparing against it reports things that
+        are not true of the loaded game.
+
+        Kept: the connection, the spatial tracker, the game identity and the
+        local player id, which a load of the same game does not change.
+        """
+        # Baselines for the turn report and the end-turn bookkeeping.
+        self._last_snapshot = None
+        self._end_turn_blocked = False
+        self._pending_end_turn = False
+        self._pending_end_turn_from = None
+        self._last_game_over = None
+        # The loaded turn may be lower than the highest one seen, which
+        # end_turn would report as a wrong save.
+        self._high_water_turn = 0
+        self._diary_written_turn = None
+        self._advisor_calls_this_turn = 0
+        self._advisor_budget_warning = None
+        # Diplomatic-state watch: a civ this seat had met, or a war it was
+        # in, may be undone. The next query adopts the loaded state silently.
+        self._diplo_state_watch = {}
+        self._diplo_watch_seeded = False
+        self._diplo_auto_notes = []
+        # The feedback log lives in the game and starts again from zero, so
+        # the old place in it would skip what the new log holds.
+        self._effect_seq = None
+        # World Congress.
+        self._congress_due_turn = None
+        self._wc_auto_turn = None
+        self._wc_auto_submits = 0
+
     async def get_game_identity(self) -> tuple[str, int]:
         """Return (civ_type_lower, random_seed) for the current game.
 

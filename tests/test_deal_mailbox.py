@@ -194,6 +194,34 @@ class TestDealMailboxQueries:
 # ---------------------------------------------------------------------------
 
 
+class TestDealMailboxClear:
+    """clear() is run when a save is loaded: nothing from the abandoned game
+    may be accepted or reported afterwards."""
+
+    def test_drops_pending_executing_and_answered(self):
+        mailbox = DealMailbox()
+        pending = mailbox.propose(PendingProposal(from_player=1, to_player=0))
+        executing = mailbox.propose(PendingProposal(from_player=1, to_player=2))
+        mailbox.begin_execution(executing)
+        mailbox.reject(mailbox.propose(PendingProposal(from_player=1, to_player=3)))
+
+        mailbox.clear()
+
+        assert mailbox.pending_count == 0
+        assert mailbox.get(pending) is None
+        assert mailbox.drain_answered(1) == []
+        # An execution that was under way cannot finish or be put back.
+        assert mailbox.accept(executing) is None
+        assert mailbox.abort_execution(executing) is None
+
+    def test_usable_after_clear(self):
+        mailbox = DealMailbox()
+        mailbox.propose(PendingProposal(from_player=1, to_player=0))
+        mailbox.clear()
+        pid = mailbox.propose(PendingProposal(from_player=1, to_player=0))
+        assert mailbox.get_pending_for(0)[0].proposal_id == pid
+
+
 class TestDealMailboxEdgeCases:
     def test_multiple_proposals_same_pair(self):
         """Two proposals between the same players are independently tracked."""

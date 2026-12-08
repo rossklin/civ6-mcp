@@ -177,6 +177,20 @@ class DealMailbox:
         """Remove a stale proposal (e.g. target civ eliminated)."""
         return self._pending.pop(proposal_id, None)
 
+    def clear(self) -> None:
+        """Drop every proposal and every unreported answer.
+
+        For a save load: the loaded game may be from before a proposal was
+        made or answered, so accepting one, or reporting its answer, would
+        act on something that did not happen in that game.
+        """
+        dropped = len(self._pending) + len(self._executing) + len(self._answered)
+        if dropped:
+            log.info("Mailbox: cleared (%d proposals and answers dropped)", dropped)
+        self._pending.clear()
+        self._executing.clear()
+        self._answered.clear()
+
     # ------------------------------------------------------------------
     # Queries
     # ------------------------------------------------------------------
