@@ -22,7 +22,14 @@ from civ_mcp.narrate import narrate_world_congress
 
 _COSTS = "0,4,12,24,40"
 
-_BEFORE = [f"WC_STATUS|false|0|31|4|{_COSTS}"]
+_BEFORE = [f"WC_STATUS|false|0|31|4|{_COSTS}|"]
+
+# Seen live on 2026-12-08 (Zulu, T30 of a quick-speed game, Ancient era): the
+# engine's counter has run out although the congress does not exist yet.
+_TOO_EARLY = ["WC_STATUS|false|0|0|5|0,0,0,0,0,0|Medieval Era"]
+
+# The status line as it was before the era field was added.
+_BEFORE_OLD_FORMAT = [f"WC_STATUS|false|0|31|4|{_COSTS}"]
 
 _IN_SESSION = [
     f"WC_STATUS|true|0|31|4|{_COSTS}",
@@ -54,6 +61,19 @@ class TestParse:
         assert status.favor == 31
         assert status.favor_costs == [0, 4, 12, 24, 40]
         assert status.resolutions == []
+        assert status.first_session_era == ""
+        assert status.session_due_this_turn
+
+    def test_before_the_congress_exists(self):
+        status = parse_world_congress_response(_TOO_EARLY)
+        assert status.first_session_era == "Medieval Era"
+        assert status.turns_until_next == 0
+        assert not status.session_due_this_turn
+
+    def test_status_line_without_the_era_field(self):
+        status = parse_world_congress_response(_BEFORE_OLD_FORMAT)
+        assert status.first_session_era == ""
+        assert status.session_due_this_turn
 
     def test_in_session(self):
         status = parse_world_congress_response(_IN_SESSION)
@@ -129,6 +149,12 @@ class TestNarrate:
         assert "Not yet convened" not in text
         assert "queue_wc_votes" not in text
 
+    def test_no_session_is_announced_before_the_congress_exists(self):
+        text = narrate_world_congress(parse_world_congress_response(_TOO_EARLY))
+        assert "not convened yet" in text
+        assert "Medieval Era" in text
+        assert "held at the end of this turn" not in text
+
     def test_turns_left_matches_the_game_ui(self):
         # The engine's counter is one lower than the game's own button shows.
         text = narrate_world_congress(parse_world_congress_response(_AFTER))
@@ -194,7 +220,7 @@ class TestSessionDue:
         assert gs._congress_due_turn == 55
 
     def test_not_noted_on_other_turns(self):
-        for lines in (_AFTER, _IN_SESSION, []):
+        for lines in (_AFTER, _IN_SESSION, _TOO_EARLY, []):
             gs = _FakeGame(lines)
             asyncio.run(end_turn._note_congress_due(gs, 55))
             assert gs._congress_due_turn is None

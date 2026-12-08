@@ -87,7 +87,7 @@ async def _note_congress_due(gs: GameState, turn: int | None) -> None:
     except Exception:
         log.warning("World Congress read before end turn failed", exc_info=True)
         return
-    if not status.is_in_session and status.turns_until_next == 0:
+    if status.session_due_this_turn:
         gs._congress_due_turn = turn
         log.info("World Congress session due at the end of turn %s", turn)
 

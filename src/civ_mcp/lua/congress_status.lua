@@ -8,6 +8,11 @@
 -- docs/engine-and-project-notes.md, "World Congress"):
 --   * GetMeetingStatus().TurnsLeft is one lower than the number the game's
 --     own button shows. 0 means the session opens when this turn ends.
+--   * Before the era in GlobalParameters.WORLD_CONGRESS_INITIAL_ERA (Medieval)
+--     there is no congress, but the meeting counter runs all the same and
+--     reads TurnsLeft 0 once it has run out (seen 2026-12-08 on T30 of a
+--     quick-speed game in the Ancient era). The game's own UI hides the
+--     congress button on the same era check (DiplomacyRibbon_Expansion2.lua).
 --   * GetResolutions() is empty before the first session. While a session is
 --     open it lists the resolutions to vote on. Afterwards it lists the
 --     resolutions that passed, with ChosenLabel ("A" or "B") and ChosenThing.
@@ -15,7 +20,9 @@
 --   * GetReview(player) holds every player's votes of the last session.
 --
 -- Emits:
---   WC_STATUS|inSession|turnsLeft|favor|maxVotes|cost,cost,...
+--   WC_STATUS|inSession|turnsLeft|favor|maxVotes|cost,cost,...|firstEra
+--     firstEra is empty once the congress exists; before that it is the name
+--     of the era of the first session, and turnsLeft means nothing.
 --   WC_RES|hash|type|name|targetKind|effectA|effectB|isPassed|winner|chosen|idx:name~idx:name
 --   WC_VOTE|type|playerId|civName|optionLabel|votes|target
 --   WC_PROP|senderId|senderName|targetId|targetName|type|description
@@ -69,8 +76,18 @@ local costParts = {}
 for i = 0, maxVotes do
     costParts[#costParts + 1] = tostring(costs[i] or 0)
 end
+-- No congress before its first era, whatever the meeting counter says.
+local firstEra = ""
+local initialEra = tonumber(GlobalParameters.WORLD_CONGRESS_INITIAL_ERA)
+if initialEra == nil then
+    print("WARN:WC_INITIAL_ERA|GlobalParameters.WORLD_CONGRESS_INITIAL_ERA is not set")
+elseif not inSession and Game.GetEras():GetCurrentEra() < initialEra then
+    local eraRow = GameInfo.Eras[initialEra]
+    firstEra = eraRow and lookup(eraRow.Name) or ("era " .. initialEra)
+end
+
 print("WC_STATUS|" .. tostring(inSession) .. "|" .. turnsLeft .. "|" .. favor
-    .. "|" .. maxVotes .. "|" .. table.concat(costParts, ","))
+    .. "|" .. maxVotes .. "|" .. table.concat(costParts, ",") .. "|" .. clean(firstEra))
 
 local ress = wc:GetResolutions()
 if ress then

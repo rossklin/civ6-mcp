@@ -1127,6 +1127,12 @@ def narrate_world_congress(status: lq.WorldCongressStatus) -> str:
             "World Congress: in session. You cannot vote; the session is "
             "closed automatically when you call end_turn()."
         )
+    # Before the congress exists the engine's counter is meaningless.
+    elif status.first_session_era:
+        lines.append(
+            "World Congress: not convened yet. The first session is held in "
+            f"the {status.first_session_era}."
+        )
     # The engine's counter is one lower than the number the game's own
     # button shows; 0 means the session opens when this turn ends.
     elif status.turns_until_next > 0:

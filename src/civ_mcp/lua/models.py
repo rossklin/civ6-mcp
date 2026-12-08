@@ -1043,6 +1043,19 @@ class WorldCongressStatus:
     favor_costs: list[int]
     resolutions: list[CongressResolution]
     proposals: list[CongressProposal]
+    # Set while the game is in an era before the congress exists: the name of
+    # the era of the first session. turns_until_next means nothing then (the
+    # engine's counter reads 0 once it has run out).
+    first_session_era: str = ""
+
+    @property
+    def session_due_this_turn(self) -> bool:
+        """A session opens when this turn ends."""
+        return (
+            not self.is_in_session
+            and not self.first_session_era
+            and self.turns_until_next == 0
+        )
 
 
 # --- Scattered dataclasses (originally defined mid-file near their builders) ---

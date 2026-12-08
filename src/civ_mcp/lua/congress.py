@@ -72,6 +72,8 @@ def parse_world_congress_response(lines: list[str]) -> WorldCongressStatus:
             status.max_votes = int(parts[4])
             if len(parts) > 5 and parts[5]:
                 status.favor_costs = [int(x) for x in parts[5].split(",")]
+            if len(parts) > 6:
+                status.first_session_era = parts[6].strip()
         elif line.startswith("WC_RES|"):
             parts = line.split("|")
             targets = parts[10].split("~") if len(parts) > 10 and parts[10] else []
