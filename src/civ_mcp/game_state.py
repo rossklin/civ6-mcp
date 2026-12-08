@@ -57,6 +57,15 @@ _UNIT_CREATING_ACTIONS = frozenset(
     {"UNITOPERATION_HARVEST_RESOURCE", "UNITOPERATION_REMOVE_FEATURE"}
 )
 
+# unit_action ids that make the engine move the unit by itself. Their result
+# reports the new position and what came into view, as move_unit does. Add
+# an action here once it is verified live.
+_UNIT_MOVING_ACTIONS = frozenset({"UNITOPERATION_AUTOMATE_EXPLORE"})
+# GameState._await_unit_move: position reads, 0.25 s apart. A unit still on
+# its start tile after _MOVE_START_POLLS reads is taken as not moving.
+_MOVE_START_POLLS = 4
+_MOVE_MAX_POLLS = 12
+
 _MAP_TACK_SETTLE_SECONDS = 0.5
 _MAP_TACK_SET_ATTEMPTS = 3
 
@@ -200,14 +209,9 @@ class GameState:
     # ------------------------------------------------------------------
 
     async def move_unit(self, unit_id: int, target_x: int, target_y: int) -> str:
-        # Pre-move: snapshot what is revealed/visible, for the post-move
-        # discovery report. Best-effort — never blocks the move. What the
-        # move earned (tribal village rewards and the like) is reported by
-        # the game feedback log, see effect_feed.py.
-        try:
-            await self.conn.execute_read(lq.build_pre_move_snapshot_query())
-        except Exception:
-            log.warning("Pre-move visibility snapshot failed", exc_info=True)
+        # What the move earned (tribal village rewards and the like) is
+        # reported by the game feedback log, see effect_feed.py.
+        await self._snapshot_visibility("Move")
         lua = lq.build_move_unit(unit_id, target_x, target_y)
         lines = await self.conn.execute_write(lua)
         result = _action_result(lines)
@@ -252,45 +256,111 @@ class GameState:
                                         result += f"|STOPPED_MID_PATH (moves exhausted)"
                         break
             except Exception:
-                pass
-        # Post-move: report what the move made visible. The game itself diffs
-        # visibility against the pre-move snapshot (GameCore, which is fresh
-        # right after a move), so no sight range has to be assumed. Only when
-        # something changed do we spend a second query to describe those
-        # tiles, using the same describer as the map dump (InGame).
-        if "|BLOCKED" not in result and "now_at:" in result:
-            try:
-                diff_lines = await self.conn.execute_read(
-                    lq.build_visibility_diff_query()
-                )
-                new_tiles, unit_tiles = lq.parse_visibility_diff(diff_lines)
-                if new_tiles or unit_tiles:
-                    desc_lines = await self.conn.execute_write(
-                        lq.build_describe_tiles_query(new_tiles + unit_tiles)
-                    )
-                    described = lq.parse_described_tiles(desc_lines)
-                    # The diff runs in GameCore, which has no IsUnitVisible,
-                    # so it also reports tiles whose only foreign unit is one
-                    # we cannot see (stealth). The describing query does
-                    # filter those; drop a tile it shows no foreign unit on.
-                    unit_tiles = [
-                        xy
-                        for xy in unit_tiles
-                        if xy not in described or "**[" in described[xy]
-                    ]
-                    result += _format_move_visibility(new_tiles, unit_tiles, described)
-                if new_tiles and self.spatial is not None:
-                    now_match = re.search(r"now_at:(\d+),(\d+)", result)
-                    if now_match:
-                        await self.spatial.record_discovery(
-                            "unit_action",
-                            (int(now_match.group(1)), int(now_match.group(2))),
-                            set(new_tiles),
-                            0,
-                        )
-            except Exception:
-                log.warning("Post-move visibility report failed", exc_info=True)
+                log.warning("Post-move position read failed", exc_info=True)
+        now_match = re.search(r"now_at:(\d+),(\d+)", result)
+        if "|BLOCKED" not in result and now_match:
+            result += await self._report_visibility(
+                (int(now_match.group(1)), int(now_match.group(2))), "Move"
+            )
         return result
+
+    async def _snapshot_visibility(self, what: str) -> None:
+        """Record what is revealed/visible before a unit moves.
+
+        The snapshot is kept in the game's Lua state and compared by
+        :meth:`_report_visibility` after the move. Best-effort: a failure is
+        logged and never blocks the action.
+        """
+        try:
+            await self.conn.execute_read(lq.build_pre_move_snapshot_query())
+        except Exception:
+            log.warning("%s: visibility snapshot failed", what, exc_info=True)
+
+    async def _report_visibility(self, now_xy: tuple[int, int], what: str) -> str:
+        """Text for what a unit's move made visible, to append to its result.
+
+        The game itself diffs visibility against the snapshot taken by
+        :meth:`_snapshot_visibility` (GameCore, which is fresh right after a
+        move), so no sight range has to be assumed. Only when something
+        changed do we spend a second query to describe those tiles, using
+        the same describer as the map dump (InGame). The snapshot is
+        single-use, so call this once the unit has stopped moving.
+
+        *now_xy* is where the unit ended up, for the discovery record.
+        Returns "" when nothing came into view or the report failed (logged).
+        """
+        try:
+            text = ""
+            diff_lines = await self.conn.execute_read(lq.build_visibility_diff_query())
+            new_tiles, unit_tiles = lq.parse_visibility_diff(diff_lines)
+            if new_tiles or unit_tiles:
+                desc_lines = await self.conn.execute_write(
+                    lq.build_describe_tiles_query(new_tiles + unit_tiles)
+                )
+                described = lq.parse_described_tiles(desc_lines)
+                # The diff runs in GameCore, which has no IsUnitVisible,
+                # so it also reports tiles whose only foreign unit is one
+                # we cannot see (stealth). The describing query does
+                # filter those; drop a tile it shows no foreign unit on.
+                unit_tiles = [
+                    xy
+                    for xy in unit_tiles
+                    if xy not in described or "**[" in described[xy]
+                ]
+                text = _format_move_visibility(new_tiles, unit_tiles, described)
+            if new_tiles and self.spatial is not None:
+                await self.spatial.record_discovery(
+                    "unit_action", now_xy, set(new_tiles), 0
+                )
+            return text
+        except Exception:
+            log.warning("%s: visibility report failed", what, exc_info=True)
+            return ""
+
+    async def _read_unit_position(
+        self, unit_id: int, what: str
+    ) -> tuple[int, int] | None:
+        """A unit's position from GameCore; None if it is gone or unreadable."""
+        try:
+            lines = await self.conn.execute_read(lq.build_unit_position_query(unit_id))
+        except Exception:
+            log.warning("%s: position read failed", what, exc_info=True)
+            return None
+        for line in lines:
+            if line.startswith("POS|"):
+                parts = line.split("|")
+                if len(parts) >= 3 and parts[1] != "GONE":
+                    return int(parts[1]), int(parts[2])
+                log.warning("%s: unit %s not found for position read", what, unit_id)
+                return None
+        log.warning("%s: no position in reply %r", what, lines)
+        return None
+
+    async def _await_unit_move(
+        self, unit_id: int, from_xy: tuple[int, int] | None, what: str
+    ) -> tuple[int, int] | None:
+        """Where a unit is once a move the engine makes by itself has settled.
+
+        An order such as auto-explore moves the unit over the next frames,
+        possibly several tiles one after the other. The position is read
+        every 0.25 s until two reads in a row agree. While it still equals
+        *from_xy* the move may not have started, so that is only accepted
+        after ``_MOVE_START_POLLS`` reads. Gives up after ``_MOVE_MAX_POLLS``
+        reads and returns the last position (logged).
+        """
+        prev: tuple[int, int] | None = None
+        for poll in range(1, _MOVE_MAX_POLLS + 1):
+            await asyncio.sleep(0.25)
+            now = await self._read_unit_position(unit_id, what)
+            if now is None:
+                return None
+            if now == prev and (now != from_xy or poll >= _MOVE_START_POLLS):
+                return now
+            prev = now
+        log.warning(
+            "%s: unit %s still moving after %d polls", what, unit_id, _MOVE_MAX_POLLS
+        )
+        return prev
 
     async def attack_unit(self, unit_id: int, target_x: int, target_y: int) -> str:
         lua = lq.build_attack_unit(unit_id, target_x, target_y)
@@ -578,12 +648,31 @@ class GameState:
         before = (
             await self._snapshot_own_unit_ids("Unit action") if may_create else None
         )
+        # An order the engine carries out by moving the unit: report where
+        # it went and what came into view, as move_unit does.
+        may_move = unit_action.upper() in _UNIT_MOVING_ACTIONS
+        from_xy = None
+        if may_move:
+            await self._snapshot_visibility("Unit action")
+            from_xy = await self._read_unit_position(unit_id, "Unit action")
         lines = await self.conn.execute_write(lua)
         result = _action_result(lines)
-        if may_create and any(l.startswith("OK:") for l in lines):
+        ok = any(l.startswith("OK:") for l in lines)
+        if may_create and ok:
             result += await self._report_new_units(
                 before, what="Unit action", polls=3, none_text=None
             )
+        if may_move and ok:
+            now_xy = await self._await_unit_move(unit_id, from_xy, "Unit action")
+            if now_xy is None:
+                result += "|position unknown (could not be read)"
+            elif now_xy == from_xy:
+                result += f"|at:{now_xy[0]},{now_xy[1]}|has not moved yet"
+            else:
+                if from_xy is not None:
+                    result += f"|from:{from_xy[0]},{from_xy[1]}"
+                result += f"|now_at:{now_xy[0]},{now_xy[1]}"
+                result += await self._report_visibility(now_xy, "Unit action")
         return result
 
     async def _snapshot_own_unit_ids(
