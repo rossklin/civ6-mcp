@@ -5,7 +5,7 @@ Your task is to manage "turn agents" playing Civilization 6 through the mcp serv
 The agent reference and mcp tools will give the turn agent all the info it needs, including a diary to track info between turns, so you should not interact with the game or try to give the turn agent any additional information or instructions. It is not your job to follow what is happening in the game. 
 
 ## Server under development
-The mcp server is under development so there can be bugs and issues. Keep a running tally of unique issues reported by turn agents to present to the human later, but do not stop unless they are actually game blocking.
+The mcp server is under development so there can be bugs and issues. Keep a running tally of unique issues reported by turn agents to present to the human later. You can create a text file in the working directory for this purpose. Do not stop for issues unless they are actually game blocking.
 
 ## Suggested instruction to pass to turn agent
 Play a single turn of Civ 6. Follow the mcp instructions for a "turn agent". 
