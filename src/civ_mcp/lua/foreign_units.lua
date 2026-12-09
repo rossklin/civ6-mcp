@@ -85,6 +85,16 @@ for pid = 0, 63 do
                     local cs = info and info.Combat or 0
                     local rs = info and info.RangedCombat or 0
                     local rel = info and info.ReligiousStrength or 0
+                    -- A ranged attack uses the bombard strength when it is
+                    -- the higher one (siege units have Bombard and no
+                    -- RangedCombat), so that is shown in place of RS - the
+                    -- rule of attack_rules.lua, here on the GameInfo values.
+                    local bs = info and info.Bombard or 0
+                    local fireLabel = " RS:"
+                    if bs > rs then
+                        rs = bs
+                        fireLabel = " bombard:"
+                    end
                     if cs > 0 then line = line .. " CS:" .. cs end
                     if rs > 0 then
                         -- Range as the unit panel shows it for a target
@@ -97,7 +107,7 @@ for pid = 0, 63 do
                         elseif not okRng then
                             print("WARN: could not read the range of a unit of player " .. pid .. ": " .. tostring(liveRng))
                         end
-                        line = line .. " RS:" .. rs .. " range:" .. range
+                        line = line .. fireLabel .. rs .. " range:" .. range
                     end
                     if rel > 0 then line = line .. " religious:" .. rel end
                     if cs <= 0 and rs <= 0 and rel <= 0 then line = line .. " (no combat strength)" end

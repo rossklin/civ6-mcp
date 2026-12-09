@@ -246,6 +246,18 @@ local function occupancyClass(info)
     return info.FormationClass
 end"""
 
+
+def lua_attack_rules() -> str:
+    """Lua snippet: the attack rules shared by the attack listing and command.
+
+    The occupancyClass helper followed by ``attack_rules.lua``, which defines
+    ``attackProfile``, ``classifyAttackTile`` and ``simulateAttack`` (see
+    that file). Builders substitute it for a template's
+    ``__LUA_ATTACK_RULES__`` line, so ``units.lua`` and ``attack_unit.lua``
+    decide what is a target, and how it is fought, by one definition.
+    """
+    return _LUA_OCCUPANCY_CLASS + "\n" + load_lua_template("attack_rules.lua")
+
 # Maximum number of religions in this game — defines maxReligions().
 # Mirrors the game's own ReligionScreen.lua: the limit comes from the map
 # size (Map_GreatPersonClasses.MaxWorldInstances for Great Prophets), NOT

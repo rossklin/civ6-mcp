@@ -10,6 +10,7 @@ from civ_mcp.lua._helpers import (
     SENTINEL,
     _lua_get_unit_gamecore,
     load_lua_template,
+    lua_attack_rules,
     lua_quote,
 )
 from civ_mcp.lua.models import (
@@ -36,9 +37,11 @@ def build_units_query(only_unit_ids: list[int] | None = None) -> str:
     The Lua lives in ``units.lua`` (loaded via ``load_lua_template``) and emits
     pipe-delimited lines for :func:`parse_units_response` — not narrated prose
     — because the structured :class:`UnitInfo` is consumed by the turn-snapshot
-    functions in ``game_state.py``. Attack targets are classified by effective
-    occupancy class (shared ``occupancyClass`` helper) and gated by the
-    engine's own ``CanStartOperation`` (the same op the UI's move chain uses):
+    functions in ``game_state.py``. Attack targets follow the shared attack
+    rules (``attack_rules.lua``, also used by ``attack_unit.lua``): only tiles
+    and units in view, classified by effective occupancy class, and gated by
+    the engine's own ``CanStartOperation`` (the same op the UI's move chain
+    uses; units with ranged or bombard strength fire with RANGE_ATTACK):
     military targets carry an engine damage estimate
     (``CombatManager.SimulateAttackInto`` — the UI combat preview call),
     unescorted civilians are listed as melee capture targets, and religious
@@ -62,7 +65,7 @@ def build_units_query(only_unit_ids: list[int] | None = None) -> str:
         id_filter = "{" + ",".join(f"[{int(i)}]=true" for i in only_unit_ids) + "}"
     return (
         load_lua_template("units.lua")
-        .replace("__LUA_OCCUPANCY_CLASS__", _LUA_OCCUPANCY_CLASS)
+        .replace("__LUA_ATTACK_RULES__", lua_attack_rules())
         .replace("__ONLY_UNIT_IDS__", id_filter)
         .replace("__MCP_SENTINEL_TAG__", SENTINEL)
     )
@@ -290,9 +293,12 @@ def build_attack_unit(unit_id: int, target_x: int, target_y: int) -> str:
     unescorted civilian there.
 
     The Lua lives in ``attack_unit.lua`` (loaded via ``load_lua_template``)
-    and ports the target-validity rules the game-state listing (``units.lua``,
-    checked against the game's own UI source) presents attack options by:
+    and uses the shared attack rules (``attack_rules.lua``, see
+    ``lua_attack_rules``) that the game-state listing (``units.lua``) presents
+    attack options by:
 
+    * only a tile in view, and units on it the player can see, can be
+      targeted (``ERR:NOT_VISIBLE`` otherwise);
     * hostility = barbarian/free-city owner (>= 62), at war, or religious
       attacker vs religious target — theological combat needs no war (the
       old inline builder wrongly required war for every attack);
@@ -302,8 +308,8 @@ def build_attack_unit(unit_id: int, target_x: int, target_y: int) -> str:
       only the religious unit — military units cannot attack religious units
       (that path is UNITCOMMAND_CONDEMN_HERETIC or theological combat);
     * operation routing mirrors the UI (Civ6Common.RequestMoveOperation):
-      DOMAIN_AIR -> AIR_ATTACK, ranged fire (RangedCombat > 0) at any
-      distance in range — adjacent included — -> RANGE_ATTACK, everything
+      DOMAIN_AIR -> AIR_ATTACK, ranged or bombard fire (so siege units too)
+      at any distance in range — adjacent included — -> RANGE_ATTACK, everything
       else (melee, capture, theological — no dedicated theological
       operation exists) -> MOVE_TO attack-move, each gated by the engine's
       CanStartOperation with the target params.
@@ -319,7 +325,7 @@ def build_attack_unit(unit_id: int, target_x: int, target_y: int) -> str:
     """
     return (
         load_lua_template("attack_unit.lua")
-        .replace("__LUA_OCCUPANCY_CLASS__", _LUA_OCCUPANCY_CLASS)
+        .replace("__LUA_ATTACK_RULES__", lua_attack_rules())
         .replace("__UNIT_ID__", str(unit_id))
         .replace("__TARGET_X__", str(target_x))
         .replace("__TARGET_Y__", str(target_y))
@@ -751,7 +757,7 @@ def parse_units_response(lines: list[str]) -> list[UnitInfo]:
                     )
                 )
     # Pass 2: parse unit lines with formation lookup
-    # Line format: id|name|type|x,y|moves/max|hp/max|cs|rs|charges|targets|promo|canUp|upName|upCost|imps|religion|queuedX,queuedY|levy|religiousStrength|level~xp~xpNext|ownedPromos|activity~fortifyTurns|range|promotionClass|operation
+    # Line format: id|name|type|x,y|moves/max|hp/max|cs|rs|charges|targets|promo|canUp|upName|upCost|imps|religion|queuedX,queuedY|levy|religiousStrength|level~xp~xpNext|ownedPromos|activity~fortifyTurns|range|promotionClass|operation|bombard
     for line in lines:
         if line.startswith(("FORMATION|", "UACTION|")):
             continue
@@ -844,6 +850,14 @@ def parse_units_response(lines: list[str]) -> list[UnitInfo]:
         operation: str | None = None
         if len(parts) > 24 and parts[24] and parts[24] != "?":
             operation = "" if parts[24] == "NONE" else parts[24]
+        # parts[25]: bombard strength when the unit fires with it (siege
+        # units), else 0
+        bombard_strength = 0
+        if len(parts) > 25 and parts[25]:
+            try:
+                bombard_strength = int(float(parts[25]))
+            except ValueError:
+                log.warning("bad bombard strength for unit %s: %r", parts[0], parts[25])
         fm = formations.get(int(parts[0]))
         units.append(
             UnitInfo(
@@ -858,6 +872,7 @@ def parse_units_response(lines: list[str]) -> list[UnitInfo]:
                 max_health=int(hp_max),
                 combat_strength=cs,
                 ranged_strength=rs,
+                bombard_strength=bombard_strength,
                 religious_strength=religious_strength,
                 attack_range=attack_range,
                 promotion_class=promotion_class,

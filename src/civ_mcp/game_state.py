@@ -341,6 +341,10 @@ class GameState:
     async def attack_unit(self, unit_id: int, target_x: int, target_y: int) -> str:
         lua = lq.build_attack_unit(unit_id, target_x, target_y)
         lines = await self.conn.execute_write(lua)
+        for line in lines:
+            if line.startswith("MCP_TRACE|"):
+                # A lookup that failed in the attack rules (it says which)
+                log.warning("attack_unit: %s", line[len("MCP_TRACE|") :])
         result = _action_result(lines)
         # Combat estimates now live in the game state (units section), not here.
         # Post-combat HP is unreadable from InGame within the same turn (async

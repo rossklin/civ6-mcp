@@ -304,6 +304,10 @@ class UnitInfo:
     max_health: int
     combat_strength: int = 0
     ranged_strength: int = 0
+    # Bombard strength when that is what the unit's ranged attack uses (it
+    # is higher than the ranged strength, as for siege units), 0 otherwise.
+    # Shown in place of the ranged strength.
+    bombard_strength: int = 0
     # Strength in theological combat (Apostle, Inquisitor, ...), 0 otherwise
     religious_strength: int = 0
     # Attack range of a ranged unit, with the unit's range bonuses

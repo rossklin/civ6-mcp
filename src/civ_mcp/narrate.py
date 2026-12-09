@@ -290,10 +290,14 @@ def narrate_units(
         strength = ""
         if u.combat_strength > 0:
             strength = f" CS:{u.combat_strength}"
-            if u.ranged_strength > 0:
+            # A ranged attack uses the bombard strength when the unit has a
+            # higher one (siege units), so that is shown in place of RS.
+            if u.bombard_strength > 0:
+                strength += f" bombard:{u.bombard_strength}"
+            elif u.ranged_strength > 0:
                 strength += f" RS:{u.ranged_strength}"
-                if u.attack_range > 0:
-                    strength += f" range:{u.attack_range}"
+            if (u.bombard_strength > 0 or u.ranged_strength > 0) and u.attack_range > 0:
+                strength += f" range:{u.attack_range}"
         if u.religious_strength > 0:
             strength += f" religious:{u.religious_strength}"
         # Promotion class only for units that fight: it decides which

@@ -399,8 +399,85 @@ class TestBuildAttackUnit:
             "__TARGET_Y__",
             "__MCP_SENTINEL_TAG__",
             "__LUA_OCCUPANCY_CLASS__",
+            "__LUA_ATTACK_RULES__",
         ):
             assert tag not in lua
+
+    def test_listing_and_command_share_one_definition_of_the_rules(self):
+        """units.lua (what is listed) and attack_unit.lua (what can be
+        attacked) get the same attack_rules.lua snippet, and neither keeps a
+        copy of the tile classification or of the simulation call."""
+        from civ_mcp.lua._helpers import lua_attack_rules, load_lua_template
+
+        rules = lua_attack_rules()
+        for fn in ("occupancyClass", "attackProfile", "classifyAttackTile", "simulateAttack"):
+            assert f"local function {fn}(" in rules
+        for lua in (lq.build_units_query(), lq.build_attack_unit(7, 12, 4)):
+            assert rules in lua
+            assert lua.count("Units.GetUnitsInPlotLayerID(") == 1
+            assert lua.count("CityManager.GetDistrictAt(") == 1
+            assert lua.count("CombatManager.SimulateAttackInto(") == 1
+        for template in ("units.lua", "attack_unit.lua"):
+            text = load_lua_template(template)
+            assert "GetUnitsInPlotLayerID" not in text
+            assert "SimulateAttackInto(" not in text
+        assert "classifyAttackTile(id, tx, ty, aIsReligious)" in lq.build_units_query()
+        assert "simulateAttack(u, prof, tx, ty)" in lq.build_units_query()
+        assert "classifyAttackTile(me, tx, ty, aIsReligious)" in lq.build_attack_unit(7, 12, 4)
+
+    def test_only_tiles_and_units_in_view_are_targets(self):
+        """A tile in the fog, or a unit the player cannot see (a stealth
+        unit), is no target - for the listing and the command alike."""
+        from civ_mcp.lua._helpers import lua_attack_rules
+
+        rules = lua_attack_rules()
+        assert "if not vis:IsVisible(plot:GetIndex()) then return t end" in rules
+        assert "if otherOwner ~= me and vis:IsUnitVisible(other) then" in rules
+        # The district read comes after the tile visibility check
+        assert rules.index("vis:IsVisible(plot:GetIndex())") < rules.index(
+            "CityManager.GetDistrictAt(tx, ty)"
+        )
+        lua = lq.build_attack_unit(7, 12, 4)
+        assert "if not tile.visible then" in lua
+        assert "ERR:NOT_VISIBLE" in lua
+        # Refused before any operation is requested
+        assert lua.index("ERR:NOT_VISIBLE") < lua.index("UnitManager.RequestOperation")
+
+    def test_siege_units_fire_by_the_ui_rule(self):
+        """Siege units have Bombard and no RangedCombat in GameInfo.Units, so
+        a RangedCombat test treated a Catapult as a melee unit. The rules
+        read the live ranged and bombard strength, and simulate with BOMBARD
+        when it is the higher one (UnitPanel.lua GetCombatResults)."""
+        from civ_mcp.lua._helpers import lua_attack_rules
+
+        rules = lua_attack_rules()
+        assert 'live("GetRangedCombat", entry and entry.RangedCombat)' in rules
+        assert 'live("GetBombardCombat", entry and entry.Bombard)' in rules
+        assert "p.firesRanged = (p.rs > 0 or p.bs > 0) and not p.isReligious" in rules
+        assert "if p.bs > p.rs then p.combatType = CombatTypes.BOMBARD end" in rules
+        assert "SimulateAttackInto(unit:GetComponentID(), profile.combatType, tx, ty)" in rules
+
+    def test_bombard_strength_is_shown_in_place_of_ranged_strength(self):
+        """A siege unit fires with its bombard strength: the units reply
+        carries it in a trailing column and the Units section shows it where
+        a ranged unit shows RS. The Foreign Units section does the same."""
+        assert '.. unitOperation(uid) .. "|" .. bombard)' in lq.build_units_query()
+        fields = ["0"] * 26
+        fields[0:6] = ["9", "Catapult", "UNIT_CATAPULT", "3,4", "2/2", "100/100"]
+        fields[6], fields[7], fields[22], fields[25] = "25", "0", "2", "35"
+        for i in (9, 10, 12, 14, 15, 16, 17, 19, 20, 21, 23, 24):
+            fields[i] = ""
+        (catapult,) = lq.parse_units_response(["|".join(fields)])
+        assert (catapult.ranged_strength, catapult.bombard_strength) == (0, 35)
+        text = narrate_units([catapult])
+        assert "CS:25 bombard:35 range:2" in text
+        assert "RS:" not in text
+        # A reply without the column (an archer line of 25 fields) has none
+        (archer,) = lq.parse_units_response(["|".join(fields[:25])])
+        assert archer.bombard_strength == 0
+        foreign = lq.build_foreign_units_query()
+        assert "local bs = info and info.Bombard or 0" in foreign
+        assert 'fireLabel = " bombard:"' in foreign
 
     def test_hostility_rule_allows_theological_combat_without_war(self):
         lua = lq.build_attack_unit(7, 12, 4)
@@ -470,17 +547,15 @@ class TestBuildAttackUnit:
         branch) — both the executor and the units.lua listing gate on
         capability, not distance."""
         exec_lua = lq.build_attack_unit(7, 12, 4)
-        assert "not isCapture and not isTheological and rs > 0 then" in exec_lua
+        assert "not isCapture and not isTheological and firesRanged then" in exec_lua
         state_lua = lq.build_units_query()
-        assert "if rs > 0 and simName ~= nil then" in state_lua
+        assert "if firesRanged and simName ~= nil then" in state_lua
         for lua in (exec_lua, state_lua):
-            assert "rs > 0 and d > 1" not in lua
-            assert "rs > 0 and dist > 1" not in lua
-        # The engine sim's forced combat type follows the same rule
-        assert "if rs > 0 then eCombatType = CombatTypes.RANGED end" in state_lua
-        # Only MELEE kills capture an escorted civilian — a ranged
-        # attacker's interaction is always RANGED, which never captures
-        assert "cs > 0 and rs == 0 and d == 1" in state_lua
+            assert "firesRanged and d > 1" not in lua
+            assert "firesRanged and dist > 1" not in lua
+        # Only MELEE kills capture an escorted civilian — a firing
+        # attacker's interaction is always RANGED/BOMBARD, which never captures
+        assert "cs > 0 and not firesRanged and d == 1" in state_lua
 
     def test_single_request_no_restrike(self):
         """Whether a strike landed is settled by the GameCore poll, never by
@@ -510,10 +585,14 @@ class TestBuildAttackUnit:
         the outcome query, and capture verification is a separate
         ownership-only query."""
         lua = lq.build_attack_unit(7, 12, 4)
-        assert "(dInfo.HitPoints or 0) > 0" in lua
+        assert "(dInfo.HitPoints or 0) <= 0" in lua
         assert "DISTRICT_OUTER" in lua
         assert "DISTRICT_GARRISON" in lua
-        assert "if distName ~= nil and not aIsReligious then" in lua
+        # The rules pick the district before any unit on the tile
+        assert lua.index("if t.district ~= nil then") < lua.index(
+            "elseif t.def ~= nil and not aIsReligious then"
+        )
+        assert 'if tile.kind == "district" then' in lua
         outcome = lq.build_attack_outcome_query(7, 12, 4)
         assert "CAPTURED_CITY" in outcome
         assert "DISTRICT_OUTER" in outcome
@@ -531,7 +610,7 @@ class TestBuildAttackUnit:
         assert "CityManager.GetDistrictAt(tx, ty)" in lua
         assert "(dInfo.HitPoints or 0) <= 0" in lua
         assert 'oClass == "FORMATION_CLASS_SUPPORT"' in lua
-        assert "elseif sup ~= nil and not aIsReligious then" in lua
+        assert "elseif t.sup ~= nil and not aIsReligious then" in lua
 
     def test_outcome_tags_for_post_combat_poll(self):
         lua = lq.build_attack_unit(7, 12, 4)

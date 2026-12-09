@@ -92,6 +92,20 @@ Which call to use:
 
 `build_move_unit.lua` scans all layers too. It skips traders, and it refuses a religious mover whose destination holds a foreign religious unit (`ERR:RELIGIOUS_UNIT_ON_TILE`), because the move would become theological combat.
 
+### Attack rules are defined once
+
+`lua/attack_rules.lua` is a snippet that `_helpers.lua_attack_rules()` injects into `units.lua` (the attack targets of the Units section) and `attack_unit.lua` (the command), so that what is listed is what can be attacked. It defines `attackProfile` (how a unit attacks), `classifyAttackTile` (what stands on a tile and what the attacker engages) and `simulateAttack` (the `CombatManager.SimulateAttackInto` estimate). Change a rule there, not in a template.
+
+Three rules came with it on 2026-12-09. They were read from the game's files and are not yet verified live:
+
+- **Only what is in view is a target.** The tile must be visible now and a unit must pass `PlayersVisibility:IsUnitVisible`. Before, the listing showed any unit on a scanned tile, and `attack_unit` accepted a charge at a tile in the fog; that is now refused with `ERR:NOT_VISIBLE`.
+- **Siege units fire.** They have `Bombard` and no `RangedCombat` in `GameInfo.Units` (a Catapult is Combat 25, Bombard 35, Range 2), so a test on `RangedCombat` treated them as melee units with range 1. The profile reads the live `unit:GetRangedCombat()` and `unit:GetBombardCombat()` and routes either to `RANGE_ATTACK`.
+- **The simulated combat type follows the UI** (`UnitPanel.lua`, `GetCombatResults`): `CombatTypes.RANGED` for a unit that fires, `CombatTypes.BOMBARD` when its bombard strength is the higher one, nil otherwise so the engine picks melee or theological combat.
+
+The Units and Foreign Units sections show `bombard:N` in place of `RS:N` for a unit whose bombard strength is the higher one. For our own units that is the live value from the profile; for foreign units it is the `Bombard` column of `GameInfo.Units`, like their other strengths.
+
+`attack_outcome_query.lua` runs in GameCore, where `IsUnitVisible` does not exist, and keeps its own tile scan.
+
 ### Religious units do not share a tile
 
 Verified at T54 on 2026-12-04, each time by sending the raw `MOVE_TO` and reading the position from GameCore.

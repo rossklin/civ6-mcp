@@ -7,13 +7,16 @@
 -- fields go on the UNITS| line; multi-value relations (FORMATION|, UACTION|)
 -- are separate lines parsed in later passes.
 --
--- Attack targets are classified by effective occupancy class (the shared
--- occupancyClass helper, injected from _helpers.py's _LUA_OCCUPANCY_CLASS
--- snippet) and gated by the engine's own CanStartOperation with the same
--- operation the UI's move chain would use (RANGE_ATTACK for ranged fire at
--- ANY distance in range, adjacent included - the UI's move path tries
--- RANGE_ATTACK first with no distance branch; the MOVE_TO attack-move
--- otherwise - there is no dedicated
+-- Attack targets follow the shared attack rules (attack_rules.lua, injected
+-- by _helpers.lua_attack_rules(); attack_unit.lua uses the same ones): how
+-- the unit attacks (attackProfile), what it engages on a tile
+-- (classifyAttackTile - only tiles and units in view) and the engine's
+-- estimate (simulateAttack). They are classified by effective occupancy
+-- class and gated by the engine's own CanStartOperation with the same
+-- operation the UI's move chain would use (RANGE_ATTACK for ranged and
+-- bombard fire at ANY distance in range, adjacent included - the UI's move
+-- path tries RANGE_ATTACK first with no distance branch; the MOVE_TO
+-- attack-move otherwise - there is no dedicated
 -- theological operation, the engine resolves religious-vs-religious as
 -- theological combat, needs no war, and only apostles/inquisitors may
 -- initiate it). A hostile defensible district (city center, encampment -
@@ -30,7 +33,7 @@
 -- religious attackers (theological combat - the simulator reports
 -- CombatTypes.RELIGIOUS; military units cannot attack religious units).
 
-__LUA_OCCUPANCY_CLASS__
+__LUA_ATTACK_RULES__
 local id = Game.GetLocalPlayer()
 -- Optional unit filter, set by build_units_query(only_unit_ids=...): nil for
 -- every unit, else a set {[unitId] = true} and only those units are reported
@@ -106,16 +109,15 @@ for i, u in Players[id]:GetUnits():Members() do
         local nm = Locale.Lookup(u:GetName())
         local cs = entry and entry.Combat or 0
         local rs = entry and entry.RangedCombat or 0
-        -- Attack range as the unit panel shows it (UnitPanel.lua
-        -- ReadUnitData: unit:GetRange()), so range bonuses count; the
-        -- GameInfo base value when the call fails.
-        local unitRange = entry and entry.Range or 0
-        local okRng, liveRng = pcall(function() return u:GetRange() end)
-        if okRng and liveRng ~= nil then
-            unitRange = liveRng
-        elseif not okRng then
-            print("MCP_TRACE|units|GetRange failed for unit " .. uid .. ": " .. tostring(liveRng):gsub("|", "/"))
-        end
+        -- How the unit attacks (shared attack rules). Its range is the one
+        -- the unit panel shows (unit:GetRange()), so range bonuses count.
+        local prof = attackProfile(u)
+        local unitRange = prof.range
+        -- Bombard strength when that is what the unit fires with (the
+        -- combat type rule of the shared attack rules: bombard higher than
+        -- ranged, as for siege units), else 0. Shown in place of the ranged
+        -- strength.
+        local bombard = (prof.firesRanged and prof.bs > prof.rs) and prof.bs or 0
         local charges = u:GetBuildCharges() or 0
         local gp = u:GetGreatPerson()
         if gp then
@@ -140,136 +142,48 @@ for i, u in Players[id]:GetUnits():Members() do
             local relRow = GameInfo.Religions[rIdx]
             if relRow then relName = relRow.ReligionType end
         end
-        -- Attack-target scan (classified by occupancy class, see header).
+        -- Attack-target scan (shared attack rules, see header). A unit that
+        -- fires (ranged or bombard strength) scans its whole range.
         local targets = ""
-        local aIsReligious = occupancyClass(entry) == "RELIGIOUS"
-        if u:GetMovesRemaining() > 0 and (cs > 0 or rs > 0 or aIsReligious) then
-            local rng = (rs > 0 and unitRange > 0) and unitRange or 1
+        local aIsReligious = prof.isReligious
+        local firesRanged = prof.firesRanged
+        if u:GetMovesRemaining() > 0 and (cs > 0 or firesRanged or aIsReligious) then
+            local rng = (firesRanged and unitRange > 0) and unitRange or 1
             local tgtList = {}
             for dy = -rng, rng do
                 for dx = -rng, rng do
                     local tx, ty = x + dx, y + dy
                     local d = Map.GetPlotDistance(x, y, tx, ty)
                     if d >= 1 and d <= rng then
-                        -- Every map layer: Map.GetUnitsAt only returns the
-                        -- default layer and so misses religious units and
-                        -- traders (live-verified T53 - a foreign Apostle
-                        -- next to ours was never listed as a target).
-                        local plotUnits = Units.GetUnitsInPlotLayerID(tx, ty, MapLayers.ANY)
+                        -- What stands on the tile and what THIS attacker
+                        -- engages there, by the shared rules
+                        -- (classifyAttackTile): only tiles and units in
+                        -- view; a hostile defensible district outranks the
+                        -- units on its tile; else the military defender;
+                        -- else, for a religious attacker, the religious
+                        -- unit; else a support unit standing alone. The
+                        -- district's HP is the defense layer that takes the
+                        -- damage (walls first, else district HP) - the same
+                        -- layer attack_unit.lua reports as pre_hp.
+                        local tile = classifyAttackTile(id, tx, ty, aIsReligious)
                         do
-                            -- Classify the tile's hostile units. Occupancy
-                            -- rules allow one military defender plus one
-                            -- civilian, one support unit (and religious
-                            -- units) per tile; combat always targets the
-                            -- military defender. A support unit is a target
-                            -- only when it stands alone (attacking it kills
-                            -- it) - same rules as attack_unit.lua.
-                            local def, defHP, defPC = nil, 0, ""
+                            -- An unescorted hostile civilian (cleared by the
+                            -- rules on a district tile: no capture there).
                             local civ, civHP = nil, 0
-                            local sup, supHP, supPC = nil, 0, ""
-                            local rel, relHP, relPC = nil, 0, ""
-                            -- The list is empty for a tile with no units; a
-                            -- district can still be there (below).
-                            if plotUnits then
-                                for _, other in ipairs(plotUnits) do
-                                    local otherOwner = other:GetOwner()
-                                    if otherOwner ~= id then
-                                        local oInfo = GameInfo.Units[other:GetType()]
-                                        local oClass = occupancyClass(oInfo)
-                                        -- Theological combat needs no war (and
-                                        -- no barbarian); military interactions
-                                        -- keep the war/barbarian gate.
-                                        local isHostile = otherOwner >= 62
-                                            or Players[id]:GetDiplomacy():IsAtWarWith(otherOwner)
-                                            or (aIsReligious and oClass == "RELIGIOUS")
-                                        if isHostile then
-                                            local oName = oInfo and oInfo.UnitType or "UNKNOWN"
-                                            local oHP = other:GetMaxDamage() - other:GetDamage()
-                                            local oPC = promoClass(oInfo)
-                                            if oClass == "RELIGIOUS" then
-                                                if rel == nil then rel, relHP, relPC = oName, oHP, oPC end
-                                            elseif oInfo and oInfo.MakeTradeRoute then
-                                                -- A trader is not a capture
-                                                -- target (its route is
-                                                -- plundered with
-                                                -- UNITCOMMAND_PLUNDER_TRADE_ROUTE).
-                                            elseif oClass == "FORMATION_CLASS_CIVILIAN" then
-                                                if civ == nil then civ, civHP = oName, oHP end
-                                            elseif oClass == "FORMATION_CLASS_SUPPORT" then
-                                                if sup == nil then sup, supHP, supPC = oName, oHP, oPC end
-                                            elseif def == nil then
-                                                def, defHP, defPC = oName, oHP, oPC
-                                            end
-                                        end
-                                    end
-                                end
-                            end
-                            -- Hostile defensible district on the tile (city
-                            -- center, encampment, ... - GameInfo HitPoints > 0)?
-                            -- Combat targets the DISTRICT, not the units
-                            -- garrisoned in it, so it is listed as the target
-                            -- whether or not anything stands on the tile. HP is
-                            -- the defense layer that takes damage (walls first,
-                            -- else district HP) - the same layer attack_unit.lua
-                            -- reports as pre_hp. Only revealed tiles: a city in
-                            -- unexplored fog is not a known target. Religious
-                            -- attackers never engage a district.
-                            local dist, distHP, distMax, distCity = nil, 0, 0, ""
-                            if not aIsReligious then
-                                pcall(function()
-                                    local dPlot = Map.GetPlot(tx, ty)
-                                    if dPlot == nil then return end
-                                    local dIdx = dPlot:GetDistrictType()
-                                    if dIdx == nil or dIdx < 0 then return end
-                                    local dInfo = GameInfo.Districts[dIdx]
-                                    if dInfo == nil or (dInfo.HitPoints or 0) <= 0 then return end
-                                    local dOwner = dPlot:GetOwner()
-                                    if dOwner == nil or dOwner < 0 or dOwner == id then return end
-                                    if not (dOwner >= 62 or Players[id]:GetDiplomacy():IsAtWarWith(dOwner)) then return end
-                                    if not PlayersVisibility[id]:IsRevealed(tx, ty) then return end
-                                    local dObj = CityManager.GetDistrictAt(tx, ty)
-                                    if dObj == nil then return end
-                                    local wMax = dObj:GetMaxDamage(DefenseTypes.DISTRICT_OUTER) or 0
-                                    local wHP = wMax - (dObj:GetDamage(DefenseTypes.DISTRICT_OUTER) or 0)
-                                    local gMax = dObj:GetMaxDamage(DefenseTypes.DISTRICT_GARRISON) or 0
-                                    local gHP = gMax - (dObj:GetDamage(DefenseTypes.DISTRICT_GARRISON) or 0)
-                                    if wMax > 0 then
-                                        distHP, distMax = wHP, wMax
-                                    else
-                                        distHP, distMax = gHP, gMax
-                                    end
-                                    dist = dInfo.DistrictType
-                                    -- Owning city's name, for the listing
-                                    -- (nil-guarded: Locale.Lookup raises on nil).
-                                    pcall(function()
-                                        local dCity = dObj:GetCity()
-                                        local cName = dCity and dCity:GetName() or nil
-                                        if cName ~= nil then
-                                            distCity = tostring(Locale.Lookup(cName)):gsub("[,;~|@:]", " ")
-                                        end
-                                    end)
-                                end)
-                            end
-                            -- What does THIS attacker interact with on the tile?
-                            -- A hostile district outranks every unit on its
-                            -- tile (they are not separately targetable, so no
-                            -- civilian capture there either).
+                            if tile.civ ~= nil then civ, civHP = tile.civ.type, tile.civ.hp end
                             local simName, simHP, simPC = nil, 0, ""
-                            local isDistrict = false
-                            if dist ~= nil then
-                                simName, simHP = dist, distHP
-                                isDistrict = true
-                                civ = nil
-                            elseif def ~= nil and not aIsReligious then
-                                simName, simHP, simPC = def, defHP, defPC
-                            elseif rel ~= nil and aIsReligious then
-                                simName, simHP, simPC = rel, relHP, relPC
-                            elseif sup ~= nil and not aIsReligious then
-                                simName, simHP, simPC = sup, supHP, supPC
+                            local isDistrict = tile.kind == "district"
+                            local distMax, distCity = 0, ""
+                            if isDistrict then
+                                simName, simHP = tile.district.type, tile.district.hp
+                                distMax, distCity = tile.district.max, tile.district.city
+                            elseif tile.target ~= nil then
+                                simName, simHP, simPC = tile.target.type, tile.target.hp, tile.target.class
                             end
                             -- Engine validity gate - the same operation the
                             -- UI's own move chain (Civ6Common.RequestMoveOperation)
-                            -- would use: RANGE_ATTACK for ranged fire at ANY
+                            -- would use: RANGE_ATTACK for ranged and bombard
+                            -- fire at ANY
                             -- distance in range (adjacent included - the UI
                             -- tries RANGE_ATTACK first with no distance
                             -- branch), otherwise the MOVE_TO attack-move
@@ -280,7 +194,7 @@ for i, u in Players[id]:GetUnits():Members() do
                             -- apostles and inquisitors may initiate
                             -- theological combat) and on ranged LOS.
                             local engOK = true
-                            if rs > 0 and simName ~= nil then
+                            if firesRanged and simName ~= nil then
                                 local lp = {}
                                 lp[UnitOperationTypes.PARAM_X] = tx
                                 lp[UnitOperationTypes.PARAM_Y] = ty
@@ -295,64 +209,29 @@ for i, u in Players[id]:GetUnits():Members() do
                             end
                             if engOK then
                                 if simName ~= nil then
-                                    -- Engine combat estimate: same call the UI
-                                    -- combat preview uses. eCombatType nil lets
-                                    -- the engine pick the combat type - melee
-                                    -- and theological sims come back with their
-                                    -- COMBAT_TYPE filled in (CombatTypes.MELEE
-                                    -- / RELIGIOUS / ...). Returns nil if the
-                                    -- engine can't evaluate (busy/invalid); we
-                                    -- then emit a target with zeroed estimate.
-                                    local eCombatType = nil
-                                    if rs > 0 then eCombatType = CombatTypes.RANGED end
+                                    -- Engine combat estimate (shared rules,
+                                    -- simulateAttack): the call the UI combat
+                                    -- preview uses, with the UI's combat type
+                                    -- for a unit that fires (RANGED or
+                                    -- BOMBARD) and the engine's own pick
+                                    -- (melee, theological) otherwise. nil if
+                                    -- the engine can't evaluate (busy/
+                                    -- invalid); we then emit a target with a
+                                    -- zeroed estimate.
                                     local eDD, eDA, eR, eTheo, eMods = 0, 0, false, false, nil
-                                    pcall(function()
-                                        local sim = CombatManager.SimulateAttackInto(u:GetComponentID(), eCombatType, tx, ty)
-                                        if sim then
-                                            local simAtt = sim[CombatResultParameters.ATTACKER]
-                                            local simDef = sim[CombatResultParameters.DEFENDER]
-                                            if simDef then eDD = simDef[CombatResultParameters.DAMAGE_TO] or 0 end
-                                            if simAtt then eDA = simAtt[CombatResultParameters.DAMAGE_TO] or 0 end
-                                            local ct = sim[CombatResultParameters.COMBAT_TYPE]
-                                            eR = (ct == CombatTypes.RANGED or ct == CombatTypes.BOMBARD)
-                                            eTheo = (ct == CombatTypes.RELIGIOUS)
-                                            -- Collect the human-readable modifier
-                                            -- descriptions the engine produces for
-                                            -- each combatant (terrain, flanking,
-                                            -- promotion, defenses, ...).
-                                            local ptKeys = {
-                                                "PREVIEW_TEXT_TERRAIN", "PREVIEW_TEXT_ASSIST",
-                                                "PREVIEW_TEXT_PROMOTION", "PREVIEW_TEXT_DEFENSES",
-                                                "PREVIEW_TEXT_HEALTH", "PREVIEW_TEXT_OPPONENT",
-                                                "PREVIEW_TEXT_MODIFIER", "PREVIEW_TEXT_RESOURCES",
-                                                "PREVIEW_TEXT_INTERCEPTOR", "PREVIEW_TEXT_ANTI_AIR",
-                                            }
-                                            local mods = {}
-                                            for _, c in ipairs({simAtt, simDef}) do
-                                                if c then
-                                                    for _, pk in ipairs(ptKeys) do
-                                                        local arr = c[CombatResultParameters[pk]]
-                                                        if arr then
-                                                            for _, s in ipairs(arr) do
-                                                                local txt = tostring(s)
-                                                                pcall(function() txt = tostring(Locale.Lookup(s)) end)
-                                                                -- strip control tags ([COLOR_..]/[ENDCOLOR]/
-                                                                -- [ICON_..]/[NEWLINE]) and the delimiters
-                                                                -- used by the token format
-                                                                txt = txt:gsub("%b[]", "")
-                                                                          :gsub("[,;~|]", " ")
-                                                                          :gsub("%s+", " ")
-                                                                          :gsub("^%s", "")
-                                                                          :gsub("%s$", "")
-                                                                if txt ~= "" then table.insert(mods, txt) end
-                                                            end
-                                                        end
-                                                    end
-                                                end
-                                            end
-                                            if #mods > 0 then eMods = mods end
-                                        end
-                                    end)
+                                    local sim = simulateAttack(u, prof, tx, ty)
+                                    if sim ~= nil then
+                                        eDD, eDA = sim.dd, sim.da
+                                        eR, eTheo = sim.isRanged, sim.isTheological
+                                        -- The engine's modifier texts for
+                                        -- both sides (terrain, flanking,
+                                        -- promotion, defenses, ...), the
+                                        -- attacker's first.
+                                        local mods = {}
+                                        for _, m in ipairs(sim.attMods) do table.insert(mods, m) end
+                                        for _, m in ipairs(sim.defMods) do table.insert(mods, m) end
+                                        if #mods > 0 then eMods = mods end
+                                    end
                                     -- A religious attacker's target must resolve
                                     -- as THEOLOGICAL combat in the engine's own
                                     -- simulation; anything else (e.g. a
@@ -366,9 +245,10 @@ for i, u in Players[id]:GetUnits():Members() do
                                         -- escort (ranged kills do not capture).
                                         local capStr = ""
                                         -- Only MELEE kills capture the escort
-                                        -- (a ranged attacker's interaction is
-                                        -- always RANGED, which never captures).
-                                        if civ ~= nil and cs > 0 and rs == 0 and d == 1 then
+                                        -- (a firing attacker's interaction is
+                                        -- always RANGED or BOMBARD, which never
+                                        -- captures).
+                                        if civ ~= nil and cs > 0 and not firesRanged and d == 1 then
                                             capStr = "~captures:" .. civ
                                         end
                                         local modStr = ""
@@ -575,7 +455,7 @@ for i, u in Players[id]:GetUnits():Members() do
         if not okAct then
             print("MCP_TRACE|units|activity lookup failed for unit " .. uid .. ": " .. tostring(errAct):gsub("|", "/"))
         end
-        print(uid .. "|" .. nm .. "|" .. ut .. "|" .. x .. "," .. y .. "|" .. u:GetMovesRemaining() .. "/" .. u:GetMaxMoves() .. "|" .. (u:GetMaxDamage() - u:GetDamage()) .. "/" .. u:GetMaxDamage() .. "|" .. cs .. "|" .. rs .. "|" .. charges .. "|" .. targets .. "|" .. promo .. "|" .. canUp .. "|" .. upName .. "|" .. upCost .. "|" .. validImps .. "|" .. relName .. "|" .. queued .. "|" .. levied .. "|" .. relStr .. "|" .. xpInfo .. "|" .. owned .. "|" .. activity .. "|" .. unitRange .. "|" .. promoClass(entry) .. "|" .. unitOperation(uid))
+        print(uid .. "|" .. nm .. "|" .. ut .. "|" .. x .. "," .. y .. "|" .. u:GetMovesRemaining() .. "/" .. u:GetMaxMoves() .. "|" .. (u:GetMaxDamage() - u:GetDamage()) .. "/" .. u:GetMaxDamage() .. "|" .. cs .. "|" .. rs .. "|" .. charges .. "|" .. targets .. "|" .. promo .. "|" .. canUp .. "|" .. upName .. "|" .. upCost .. "|" .. validImps .. "|" .. relName .. "|" .. queued .. "|" .. levied .. "|" .. relStr .. "|" .. xpInfo .. "|" .. owned .. "|" .. activity .. "|" .. unitRange .. "|" .. promoClass(entry) .. "|" .. unitOperation(uid) .. "|" .. bombard)
         -- Track tile occupancy + formation state (checked via game API, not heuristic)
         local key = x .. "," .. y
         if not tileUnits[key] then tileUnits[key] = {} end
