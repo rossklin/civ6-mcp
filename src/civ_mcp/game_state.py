@@ -1624,9 +1624,12 @@ class GameState:
         return lq.parse_pantheon_status_response(lines)
 
     async def choose_pantheon(self, belief_type: str) -> str:
-        lua = lq.build_choose_pantheon(belief_type)
-        lines = await self.conn.execute_write(lua)
-        return _action_result(lines)
+        return await self._run_with_new_units_report(
+            lua = lq.build_choose_pantheon(belief_type),
+            what = "Choose pantheon belief",
+            none_text = None
+        )
+
 
     # ------------------------------------------------------------------
     # Religion founding methods (InGame context)
