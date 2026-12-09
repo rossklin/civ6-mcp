@@ -41,7 +41,7 @@ from civ_mcp.lua.map_tacks import (
     build_map_tacks_query,
     normalize_tack_type,
 )
-from civ_mcp.narrate import narrate_settle_candidates, narrate_units
+from civ_mcp.narrate import narrate_settle_candidates
 from civ_mcp.narrate_unified import narrate_full_state
 
 if TYPE_CHECKING:
@@ -51,15 +51,9 @@ log = logging.getLogger(__name__)
 
 # Placing a map tack takes separate round-trips (create, set type, read back)
 # with a pause between them; see GameState.place_map_tack.
-# Unit actions that add production to a city and can thereby complete the
-# unit it is building at once; unit_action reports the new unit for these.
-_UNIT_CREATING_ACTIONS = frozenset(
-    {"UNITOPERATION_HARVEST_RESOURCE", "UNITOPERATION_REMOVE_FEATURE"}
-)
-
 # unit_action ids that make the engine move the unit by itself. Their result
-# reports the new position and what came into view, as move_unit does. Add
-# an action here once it is verified live.
+# reports the new position, as move_unit does. Add an action here once it is
+# verified live.
 _UNIT_MOVING_ACTIONS = frozenset({"UNITOPERATION_AUTOMATE_EXPLORE"})
 # GameState._await_unit_move: position reads, 0.25 s apart. A unit still on
 # its start tile after _MOVE_START_POLLS reads is taken as not moving.
@@ -249,8 +243,9 @@ class GameState:
 
     async def move_unit(self, unit_id: int, target_x: int, target_y: int) -> str:
         # What the move earned (tribal village rewards and the like) is
-        # reported by the game feedback log, see effect_feed.py.
-        await self._snapshot_visibility("Move")
+        # reported by the game feedback log (effect_feed.py); what it
+        # revealed and any unit it gained by the batch-wide world watch
+        # (world_watch.py).
         lua = lq.build_move_unit(unit_id, target_x, target_y)
         lines = await self.conn.execute_write(lua)
         result = _action_result(lines)
@@ -296,65 +291,7 @@ class GameState:
                         break
             except Exception:
                 log.warning("Post-move position read failed", exc_info=True)
-        now_match = re.search(r"now_at:(\d+),(\d+)", result)
-        if "|BLOCKED" not in result and now_match:
-            result += await self._report_visibility(
-                (int(now_match.group(1)), int(now_match.group(2))), "Move"
-            )
         return result
-
-    async def _snapshot_visibility(self, what: str) -> None:
-        """Record what is revealed/visible before a unit moves.
-
-        The snapshot is kept in the game's Lua state and compared by
-        :meth:`_report_visibility` after the move. Best-effort: a failure is
-        logged and never blocks the action.
-        """
-        try:
-            await self.conn.execute_read(lq.build_pre_move_snapshot_query())
-        except Exception:
-            log.warning("%s: visibility snapshot failed", what, exc_info=True)
-
-    async def _report_visibility(self, now_xy: tuple[int, int], what: str) -> str:
-        """Text for what a unit's move made visible, to append to its result.
-
-        The game itself diffs visibility against the snapshot taken by
-        :meth:`_snapshot_visibility` (GameCore, which is fresh right after a
-        move), so no sight range has to be assumed. Only when something
-        changed do we spend a second query to describe those tiles, using
-        the same describer as the map dump (InGame). The snapshot is
-        single-use, so call this once the unit has stopped moving.
-
-        *now_xy* is where the unit ended up, for the discovery record.
-        Returns "" when nothing came into view or the report failed (logged).
-        """
-        try:
-            text = ""
-            diff_lines = await self.conn.execute_read(lq.build_visibility_diff_query())
-            new_tiles, unit_tiles = lq.parse_visibility_diff(diff_lines)
-            if new_tiles or unit_tiles:
-                desc_lines = await self.conn.execute_write(
-                    lq.build_describe_tiles_query(new_tiles + unit_tiles)
-                )
-                described = lq.parse_described_tiles(desc_lines)
-                # The diff runs in GameCore, which has no IsUnitVisible,
-                # so it also reports tiles whose only foreign unit is one
-                # we cannot see (stealth). The describing query does
-                # filter those; drop a tile it shows no foreign unit on.
-                unit_tiles = [
-                    xy
-                    for xy in unit_tiles
-                    if xy not in described or "**[" in described[xy]
-                ]
-                text = _format_move_visibility(new_tiles, unit_tiles, described)
-            if new_tiles and self.spatial is not None:
-                await self.spatial.record_discovery(
-                    "unit_action", now_xy, set(new_tiles), 0
-                )
-            return text
-        except Exception:
-            log.warning("%s: visibility report failed", what, exc_info=True)
-            return ""
 
     async def _read_unit_position(
         self, unit_id: int, what: str
@@ -560,8 +497,7 @@ class GameState:
     async def found_city(self, unit_id: int) -> str:
         lua = lq.build_found_city(unit_id)
         # Founding can grant units (the Maya get a Builder in a city near
-        # their capital), so the new units are reported with the city.
-        units_before = await self._snapshot_own_unit_ids("Found city")
+        # their capital); the batch-wide world watch reports them.
         lines = await self.conn.execute_write(lua)
         result = _action_result(lines)
         city_id: int | None = None
@@ -599,9 +535,6 @@ class GameState:
             if city_id is not None:
                 result += f"|city_id:{city_id}"
                 result += await self._describe_new_city(city_id)
-                result += await self._report_new_units(
-                    units_before, what="Found city", polls=3, none_text=None
-                )
 
         # On settle failure, run the settle advisor to suggest alternatives
         if result.startswith("Error: CANNOT_FOUND") or result.startswith(
@@ -681,26 +614,16 @@ class GameState:
             promotion_type=promotion_type,
             wmd_type=wmd_type,
         )
-        # A harvest or feature removal adds production to the city, which
-        # can complete the unit it is building at once.
-        may_create = unit_action.upper() in _UNIT_CREATING_ACTIONS
-        before = (
-            await self._snapshot_own_unit_ids("Unit action") if may_create else None
-        )
         # An order the engine carries out by moving the unit: report where
-        # it went and what came into view, as move_unit does.
+        # it went, as move_unit does. Waiting for the move also lets the
+        # batch-wide world watch see what it revealed.
         may_move = unit_action.upper() in _UNIT_MOVING_ACTIONS
         from_xy = None
         if may_move:
-            await self._snapshot_visibility("Unit action")
             from_xy = await self._read_unit_position(unit_id, "Unit action")
         lines = await self.conn.execute_write(lua)
         result = _action_result(lines)
         ok = any(l.startswith("OK:") for l in lines)
-        if may_create and ok:
-            result += await self._report_new_units(
-                before, what="Unit action", polls=3, none_text=None
-            )
         if may_move and ok:
             now_xy = await self._await_unit_move(unit_id, from_xy, "Unit action")
             if now_xy is None:
@@ -711,105 +634,7 @@ class GameState:
                 if from_xy is not None:
                     result += f"|from:{from_xy[0]},{from_xy[1]}"
                 result += f"|now_at:{now_xy[0]},{now_xy[1]}"
-                result += await self._report_visibility(now_xy, "Unit action")
         return result
-
-    async def _snapshot_own_unit_ids(
-        self, what: str
-    ) -> dict[int, tuple[str, int, int]] | None:
-        """Our unit ids before an action that may create a unit.
-
-        None (with a logged warning) when the list could not be read.
-        """
-        try:
-            return lq.parse_own_unit_ids(
-                await self.conn.execute_read(lq.build_own_unit_ids_query())
-            )
-        except Exception:
-            log.warning("%s: unit snapshot failed", what, exc_info=True)
-            return None
-
-    async def _report_new_units(
-        self,
-        before: dict[int, tuple[str, int, int]] | None,
-        *,
-        what: str,
-        polls: int,
-        none_text: str | None,
-    ) -> str:
-        """Describe the units created since ``before`` was taken.
-
-        Returns text to append to the action's result: the new units with
-        the same detail as the Units section of the full game state, so the
-        agent does not have to fetch the state to learn about them.
-
-        The effects of a request land asynchronously (see
-        docs/engine-and-project-notes.md, "Player and city operations land
-        asynchronously"), so the unit ids are re-read up to ``polls`` times,
-        0.25 s apart, and compared with ``before`` (from
-        :meth:`_snapshot_own_unit_ids`).
-
-        ``none_text`` is what to say when no unit appears. Pass None for an
-        action that only sometimes creates a unit: then nothing is appended
-        when none appears or when ``before`` could not be read.
-        """
-        if before is None:
-            if none_text is None:
-                return ""
-            return "\nNew unit: unknown (unit list could not be read)"
-
-        new: dict[int, tuple[str, int, int]] = {}
-        for _ in range(polls):
-            await asyncio.sleep(0.25)
-            try:
-                after = lq.parse_own_unit_ids(
-                    await self.conn.execute_read(lq.build_own_unit_ids_query())
-                )
-            except Exception:
-                log.warning("%s: unit readback failed", what, exc_info=True)
-                continue
-            new = {uid: info for uid, info in after.items() if uid not in before}
-            if new:
-                break
-        if not new:
-            if none_text is None:
-                return ""
-            log.warning("%s: no new unit appeared", what)
-            return "\n" + none_text
-
-        # Full details from the Units query, limited to the new units. It
-        # runs in InGame, which can learn of the unit a moment after
-        # GameCore, hence the second attempt.
-        units: list[lq.UnitInfo] = []
-        for attempt in range(2):
-            if attempt:
-                await asyncio.sleep(0.25)
-            try:
-                unit_lines = await self.conn.execute_write(
-                    lq.build_units_query(only_unit_ids=sorted(new))
-                )
-                units = [
-                    u for u in lq.parse_units_response(unit_lines) if u.unit_id in new
-                ]
-            except Exception:
-                log.warning("%s: new unit details query failed", what, exc_info=True)
-                continue
-            if len(units) == len(new):
-                break
-
-        text = ""
-        if units:
-            heading = "New unit:" if len(new) == 1 else "New units:"
-            text += "\n" + narrate_units(units, heading=heading)
-        described = {u.unit_id for u in units}
-        for uid, (utype, x, y) in new.items():
-            if uid not in described:
-                log.warning("%s: no details for new unit %s (%s)", what, uid, utype)
-                text += (
-                    f"\nNew unit: {utype} [id:{uid}] at ({x},{y})"
-                    " (details could not be read)"
-                )
-        return text
 
     async def skip_unit(self, unit_id: int) -> str:
         lua = lq.build_skip_unit(unit_id)
@@ -932,22 +757,10 @@ class GameState:
         item_name: str,
         yield_type: str = "YIELD_GOLD",
     ) -> str:
+        # A purchased unit is reported by the batch-wide world watch.
         lua = lq.build_purchase_item(city_id, item_type, item_name, yield_type)
-        is_unit = item_type.upper() == "UNIT"
-        before = await self._snapshot_own_unit_ids("Purchase") if is_unit else None
         lines = await self.conn.execute_write(lua)
-        result = _action_result(lines)
-        if is_unit and any(l.startswith("OK:") for l in lines):
-            result += await self._report_new_units(
-                before,
-                what="Purchase",
-                polls=8,
-                none_text=(
-                    "New unit: none appeared yet — check the Units section"
-                    " of get_full_game_state"
-                ),
-            )
-        return result
+        return _action_result(lines)
 
     async def set_research(self, tech_name: str) -> str:
         lua = lq.build_set_research(tech_name)
@@ -1440,14 +1253,12 @@ class GameState:
                 f"{name}; no gold was spent as far as the game reports "
                 f"(gold now {state.gold})."
             )
-        units = "".join(
-            f"\n  {utype} [id:{uid}] at ({x},{y})"
-            for uid, utype, x, y in state.levied_units
-        )
+        # The units themselves are listed by the batch-wide world watch
+        # (world_watch.py): they get new ids when they change hands.
         return (
             f"LEVIED|{name}'s military is yours for {turns} turns, for {cost} "
-            f"gold (gold now {state.gold}). The units cannot move this turn. "
-            f"{len(state.levied_units)} unit(s):{units}"
+            f"gold (gold now {state.gold}). The {len(state.levied_units)} "
+            "unit(s) cannot move this turn."
         )
 
     async def _city_state_war(self, city_state_player_id: int) -> str:
@@ -1624,11 +1435,9 @@ class GameState:
         return lq.parse_pantheon_status_response(lines)
 
     async def choose_pantheon(self, belief_type: str) -> str:
-        return await self._run_with_new_units_report(
-            lua = lq.build_choose_pantheon(belief_type),
-            what = "Choose pantheon belief",
-            none_text = None
-        )
+        # A belief can grant a unit; the batch-wide world watch reports it.
+        lines = await self.conn.execute_write(lq.build_choose_pantheon(belief_type))
+        return _action_result(lines)
 
 
     # ------------------------------------------------------------------
@@ -1881,54 +1690,26 @@ class GameState:
             )
         return result + "\n" + "\n".join(report)
 
-    async def _run_with_new_units_report(
-        self, 
-        lua: str, 
-        what: str,
-        none_text: str
-    ) -> str:
-        """Run lua code in InGame context and report the unit it maybe created.
-        Set the none_text to a string if unit creation is assumed.
-        """
-        before = await self._snapshot_own_unit_ids(what)
-        lines = await self.conn.execute_write(lua)
-        result = _action_result(lines)
-        if result.startswith("Error:"):
-            return result
-        return result + await self._report_new_units(
-            before,
-            what = what,
-            polls = 3 if none_text is None else 8,
-            none_text = none_text,
-        )
-
     # ------------------------------------------------------------------
     # Great People (InGame context)
     # ------------------------------------------------------------------
 
+    # The Great Person's unit is reported by the batch-wide world watch
+    # (some take effect at once and have no unit).
+
     async def recruit_great_person(self, individual_id: int) -> str:
-        return await self._run_with_new_units_report(
-            lua = lq.build_recruit_great_person(individual_id),
-            what = "Great person",
-            none_text = (
-                "New unit: none appeared yet — some Great People take effect"
-                " immediately without a unit; otherwise check the Units section"
-                " of get_full_game_state"
-            )
+        lines = await self.conn.execute_write(
+            lq.build_recruit_great_person(individual_id)
         )
+        return _action_result(lines)
 
     async def patronize_great_person(
         self, individual_id: int, yield_type: str = "YIELD_GOLD"
     ) -> str:
-        return await self._run_with_new_units_report(
-            lua = lq.build_patronize_great_person(individual_id, yield_type),
-            what = "Great person",
-            none_text = (
-                "New unit: none appeared yet — some Great People take effect"
-                " immediately without a unit; otherwise check the Units section"
-                " of get_full_game_state"
-            )
+        lines = await self.conn.execute_write(
+            lq.build_patronize_great_person(individual_id, yield_type)
         )
+        return _action_result(lines)
 
     async def reject_great_person(self, individual_id: int) -> str:
         lua = lq.build_reject_great_person(individual_id)
@@ -2387,33 +2168,6 @@ Each shows the adjacency bonus the Detailed Map Tacks mod calculates for it, cou
             log.warning("Failed to append diary to full game state", exc_info=True)
 
         return text
-
-
-def _format_move_visibility(
-    new_tiles: list[tuple[int, int]],
-    unit_tiles: list[tuple[int, int]],
-    described: dict[tuple[int, int], str],
-) -> str:
-    """Text appended to a move result for what the move made visible.
-
-    *new_tiles* were revealed for the first time; *unit_tiles* were already
-    explored but just came into view with a foreign unit on them.
-    *described* maps a tile to its map-dump line (already indented). A tile
-    with no description (the describing query ran a frame early, or failed)
-    is still listed by coordinate so the count stays truthful.
-    """
-
-    def block(header: str, tiles: list[tuple[int, int]]) -> str:
-        if not tiles:
-            return ""
-        lines = [header]
-        for xy in tiles:
-            lines.append(described.get(xy, f"  ({xy[0]},{xy[1]}): (no detail)"))
-        return "\n" + "\n".join(lines)
-
-    return block(
-        f"Revealed {len(new_tiles)} new tile(s):", new_tiles
-    ) + block("Foreign units now in view:", unit_tiles)
 
 
 def _action_result(lines: list[str]) -> str:

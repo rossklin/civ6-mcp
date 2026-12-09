@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING, Any
 
 from civ_mcp.effect_feed import collect_effects
 from civ_mcp.lua._helpers import FreeText
+from civ_mcp.world_watch import collect_world_changes
 
 if TYPE_CHECKING:
     from civ_mcp.game_state import GameState
@@ -62,15 +63,22 @@ _MAX_RESULT_CHARS = 4000
 _FEEDBACK_SETTLE_SECONDS = 0.3
 
 
-def _cap_result(result: str) -> str:
+# Longest world-change report (revealed tiles, new and lost units) a batch
+# may carry. It covers the whole batch, so it is larger than one command's
+# share: several scout moves can reveal fifty tiles at about 200 characters
+# each.
+_MAX_WORLD_CHARS = 12000
+
+
+def _cap_result(result: str, limit: int = _MAX_RESULT_CHARS) -> str:
     """Bound a command result, cutting at a line break and saying so.
 
     A cut never lands mid-line, and the note tells the agent how many lines
     are missing so a shortened list is not mistaken for a complete one.
     """
-    if len(result) <= _MAX_RESULT_CHARS:
+    if len(result) <= limit:
         return result
-    kept = result[:_MAX_RESULT_CHARS]
+    kept = result[:limit]
     cut = kept.rfind("\n")
     if cut > 0:
         kept = kept[:cut]
@@ -298,9 +306,17 @@ async def execute_commands(gs: GameState, commands_json: str, already_counted: i
     # without it.
     earlier = await collect_effects(gs)
     feedback_on = earlier is not None
-    if earlier:
+    # World changes (tiles revealed, foreign units in view, units of ours
+    # gained or lost) are diffed in the game against a baseline that this
+    # read renews, so the read after the batch reports what the batch
+    # changed, whichever command caused it. Like the feedback, a change can
+    # land after its batch has returned; this read reports those.
+    earlier_world = await collect_world_changes(gs)
+    world_on = earlier_world is not None
+    if earlier or earlier_world:
         results.append("Since your last command:")
-        results.extend(_feedback_block(earlier))
+        results.extend(_feedback_block(earlier or []))
+        results.extend(_world_block(earlier_world or []))
     ran_any = False
 
     for i, cmd in enumerate(commands):
@@ -374,12 +390,16 @@ async def execute_commands(gs: GameState, commands_json: str, already_counted: i
     # Feedback lands on later frames than the command that caused it, so
     # look once more after a short wait. What turns up then cannot be tied
     # to one command; floating text carries its tile.
-    if feedback_on and ran_any:
+    # The world changes are read after the same wait, for the same reason.
+    if ran_any and (feedback_on or world_on):
         await asyncio.sleep(_FEEDBACK_SETTLE_SECONDS)
-        late = _feedback_block(await collect_effects(gs) or [])
-        if late:
-            results.append("After the batch:")
-            results.extend(late)
+        if feedback_on:
+            late = _feedback_block(await collect_effects(gs) or [])
+            if late:
+                results.append("After the batch:")
+                results.extend(late)
+        if world_on:
+            results.extend(_world_block(await collect_world_changes(gs) or []))
 
     return "\n".join(results)
 
@@ -387,3 +407,10 @@ async def execute_commands(gs: GameState, commands_json: str, already_counted: i
 def _feedback_block(lines: list[str]) -> list[str]:
     """Indented result lines for a command's game feedback."""
     return [f"    game: {line}" for line in lines]
+
+
+def _world_block(lines: list[str]) -> list[str]:
+    """Result lines for a world-change report, bounded as a whole."""
+    if not lines:
+        return []
+    return _cap_result("\n".join(lines), _MAX_WORLD_CHARS).split("\n")

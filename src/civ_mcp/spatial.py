@@ -199,11 +199,15 @@ class SpatialTracker:
     async def record_discovery(
         self,
         tool_name: str,
-        unit_pos: tuple[int, int],
+        unit_pos: tuple[int, int] | None,
         newly_revealed: set[tuple[int, int]],
         duration_ms: int,
     ) -> None:
-        """Record a visibility discovery event from a unit move."""
+        """Record a visibility discovery event.
+
+        *unit_pos* is None when the discovery is not tied to one unit (the
+        tiles a whole command batch revealed).
+        """
         if not newly_revealed:
             return
 
@@ -212,7 +216,7 @@ class SpatialTracker:
             "turn": self._turn,
             "tool": tool_name,
             "type": "discovery",
-            "unit_pos": list(unit_pos),
+            "unit_pos": list(unit_pos) if unit_pos is not None else None,
             "tiles": sorted(newly_revealed),
             "n_tiles": len(newly_revealed),
             "ts": time.time(),

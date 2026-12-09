@@ -13,11 +13,7 @@ from civ_mcp.lua.religion import (
     parse_religion_beliefs_response,
     parse_religion_status_response,
 )
-from civ_mcp.lua.units import (
-    build_foreign_units_query,
-    build_own_unit_ids_query,
-    parse_own_unit_ids,
-)
+from civ_mcp.lua.units import build_foreign_units_query
 from civ_mcp.narrate_unified import narrate_full_state
 
 _OVERVIEW = "85|1|Maya|Lady Six Sky|500.0|12.0|45.2|30.1|120.0|Writing|Mysticism|4|9|210|30|2|25|40.0|28.0"
@@ -105,17 +101,11 @@ class TestNearbyResources:
         assert "[S] IRON at (12,8) — 2 tiles from Coba" in text
 
 
-class TestOwnUnitIds:
-    def test_parse(self):
-        units = parse_own_unit_ids(
-            ["UNITID|65537|UNIT_GREAT_SCIENTIST|10|12", "UNITID|bad", "noise"]
-        )
-        assert units == {65537: ("UNIT_GREAT_SCIENTIST", 10, 12)}
-
-    def test_templates_have_no_unreplaced_tags(self):
-        for lua in (build_own_unit_ids_query(), build_foreign_units_query()):
-            assert "__MCP_" not in lua
-            assert '"---END---"' in lua
+class TestForeignUnitsQuery:
+    def test_template_has_no_unreplaced_tags(self):
+        lua = build_foreign_units_query()
+        assert "__MCP_" not in lua
+        assert '"---END---"' in lua
 
 
 class TestUnitIdCheck:
@@ -250,7 +240,9 @@ class TestCityStateOps:
         monkeypatch.setattr(asyncio, "sleep", _no_sleep)
         return game_state.GameState(conn)
 
-    def test_levy_reports_units(self, monkeypatch):
+    def test_levy_reports_the_unit_count_and_leaves_the_list_to_the_world_watch(
+        self, monkeypatch
+    ):
         import asyncio
 
         conn = self._Conn(
@@ -261,7 +253,8 @@ class TestCityStateOps:
         run = asyncio.new_event_loop().run_until_complete
         result = run(self._gs(conn, monkeypatch).levy_military(4))
         assert result.startswith("LEVIED|Nalanda's military is yours for 15 turns, for 45 gold")
-        assert "UNIT_ARCHER [id:2293782] at (16,10)" in result
+        assert result.endswith("The 1 unit(s) cannot move this turn.")
+        assert "2293782" not in result
 
     def test_levy_error_is_passed_on(self, monkeypatch):
         import asyncio

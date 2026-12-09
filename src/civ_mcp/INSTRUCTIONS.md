@@ -57,7 +57,7 @@ Example:
         {"action": "set_city_production", "params": {"city_id": 3, "item_type": "UNIT", "item_name": "UNIT_SETTLER"}},
         {"action": "set_research", "params": {"tech_name": "TECH_IRON_WORKING"}}]
 
-Commands execute in order. Movement/attack commands return visibility intel (newly revealed tiles, enemy units) and combat results inline, so you can call this tool multiple times per turn to scout first, then act on what you learn. Prefer fewer, larger batches where possible.
+Commands execute in order. Movement/attack commands return positions and combat results inline. After the last command the batch lists what it changed as a whole: newly revealed tiles, foreign units that came into view, new units of yours (with their ids) and units no longer on the map. A foreign unit seen only midway through a batch is not listed, so you can call this tool multiple times per turn to scout first, then act on what you learn. Prefer fewer, larger batches where possible.
 
 Under a command's result, lines starting with `game:` repeat what the game itself showed in response: new notifications, the short popup messages ("You received 58 Faith in plunder from your pillaging.") and the text that floats over a tile, given with its coordinates and the units standing there ("+1 New Population at (23,23) [your Warrior]", "-36 at (10,19) [your Warrior]"). This is how you learn what a tribal village gave you, what a pillage yielded and how much damage or healing a unit took. Feedback that arrives a moment late is listed under "After the batch:" at the end, and anything later still under "Since your last command:" at the top of your next batch. The turn rollover report lists the floating text from tiles you could see during the other players' turns, such as the damage an enemy unit took or what an enemy gained by pillaging your tile. Damage and healing of your own units are reported there from their actual HP, and new notifications are in the Notifications section.
 
@@ -131,7 +131,7 @@ Governance:
 - `{"action": "assign_governor", "params": {"governor_type": "GOVERNOR_THE_CARDINAL", "city_id": 3}}`
 - `{"action": "promote_governor", "params": {"governor_type": "GOVERNOR_THE_CARDINAL", "promotion_type": "PROMOTION_..."}}`
 - `{"action": "send_envoy", "params": {"city_state_player_id": 5}}`
-- `{"action": "levy_military", "params": {"city_state_player_id": 5}}` — pay gold to take control of a city-state's military units for a number of turns. Only its suzerain can; the City-States section shows `[can levy military: N gold]` when it is possible. The result lists the units you gained with their ids; they cannot move on the turn they are levied.
+- `{"action": "levy_military", "params": {"city_state_player_id": 5}}` — pay gold to take control of a city-state's military units for a number of turns. Only its suzerain can; the City-States section shows `[can levy military: N gold]` when it is possible. The units you gained are listed with their ids under "New units:" at the end of the batch; they cannot move on the turn they are levied.
 - `{"action": "choose_dedication", "params": {"dedication_index": 0}}`
 
 Religion & Great People:

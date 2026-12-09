@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 import logging
+from dataclasses import dataclass, field
 
 from civ_mcp.lua._helpers import (
     _LUA_OCCUPANCY_CLASS,
@@ -78,34 +79,6 @@ def build_foreign_units_query() -> str:
     return load_lua_template("foreign_units.lua").replace(
         "__MCP_SENTINEL_TAG__", SENTINEL
     )
-
-
-def build_own_unit_ids_query() -> str:
-    """GameCore context: the ids of the local player's units.
-
-    Emits one ``UNITID|id|UNIT_TYPE|x|y`` line per unit on the map. Used to
-    find a unit that an action just created (a recruited Great Person, a
-    purchased unit, a unit completed by a harvest) by comparing the ids
-    before and after. The Lua lives in
-    ``own_unit_ids.lua``.
-    """
-    return load_lua_template("own_unit_ids.lua").replace(
-        "__MCP_SENTINEL_TAG__", SENTINEL
-    )
-
-
-def parse_own_unit_ids(lines: list[str]) -> dict[int, tuple[str, int, int]]:
-    """Parse ``UNITID|id|UNIT_TYPE|x|y`` lines into ``{id: (type, x, y)}``."""
-    units: dict[int, tuple[str, int, int]] = {}
-    for line in lines:
-        if not line.startswith("UNITID|"):
-            continue
-        parts = line.split("|")
-        try:
-            units[int(parts[1])] = (parts[2], int(parts[3]), int(parts[4]))
-        except (ValueError, IndexError):
-            log.warning("parse_own_unit_ids: malformed line: %s", line)
-    return units
 
 
 def build_unit_action(
@@ -1067,37 +1040,41 @@ def build_pathing_estimate_query(unit_id: int, target_x: int, target_y: int) -> 
     .replace("__MCP_SENTINEL_TAG__", SENTINEL)
     )
 
-# ── Post-move visibility ────────────────────────────────────────────────
+# ── World watch: visibility and unit changes ────────────────────────────
 
 
-def build_pre_move_snapshot_query() -> str:
-    """GameCore: what move_unit snapshots before issuing a move.
+@dataclass
+class WorldChanges:
+    """What ``world_watch.lua`` found changed since its previous run.
 
-    Records which plots are revealed/visible in the persistent
-    ``__civmcp_vis`` global (visibility_snapshot.lua), for the post-move
-    discovery report.
+    ``has_baseline`` is False when there was nothing to compare against (the
+    first run of a turn); the other fields are then empty. Units map an id
+    to ``(unit_type, x, y)``; for a lost unit that is the position the
+    baseline had for it.
     """
-    return load_lua_template("visibility_snapshot.lua").replace(
+
+    has_baseline: bool = False
+    new_tiles: list[tuple[int, int]] = field(default_factory=list)
+    unit_tiles: list[tuple[int, int]] = field(default_factory=list)
+    new_units: dict[int, tuple[str, int, int]] = field(default_factory=dict)
+    lost_units: dict[int, tuple[str, int, int]] = field(default_factory=dict)
+
+
+def build_world_watch_query() -> str:
+    """GameCore: what changed since this query last ran, then re-baseline.
+
+    Compares the local player's revealed/visible plots and unit ids with the
+    baseline in the persistent ``__civmcp_watch`` global and replaces the
+    baseline with the current state (world_watch.lua). Parsed by
+    :func:`parse_world_watch`.
+    """
+    return load_lua_template("world_watch.lua").replace(
         "__MCP_SENTINEL_TAG__", SENTINEL
     )
 
 
-def build_visibility_diff_query() -> str:
-    """GameCore: what the move just made visible, versus the pre-move snapshot.
-
-    Emits ``VIS_NEW|x,y;...`` (plots revealed for the first time) and
-    ``VIS_UNITS|x,y;...`` (already-explored plots that just came into view
-    and hold a foreign unit), or ``VIS_NONE`` when there is no snapshot.
-    """
-    return load_lua_template("visibility_diff.lua").replace(
-        "__MCP_SENTINEL_TAG__", SENTINEL
-    )
-
-
-def parse_visibility_diff(
-    lines: list[str],
-) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
-    """Parse VIS_NEW| / VIS_UNITS| lines into (new_tiles, unit_tiles)."""
+def parse_world_watch(lines: list[str]) -> WorldChanges:
+    """Parse the WATCH_NONE / VIS_* / UNIT_* lines of the world watch."""
 
     def coords(data: str) -> list[tuple[int, int]]:
         out: list[tuple[int, int]] = []
@@ -1107,14 +1084,27 @@ def parse_visibility_diff(
                 out.append((int(xy[0]), int(xy[1])))
         return out
 
-    new_tiles: list[tuple[int, int]] = []
-    unit_tiles: list[tuple[int, int]] = []
+    changes = WorldChanges()
     for line in lines:
+        if line.startswith("WATCH_NONE"):
+            return WorldChanges()
         if line.startswith("VIS_NEW|"):
-            new_tiles = coords(line[len("VIS_NEW|") :])
+            changes.has_baseline = True
+            changes.new_tiles = coords(line[len("VIS_NEW|") :])
         elif line.startswith("VIS_UNITS|"):
-            unit_tiles = coords(line[len("VIS_UNITS|") :])
-    return new_tiles, unit_tiles
+            changes.has_baseline = True
+            changes.unit_tiles = coords(line[len("VIS_UNITS|") :])
+        elif line.startswith(("UNIT_NEW|", "UNIT_LOST|")):
+            parts = line.split("|")
+            try:
+                unit = (parts[2], int(parts[3]), int(parts[4]))
+                target = (
+                    changes.new_units if parts[0] == "UNIT_NEW" else changes.lost_units
+                )
+                target[int(parts[1])] = unit
+            except (ValueError, IndexError):
+                log.warning("parse_world_watch: malformed line: %s", line)
+    return changes
 
 
 def build_builder_tasks_query() -> str:
