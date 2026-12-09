@@ -163,7 +163,6 @@ from civ_mcp.lua.models import (  # noqa: F401
     GPAdvisorResult,
     GreatPersonInfo,
     GameEffect,
-    NearbyResource,
     OwnershipDelta,
     OwnedResource,
     OwnAbilities,

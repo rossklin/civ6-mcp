@@ -76,13 +76,11 @@ def create_app(gs: GameState) -> FastAPI:
         (
             stockpiles,
             owned,
-            nearby,
             luxury_count,
         ) = await request.app.state.gs.get_empire_resources()
         return {
             "stockpiles": _to_dict(stockpiles),
             "owned": _to_dict(owned),
-            "nearby": _to_dict(nearby),
             "luxury_count": luxury_count,
         }
 

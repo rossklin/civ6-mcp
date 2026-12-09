@@ -543,19 +543,6 @@ class OwnedResource:
     x: int
     y: int
 
-
-@dataclass
-class NearbyResource:
-    """An unclaimed resource near one of the player's cities."""
-
-    name: str
-    resource_class: str
-    x: int
-    y: int
-    nearest_city: str
-    distance: int
-
-
 @dataclass
 class ThreatInfo:
     """A hostile military unit spotted near our empire."""

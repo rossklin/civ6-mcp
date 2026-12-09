@@ -19,7 +19,6 @@ from civ_mcp.lua.models import (
     StaticMapDump,
     StaticMapTile,
     WonderPlacement,
-    NearbyResource,
     OwnedResource,
     PurchasableTile,
     ResourceStockpile,
@@ -427,37 +426,6 @@ for x = 0, mapW - 1 do
         end
     end
 end
--- Scan radius 5 around each city for visible resources on tiles nobody
--- owns (tiles owned by another player are not claimable, so they are left
--- out). A tile in range of several cities is reported once, with the
--- NEAREST of our cities and the distance to it.
-for _, city in ipairs(myCities) do
-    for dy = -5, 5 do
-        for dx = -5, 5 do
-            local tx, ty = city.x + dx, city.y + dy
-            local key = tx .. "," .. ty
-            if not seen[key] then
-                local tPlot = Map.GetPlot(tx, ty)
-                if tPlot and vis:IsRevealed(tPlot:GetIndex()) and tPlot:GetOwner() == -1
-                    and Map.GetPlotDistance(city.x, city.y, tx, ty) <= 5 then
-                    local rIdx = tPlot:GetResourceType()
-                    if rIdx >= 0 and pRes:IsResourceVisible(rIdx) then
-                        local resEntry = GameInfo.Resources[rIdx]
-                        local rName = resEntry.ResourceType:gsub("RESOURCE_", "")
-                        local rClass = classMap[resEntry.ResourceClassType] or "bonus"
-                        local bestName, bestDist = city.name, Map.GetPlotDistance(city.x, city.y, tx, ty)
-                        for _, other in ipairs(myCities) do
-                            local d = Map.GetPlotDistance(other.x, other.y, tx, ty)
-                            if d < bestDist then bestName, bestDist = other.name, d end
-                        end
-                        print("NEARBY|" .. rName .. "|" .. rClass .. "|" .. tx .. "," .. ty .. "|" .. bestName .. "|" .. bestDist)
-                        seen[key] = true
-                    end
-                end
-            end
-        end
-    end
-end
 print("{SENTINEL}")
 """.replace("{SENTINEL}", SENTINEL)
 
@@ -823,12 +791,11 @@ def parse_stockpile_response(lines: list[str]) -> list[ResourceStockpile]:
 def parse_empire_resources_response(
     lines: list[str],
 ) -> tuple[
-    list[ResourceStockpile], list[OwnedResource], list[NearbyResource], dict[str, int]
+    list[ResourceStockpile], list[OwnedResource], dict[str, int]
 ]:
-    """Returns (stockpiles, owned_tiles, nearby_unclaimed, luxury_counts)."""
+    """Returns (stockpiles, owned_tiles, luxury_counts)."""
     stockpiles = []
     owned = []
-    nearby = []
     luxuries: dict[str, int] = {}
     for line in lines:
         if line.startswith("STOCKPILE|"):
@@ -863,22 +830,7 @@ def parse_empire_resources_response(
                     y=int(y_str),
                 )
             )
-        elif line.startswith("NEARBY|"):
-            parts = line.split("|")
-            if len(parts) < 6:
-                continue
-            x_str, y_str = parts[3].split(",")
-            nearby.append(
-                NearbyResource(
-                    name=parts[1],
-                    resource_class=parts[2],
-                    x=int(x_str),
-                    y=int(y_str),
-                    nearest_city=parts[4],
-                    distance=int(parts[5]),
-                )
-            )
-    return stockpiles, owned, nearby, luxuries
+    return stockpiles, owned, luxuries
 
 
 def parse_district_advisor_response(lines: list[str]) -> list[DistrictPlacement]:

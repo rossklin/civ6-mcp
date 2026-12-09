@@ -575,12 +575,10 @@ def narrate_settle_candidates(candidates: list[lq.SettleCandidate]) -> str:
 def narrate_empire_resources(
     stockpiles: list[lq.ResourceStockpile],
     owned: list[lq.OwnedResource],
-    nearby: list[lq.NearbyResource],
     luxuries: dict[str, int],
 ) -> str:
-    if not stockpiles and not owned and not nearby and not luxuries:
+    if not stockpiles and not owned and not luxuries:
         return "No resources found in or near your empire."
-    _CLASS_PREFIX = {"strategic": "S", "luxury": "L", "bonus": "B"}
     lines = ["Empire Resources:"]
     # Strategic stockpiles
     visible_strats = [s for s in stockpiles]
@@ -625,16 +623,6 @@ def narrate_empire_resources(
                 )
             else:
                 lines.append(f"  {r.name} — UNIMPROVED at ({r.x},{r.y})")
-    # Nearby unclaimed
-    if nearby:
-        lines.append(
-            "\nNearby Unclaimed (unowned tiles within 5 of a city; distance is to our nearest city):"
-        )
-        for r in sorted(nearby, key=lambda r: (r.nearest_city, r.distance)):
-            prefix = _CLASS_PREFIX.get(r.resource_class, "?")
-            lines.append(
-                f"  [{prefix}] {r.name} at ({r.x},{r.y}) — {r.distance} tiles from {r.nearest_city}"
-            )
     return "\n".join(lines)
 
 

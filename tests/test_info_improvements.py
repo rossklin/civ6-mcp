@@ -5,7 +5,6 @@ own-unit id snapshots, the foreign units section and the tool hints."""
 from __future__ import annotations
 
 from civ_mcp import narrate as nr
-from civ_mcp.lua.map import parse_empire_resources_response
 from civ_mcp.lua.models import FullGameState
 from civ_mcp.lua.notifications import BLOCKING_TOOL_MAP, NOTIFICATION_TOOL_MAP
 from civ_mcp.lua.overview import parse_overview_response
@@ -90,16 +89,6 @@ class TestReligionBeliefs:
     def test_status_warning_is_shown(self):
         rs = parse_religion_status_response(["RWARN|founded religions lookup failed: x"])
         assert "WARNING: founded religions lookup failed: x" in nr.narrate_religion_status(rs)
-
-
-class TestNearbyResources:
-    def test_nearest_city_and_distance(self):
-        _, _, nearby, _ = parse_empire_resources_response(
-            ["NEARBY|IRON|strategic|12,8|Coba|2"]
-        )
-        text = nr.narrate_empire_resources([], [], nearby, {})
-        assert "[S] IRON at (12,8) — 2 tiles from Coba" in text
-
 
 class TestForeignUnitsQuery:
     def test_template_has_no_unreplaced_tags(self):

@@ -66,8 +66,8 @@ def narrate_full_state(
     # ── Empire Resources ───────────────────────────────────────────
     if state.empire_resources is not None:
         parts.append("\n## Empire Resources\n")
-        stockpiles, owned, nearby, luxuries = state.empire_resources
-        parts.append(nr.narrate_empire_resources(stockpiles, owned, nearby, luxuries))
+        stockpiles, owned, luxuries = state.empire_resources
+        parts.append(nr.narrate_empire_resources(stockpiles, owned, luxuries))
 
     # ── Builder Tasks ──────────────────────────────────────────────
     if state.builder_tasks is not None:
