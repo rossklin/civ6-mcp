@@ -1878,41 +1878,53 @@ class GameState:
             )
         return result + "\n" + "\n".join(report)
 
+    async def _run_with_new_units_report(
+        self, 
+        lua: str, 
+        what: str,
+        none_text: str
+    ) -> str:
+        """Run lua code in InGame context and report the unit it maybe created.
+        Set the none_text to a string if unit creation is assumed.
+        """
+        before = await self._snapshot_own_unit_ids(what)
+        lines = await self.conn.execute_write(lua)
+        result = _action_result(lines)
+        if result.startswith("Error:"):
+            return result
+        return result + await self._report_new_units(
+            before,
+            what = what,
+            polls = 3 if none_text is None else 8,
+            none_text = none_text,
+        )
+
     # ------------------------------------------------------------------
     # Great People (InGame context)
     # ------------------------------------------------------------------
 
-    async def _claim_great_person(self, lua: str) -> str:
-        """Run a recruit/patronize request and report the unit it created.
-
-        The unit is found and described by :meth:`_report_new_units`.
-        """
-        before = await self._snapshot_own_unit_ids("Great person")
-        lines = await self.conn.execute_write(lua)
-        result = lines[0] if lines else "No response"
-        if not result.startswith("OK:"):
-            return result
-        return result + await self._report_new_units(
-            before,
-            what="Great person",
-            polls=8,
-            none_text=(
+    async def recruit_great_person(self, individual_id: int) -> str:
+        return await self._run_with_new_units_report(
+            lua = lq.build_recruit_great_person(individual_id),
+            what = "Great person",
+            none_text = (
                 "New unit: none appeared yet — some Great People take effect"
                 " immediately without a unit; otherwise check the Units section"
                 " of get_full_game_state"
-            ),
-        )
-
-    async def recruit_great_person(self, individual_id: int) -> str:
-        return await self._claim_great_person(
-            lq.build_recruit_great_person(individual_id)
+            )
         )
 
     async def patronize_great_person(
         self, individual_id: int, yield_type: str = "YIELD_GOLD"
     ) -> str:
-        return await self._claim_great_person(
-            lq.build_patronize_great_person(individual_id, yield_type)
+        return await self._run_with_new_units_report(
+            lua = lq.build_patronize_great_person(individual_id, yield_type),
+            what = "Great person",
+            none_text = (
+                "New unit: none appeared yet — some Great People take effect"
+                " immediately without a unit; otherwise check the Units section"
+                " of get_full_game_state"
+            )
         )
 
     async def reject_great_person(self, individual_id: int) -> str:

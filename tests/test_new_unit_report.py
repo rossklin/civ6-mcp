@@ -251,7 +251,7 @@ class TestGreatPerson:
             read_lines=[[_OLD], [_OLD, "UNITID|131078|UNIT_GREAT_SCIENTIST|12|7"]],
         )
         result = asyncio.run(gs.recruit_great_person(42))
-        assert result.startswith("OK:RECRUITED|Hypatia\nNew unit:\n")
+        assert result.startswith("RECRUITED|Hypatia\nNew unit:\n")
         assert "Hypatia (UNIT_GREAT_SCIENTIST) at (12,7)" in result
 
     def test_no_unit_keeps_the_instant_effect_note(self):
