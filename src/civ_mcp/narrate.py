@@ -95,6 +95,9 @@ def narrate_overview(ov: lq.GameOverview) -> str:
             + (f" (disabled: {', '.join(disabled)})" if disabled else "")
         )
     if ov.era_name:
+        # Same comparisons as the game's EraProgressPanel.lua: a score equal
+        # to the golden threshold is a Golden Age, and a score equal to the
+        # dark threshold is a Normal Age (only below it is a Dark Age).
         score_status = ""
         if ov.era_score >= ov.era_golden_threshold:
             score_status = " -> GOLDEN AGE"
@@ -102,7 +105,7 @@ def narrate_overview(ov: lq.GameOverview) -> str:
             deficit = ov.era_dark_threshold - ov.era_score
             score_status = f" !! {deficit} short of avoiding Dark Age"
         lines.append(
-            f"Era: {ov.era_name} | Score: {ov.era_score} (Dark: {ov.era_dark_threshold}, Golden: {ov.era_golden_threshold}){score_status}"
+            f"Era: {ov.era_name} | Score: {ov.era_score} (Dark Age: below {ov.era_dark_threshold}, Golden Age: {ov.era_golden_threshold} or more){score_status}"
         )
     if ov.rankings:
         all_scores = [(ov.civ_name, ov.score)] + [
@@ -806,7 +809,7 @@ def narrate_dedications(status: lq.DedicationStatus) -> str:
     era_name = era_names.get(status.era, f"Era {status.era}")
     lines = [
         f"{status.age_type} Age — {era_name} Era",
-        f"Era Score: {status.era_score} (Dark: {status.dark_threshold}, Golden: {status.golden_threshold})",
+        f"Era Score: {status.era_score} (Dark Age: below {status.dark_threshold}, Golden Age: {status.golden_threshold} or more)",
     ]
     if status.active:
         lines.append(f"\nActive dedications: {', '.join(status.active)}")
