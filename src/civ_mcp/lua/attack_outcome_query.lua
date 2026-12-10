@@ -3,7 +3,8 @@
 -- This file is a TEMPLATE loaded by build_attack_outcome_query() in units.py.
 -- Tags substituted before the Lua is sent to the game:
 --   __MCP_SENTINEL_TAG__ -> the response sentinel (see _helpers.SENTINEL)
---   __ATTACKER_UNIT_ID__ -> engine unit id of the attacker (FindID key)
+--   __ATTACKER_UNIT_ID__ -> engine unit id of the attacker (FindID key), or
+--                           nil for a city or district strike
 --   __TARGET_X__         -> target tile X
 --   __TARGET_Y__         -> target tile Y
 --   __TARGET_CLASS__     -> what the attack engaged: MILITARY (defender or
@@ -37,10 +38,16 @@
 local me = Game.GetLocalPlayer()
 local tx, ty = __TARGET_X__, __TARGET_Y__
 local targetClass = "__TARGET_CLASS__"
-local attacker = Players[me]:GetUnits():FindID(__ATTACKER_UNIT_ID__)
--- FindID resolves an id by its low bits only, so after the attacker died a
--- different unit that reuses its slot could come back: check the id.
-if attacker and attacker:GetID() ~= __ATTACKER_UNIT_ID__ then attacker = nil end
+-- nil when the attacker is not a unit (a city or district strike, see
+-- game_state.city_attack): the attacker fields are then all -1.
+local attackerId = __ATTACKER_UNIT_ID__
+local attacker = nil
+if attackerId ~= nil then
+    attacker = Players[me]:GetUnits():FindID(attackerId)
+    -- FindID resolves an id by its low bits only, so after the attacker died
+    -- a different unit that reuses its slot could come back: check the id.
+    if attacker and attacker:GetID() ~= attackerId then attacker = nil end
+end
 local attHP, attMax = -1, -1
 -- Attacker position/distance to the target, read here because the attack
 -- script cannot: the unit's position is stale in InGame right after the

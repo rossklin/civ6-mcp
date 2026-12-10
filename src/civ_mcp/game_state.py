@@ -481,32 +481,51 @@ class GameState:
             )
         lua = lq.build_city_attack(city_id, target_x, target_y, district_x, district_y)
         lines = await self.conn.execute_write(lua)
+        for line in lines:
+            if line.startswith("MCP_TRACE|"):
+                # A lookup that failed in the attack rules (it says which)
+                log.warning("city_attack: %s", line[len("MCP_TRACE|") :])
         result = _action_result(lines)
-        if result.startswith("CITY_RANGE_ATTACK"):
-            pre_hp = _extract_pre_hp(result)
-            await asyncio.sleep(0.3)
-            followup: list[str] = []
+        if not result.startswith("CITY_RANGE_ATTACK"):
+            return result
+        # The target's HP after the strike, read from GameCore like
+        # attack_unit does: InGame keeps the pre-combat HP for the rest of
+        # the turn (live-verified T53: 100/100 right after a 40-damage
+        # strike). There is no attacking unit, and a strike takes no damage
+        # back, so only the target is read. Polled until its HP changes or
+        # it is gone.
+        pre_hp = _extract_pre_hp(result)
+        outcome: lq.AttackOutcome | None = None
+        resolved = False
+        for _ in range(4):
+            await asyncio.sleep(0.4)
             try:
-                followup = await self.conn.execute_write(
-                    lq.build_attack_followup_query(target_x, target_y)
+                out_lines = await self.conn.execute_read(
+                    lq.build_attack_outcome_query(None, target_x, target_y)
                 )
-            except Exception:
-                followup = []
-            try:
-                followup_str = _format_attack_followup(followup)
-                post_hp = _extract_post_hp(followup)
-                damage_info = ""
-                if pre_hp is not None and post_hp is not None and post_hp < pre_hp:
-                    damage_info = f"|damage dealt:{pre_hp - post_hp}"
-                elif not any(l.startswith("UNIT|") for l in followup):
-                    if pre_hp is not None:
-                        damage_info = f"|damage dealt:{pre_hp} (killed)"
-                    followup_str = "Target eliminated"
-
-                result += damage_info + "\n  Post-combat: " + followup_str
             except Exception as e:
-                log.debug("City attack followup failed: %s", e)
-        return result
+                log.warning("City attack outcome read failed: %s", e)
+                continue
+            outcome = lq.parse_attack_outcome(out_lines)
+            if outcome is None:
+                log.warning("City attack outcome read gave no result: %s", out_lines)
+                continue
+            if not outcome.enemy_present or (
+                pre_hp is not None and outcome.enemy_hp != pre_hp
+            ):
+                resolved = True
+                break
+        if resolved:
+            outcome_str = _format_attack_outcome(outcome, pre_hp, None)
+        elif outcome is None:
+            outcome_str = "outcome could not be read."
+        else:
+            outcome_str = (
+                "the target's HP has not changed"
+                f" ({outcome.enemy_hp}/{outcome.enemy_max}), so the strike may"
+                " not have landed."
+            )
+        return result + "\n  Post-combat: " + outcome_str
 
     async def resolve_city_capture(self, action: str) -> str:
         lua = lq.build_resolve_city_capture(action)
@@ -2207,35 +2226,6 @@ def _action_result(lines: list[str]) -> str:
     return "\n".join(lines)
 
 
-def _format_attack_followup(lines: list[str], attacker_owner: int = 0) -> str:
-    """Format the GameCore follow-up read after an attack.
-
-    Filters out units belonging to ``attacker_owner`` so that after a melee
-    kill (where the attacker moves onto the target tile) we don't misreport
-    our own unit's HP as the defender's.
-
-    Also includes city wall/garrison HP when attacking a walled city.
-    """
-    parts = []
-    for line in lines:
-        if line.startswith("UNIT|"):
-            fields = line.split("|")
-            if len(fields) >= 4:
-                # fields: UNIT|TYPE|hp/max|owner:N
-                owner_str = fields[3]  # "owner:N"
-                try:
-                    owner_id = int(owner_str.split(":")[1])
-                except (IndexError, ValueError):
-                    owner_id = -1
-                label = "(yours) " if owner_id == attacker_owner else ""
-                parts.append(f"{label}{fields[1]} {fields[2]}")
-            elif len(fields) >= 3:
-                parts.append(f"{fields[1]} {fields[2]}")
-    if not parts:
-        return "Target eliminated"
-    return ", ".join(parts)
-
-
 def _extract_pre_hp(result: str) -> int | None:
     """Extract pre-attack enemy HP from the attack result line (``pre_hp:N/``)."""
     import re
@@ -2299,28 +2289,3 @@ def _format_attack_outcome(
     return " | ".join(parts)
 
 
-def _extract_post_hp(followup_lines: list[str], attacker_owner: int = 0) -> int | None:
-    """Extract post-combat *enemy* HP from followup query lines.
-
-    Followup format: UNIT|UNIT_TYPE|hp/max|owner:N
-    Skips units belonging to ``attacker_owner`` (after melee kill, attacker
-    occupies the target tile and would otherwise be misread as defender).
-    Returns HP of first enemy unit found (None if eliminated).
-    """
-    for line in followup_lines:
-        if line.startswith("UNIT|"):
-            parts = line.split("|")
-            if len(parts) >= 4:
-                try:
-                    owner_id = int(parts[3].split(":")[1])
-                except (IndexError, ValueError):
-                    owner_id = -1
-                if owner_id == attacker_owner:
-                    continue  # our unit, not the target
-            if len(parts) >= 3:
-                hp_part = parts[2].split("/")[0]
-                try:
-                    return int(hp_part)
-                except ValueError:
-                    pass
-    return None

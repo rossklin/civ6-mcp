@@ -334,32 +334,16 @@ def build_attack_unit(unit_id: int, target_x: int, target_y: int) -> str:
     )
 
 
-def build_attack_followup_query(target_x: int, target_y: int) -> str:
-    """InGame context: list the units at a tile with their current HP.
-
-    Used by city_attack's post-combat report — a city ranged attack can
-    only ever target units (cities/districts cannot attack other
-    cities/districts), so units are all it needs to read back. District
-    defense stats for unit attacks live in build_attack_outcome_query.
-
-    The Lua lives in ``attack_followup_query.lua`` (loaded via
-    ``load_lua_template``) and reads the units straight from the tile.
-    """
-    return (
-        load_lua_template("attack_followup_query.lua")
-        .replace("__TARGET_X__", str(target_x))
-        .replace("__TARGET_Y__", str(target_y))
-        .replace("__MCP_SENTINEL_TAG__", SENTINEL)
-    )
-
-
 def build_attack_outcome_query(
-    attacker_unit_id: int,
+    attacker_unit_id: int | None,
     target_x: int,
     target_y: int,
     target_class: str = "MILITARY",
 ) -> str:
     """GameCore context: read true post-combat state after an attack.
+
+    ``attacker_unit_id`` is None when the attacker is not a unit (a city or
+    district strike): the attacker fields of the reply are then -1.
 
     The Lua lives in ``attack_outcome_query.lua`` (loaded via
     ``load_lua_template``). InGame state does not reflect post-combat HP
@@ -387,7 +371,10 @@ def build_attack_outcome_query(
     return (
         load_lua_template("attack_outcome_query.lua")
         .replace("__LUA_OCCUPANCY_CLASS__", _LUA_OCCUPANCY_CLASS)
-        .replace("__ATTACKER_UNIT_ID__", str(attacker_unit_id))
+        .replace(
+            "__ATTACKER_UNIT_ID__",
+            "nil" if attacker_unit_id is None else str(int(attacker_unit_id)),
+        )
         .replace("__TARGET_X__", str(target_x))
         .replace("__TARGET_Y__", str(target_y))
         .replace("__TARGET_CLASS__", target_class)

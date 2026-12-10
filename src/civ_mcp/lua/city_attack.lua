@@ -34,7 +34,8 @@
 -- DistrictRangeAttack).
 --
 -- Prints OK:CITY_RANGE_ATTACK|<attacker> -> <unit type>@x,y|pre_hp:hp/max
--- [|est_damage:N] (pre_hp feeds game_state.city_attack's follow-up read) or
+-- [|est_damage:N] (pre_hp feeds game_state.city_attack's GameCore outcome
+-- poll, the read attack_unit uses) or
 -- one ERR: line. The body runs in a function so every early exit still
 -- reaches the sentinel print.
 

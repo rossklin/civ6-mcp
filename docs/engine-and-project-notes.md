@@ -150,9 +150,20 @@ Live-verified at T53 on 2026-12-10 (Sumeria at war with Russia), through `get_fu
 - **Listing.** Shuruppak (walls) listed a fortified Russian Scout at distance 2: `est ~48 dmg (ranged), strength 28 vs 16`, with the modifier texts of both sides. The section's strength (25, `GetAttackStrength`) is the base value; the 28 in the fight includes the difficulty bonus. Cities without walls or without a target were left out, and no trace line appeared.
 - **Strike.** The command fired: popup "Shuruppak bombarded an enemy Scout! (40 damage)" and a `-40` floater, against the estimate of 48.
 - **Refusals.** `NO_WALLS` (Lagash), `NO_TARGETS` (Uruk, 11 tiles away, and Shuruppak when ordered a second time), `NOT_MILITARY` (a Russian Apostle) and `NO_STRIKE_DISTRICT` (a Holy Site tile given as `district_x`/`district_y`).
-- **The follow-up read is stale.** `attack_followup_query.lua` (InGame) still gave the Scout 100/100 right after the strike, as the "Combat HP" section below describes for unit attacks. The damage is only correct in the `game:` lines.
+- **InGame HP is stale after a strike too.** The InGame follow-up read `city_attack` used then (`attack_followup_query.lua`, since removed) still gave the Scout 100/100 right after the strike, as the "Combat HP" section below describes for unit attacks. `city_attack` now polls `attack_outcome_query.lua` in GameCore, as `attack_unit` does, with no attacker unit (`build_attack_outcome_query(None, ...)`).
 
-Not yet seen: an encampment (listing and command), a target out of line of sight (`NOT_A_TARGET`), and a kill.
+Live-verified at T54 to T57 on the same day, after `city_attack` was moved to the GameCore outcome read:
+
+- **The GameCore read gives the real HP.** `enemy HP: 70 -> 18/100` for a strike the game reported as 52 damage, and the same agreement for five more strikes (estimates 16 to 60, damage 17 to 52).
+- **A kill.** A strike estimated at 74 on a Scout with 18 HP reported `enemy HP: 18 -> KILLED`. The game's popup for a kill reads "(0 damage)"; the floater has the real `-18`.
+- **An encampment.** It has no strike until its city has walls: with the district built and no walls, `GetMaxDamage(DISTRICT_OUTER)` was 0 and the command answered `NO_WALLS`. One turn after Sippar finished Ancient Walls the encampment was listed (`Sippar DISTRICT_ENCAMPMENT at (3,3), ranged strength 25`, two barbarian targets) and fired through `district_x`/`district_y` with the district object as the command target: 31 damage against an estimate of 27. The game's popup names the city, not the district ("Sippar bombarded ...").
+- **City centre and encampment fire separately**, one strike each per turn. A second order for the encampment, and one for the city centre at a target 3 tiles away, both answered `NO_TARGETS`.
+- **City-state and barbarian units are targets** like those of a major civ at war (a Nalanda Archer, a barbarian Man-At-Arms and Swordsman).
+- **An enemy unit on the tile stops a district under construction.** A barbarian stood on the encampment tile on the turn it was due; the district was not finished and the city's queue was emptied. The rollover report still said "finished building DISTRICT_ENCAMPMENT" (a bug in the report, not fixed).
+
+Not yet seen: a target out of line of sight (`NOT_A_TARGET`).
+
+Seen in the same session, in `attack_unit` and not fixed: the `pre_hp` of a second attack on the same target in one turn is the InGame value from before the first attack (a melee attack after a ranged one reported `enemy HP: 42 -> 5` when the target was at 25), since `attack_unit.lua` reads it in InGame.
 
 ### Religious units do not share a tile
 

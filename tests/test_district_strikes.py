@@ -137,6 +137,60 @@ class TestCityAttackCommand:
         out = asyncio.run(gs.city_attack(3, 11, 13, district_x=9))
         assert out.startswith("Error: BAD_PARAMS")
 
+    def _strike(self, read_replies):
+        """Run city_attack against a fake connection; returns (text, conn)."""
+        from civ_mcp.game_state import GameState
+
+        class Conn:
+            def __init__(self):
+                self.reads: list[str] = []
+                self.writes = 0
+
+            async def execute_write(self, lua):
+                self.writes += 1
+                return ["OK:CITY_RANGE_ATTACK|Ur -> UNIT_SCOUT@14,11|pre_hp:100/100|est_damage:48"]
+
+            async def execute_read(self, lua):
+                self.reads.append(lua)
+                return read_replies[min(len(self.reads), len(read_replies)) - 1]
+
+        gs = GameState.__new__(GameState)
+        gs.conn = Conn()
+        return asyncio.run(gs.city_attack(3, 14, 11)), gs.conn
+
+    def test_outcome_is_read_from_gamecore_without_an_attacker(self, monkeypatch):
+        """InGame keeps the pre-combat HP, so the target is read in GameCore
+        with the query attack_unit uses, polled until the HP changes."""
+        import civ_mcp.game_state as game_state
+
+        async def no_sleep(_):
+            return None
+
+        monkeypatch.setattr(game_state.asyncio, "sleep", no_sleep)
+        base = "OUTCOME|att_hp:-1|att_max:-1|att_pos:-1,-1|att_dist:-1|enemy:"
+        text, conn = self._strike(
+            [[base + "UNIT_SCOUT|enemy_hp:100|enemy_max:100"],
+             [base + "UNIT_SCOUT|enemy_hp:60|enemy_max:100"]]
+        )
+        assert text.endswith("Post-combat: enemy HP: 100 -> 60/100")
+        assert "yours" not in text
+        # One order, then only GameCore reads
+        assert conn.writes == 1 and len(conn.reads) == 2
+        assert "local attackerId = nil" in conn.reads[0]
+        assert "__" not in conn.reads[0]
+
+        text, _ = self._strike([[base + "KILLED"]])
+        assert text.endswith("Post-combat: enemy HP: 100 -> KILLED")
+
+        text, conn = self._strike([[base + "UNIT_SCOUT|enemy_hp:100|enemy_max:100"]])
+        assert len(conn.reads) == 4
+        assert "has not changed (100/100)" in text
+
+    def test_outcome_query_still_checks_a_unit_attackers_id(self):
+        lua = lq.build_attack_outcome_query(7, 12, 4)
+        assert "local attackerId = 7" in lua
+        assert "attacker:GetID() ~= attackerId" in lua
+
     def test_executor_accepts_the_optional_district_params(self):
         from civ_mcp.command_executor import _bind_to_signature
         from civ_mcp.game_state import GameState
