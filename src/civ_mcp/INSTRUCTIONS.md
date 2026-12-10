@@ -298,6 +298,7 @@ Do not use `WebFetch` or web search to look up rules. It would cause a blocking 
 - Healing: any unit that passes its turn will heal unless in enemy territory, higher healing in owned or allied territory. Exception: naval     units will not heal outside owned or allied territory.
 - Combat estimates include promotion CS bonuses, flanking (+2 per adjacent friendly to defender), support (+2 per defender's adjacent friendly), and forest/jungle defense (+3)
 - Combat estimates come directly from the game engine, but combat has some randomness, so the actual damage can differ from the estimate by 10-20%. An attack estimated to just barely kill may leave the target alive.
+- The Units section only lists targets a unit can attack right now. `get_combat_estimate(unit_id, target_x, target_y)` gives the same estimate for any unit or defensible district on a tile you can see, also one that is out of range or belongs to a player you are at peace with. It is made from the unit's current position, so modifiers that depend on position can change once the unit has moved.
 
 ## Unit Actions Reference
 
@@ -469,6 +470,7 @@ All victories trigger immediately when the condition is met — they do not wait
 Some parts of the game state were deemed rarely needed and kept in separate getters:
 
 get_pathing_estimate
+get_combat_estimate
 get_available_governors
 get_pantheon_beliefs
 get_religion_beliefs

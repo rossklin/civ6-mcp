@@ -227,7 +227,18 @@ class AttackTarget:
     est_damage_to_attacker: int = 0  # 0 for ranged (no counter-damage)
     is_ranged: bool = False
     is_kill: bool = False
+    # The combat preview's modifier texts: all of them, and split by side
+    # (the split is empty for a token that only carries the merged list).
     modifiers: list[str] = field(default_factory=list)
+    attacker_modifiers: list[str] = field(default_factory=list)
+    defender_modifiers: list[str] = field(default_factory=list)
+    # Each side's strength in this fight (base plus modifiers), as the combat
+    # preview shows it; None when the engine gave none.
+    attacker_strength: int | None = None
+    defender_strength: int | None = None
+    # District targets with walls: estimated damage to the walls, which the
+    # preview reports next to the damage to the district itself.
+    wall_damage: int | None = None
     kind: str = "attack"
     captures: str = ""
     hp_max: int = 0  # district targets only
@@ -465,18 +476,27 @@ class GameNotification:
 
 @dataclass
 class CombatEstimate:
-    """Predicted combat outcome."""
+    """Reply of get_combat_estimate: one unit of ours against a chosen tile.
 
-    attacker_type: str
-    defender_type: str
-    attacker_cs: int
-    defender_cs: int
-    is_ranged: bool
-    modifiers: list[str]  # ["fortified +6", "hills +3"]
-    est_damage_to_defender: int
-    est_damage_to_attacker: int  # 0 for ranged
-    defender_hp: int
-    attacker_hp: int
+    ``error`` holds the refusal (``CODE|text``) when there is no estimate;
+    the other fields are then unset. ``target`` is the same
+    :class:`AttackTarget` the Units section lists for a target in reach.
+    ``relation`` is ``war``, ``at_peace`` (the attack would need a
+    declaration of war first) or ``theological`` (which needs none).
+    """
+
+    unit_id: int = 0
+    error: str = ""
+    attacker_type: str = ""
+    attacker_x: int = 0
+    attacker_y: int = 0
+    attacker_hp: int = 0
+    attacker_max_hp: int = 0
+    distance: int = 0
+    target_owner: str = ""
+    relation: str = "war"
+    target: AttackTarget | None = None
+
 
 @dataclass
 class SettleCandidate:

@@ -410,20 +410,35 @@ class TestBuildAttackUnit:
         from civ_mcp.lua._helpers import lua_attack_rules, load_lua_template
 
         rules = lua_attack_rules()
-        for fn in ("occupancyClass", "attackProfile", "classifyAttackTile", "simulateAttack"):
+        for fn in (
+            "occupancyClass",
+            "attackProfile",
+            "classifyAttackTile",
+            "simulateAttack",
+            "attackTargetToken",
+        ):
             assert f"local function {fn}(" in rules
-        for lua in (lq.build_units_query(), lq.build_attack_unit(7, 12, 4)):
+        for lua in (
+            lq.build_units_query(),
+            lq.build_attack_unit(7, 12, 4),
+            lq.build_combat_estimate_query(7, 12, 4),
+        ):
             assert rules in lua
             assert lua.count("Units.GetUnitsInPlotLayerID(") == 1
             assert lua.count("CityManager.GetDistrictAt(") == 1
             assert lua.count("CombatManager.SimulateAttackInto(") == 1
-        for template in ("units.lua", "attack_unit.lua"):
+        for template in ("units.lua", "attack_unit.lua", "combat_estimate.lua"):
             text = load_lua_template(template)
             assert "GetUnitsInPlotLayerID" not in text
             assert "SimulateAttackInto(" not in text
         assert "classifyAttackTile(id, tx, ty, aIsReligious)" in lq.build_units_query()
-        assert "simulateAttack(u, prof, tx, ty)" in lq.build_units_query()
         assert "classifyAttackTile(me, tx, ty, aIsReligious)" in lq.build_attack_unit(7, 12, 4)
+        # The listing and the estimate tool build a target's line with the
+        # same function, so they give the same estimate for the same target
+        assert "attackTargetToken(u, prof, tile, tx, ty)" in lq.build_units_query()
+        assert "attackTargetToken(unit, prof, tile, tx, ty)" in (
+            lq.build_combat_estimate_query(7, 12, 4)
+        )
 
     def test_only_tiles_and_units_in_view_are_targets(self):
         """A tile in the fog, or a unit the player cannot see (a stealth
@@ -549,13 +564,13 @@ class TestBuildAttackUnit:
         exec_lua = lq.build_attack_unit(7, 12, 4)
         assert "not isCapture and not isTheological and firesRanged then" in exec_lua
         state_lua = lq.build_units_query()
-        assert "if firesRanged and simName ~= nil then" in state_lua
+        assert "if firesRanged and hasTarget then" in state_lua
         for lua in (exec_lua, state_lua):
             assert "firesRanged and d > 1" not in lua
             assert "firesRanged and dist > 1" not in lua
         # Only MELEE kills capture an escorted civilian — a firing
         # attacker's interaction is always RANGED/BOMBARD, which never captures
-        assert "cs > 0 and not firesRanged and d == 1" in state_lua
+        assert "profile.cs > 0 and not profile.firesRanged then" in state_lua
 
     def test_single_request_no_restrike(self):
         """Whether a strike landed is settled by the GameCore poll, never by

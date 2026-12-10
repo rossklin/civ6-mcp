@@ -106,6 +106,25 @@ The Units and Foreign Units sections show `bombard:N` in place of `RS:N` for a u
 
 `attack_outcome_query.lua` runs in GameCore, where `IsUnitVisible` does not exist, and keeps its own tile scan.
 
+Live-verified at T53 to T54 on 2026-12-09 (Sumeria at war with Russia), through `get_full_game_state` and `attack_unit`:
+
+- **Estimates were close.** A Warrior against a barbarian Warrior: estimated 31 dealt and 29 taken, the fight gave 24 and 27. An Apostle against a Russian Apostle at peace: 34 and 27 estimated, 28 and 31 in the fight. A Scout against the city centre of Tula (no walls): 28 and 32 estimated, 26 and 27 in the fight.
+- **A Catapult was listed and fired.** It showed `CS:25 bombard:35 range:2`, listed an adjacent Scout at about 46 damage with the engine's "-17 Less effective vs land units", and `attack_unit` sent `RANGE_ATTACK`: 41 damage, none taken, popup "Your Catapult bombarded an enemy Scout". A shot at distance 2 is not yet seen.
+- **Refusals.** `attack_unit` answered `NOT_VISIBLE` for a tile in the fog and `NOT_AT_WAR` for a Russian Scout before the war. An Archer with no line of sight got `NO_LOS`, and the listing showed no target for it.
+- Not yet seen: a foreign siege unit's `bombard:` display, a stealth unit, a lone support unit and a capture.
+
+### Combat estimate for a chosen tile
+
+`get_combat_estimate(unit_id, x, y)` (`combat_estimate.lua`) gives the estimate the Units section lists, for any tile in view. The line of a target is built in one place, `attackTargetToken` in `attack_rules.lua`, which both `units.lua` and `combat_estimate.lua` call; `units.py` parses it and `narrate._format_attack_target` prints it, with the lead-in ESTIMATE for the tool. The differences from the listing are deliberate:
+
+- No movement, range, line-of-sight or `CanStartOperation` gate. Whether a distant attack can be made cannot be told reliably, so the tool does not try.
+- No war gate (`classifyAttackTile` with `includePeaceful`). The reply says when the target's owner is at peace with us.
+- `SimulateAttackInto` takes only the attacker and the target tile, so the estimate is for an attack from where the unit stands now.
+
+Since this change a target line also carries each side's strength in the fight (`COMBAT_STRENGTH` plus `STRENGTH_MODIFIER`, as `UnitPanel.lua` adds them), the modifier texts per side, and for a district with walls the preview's wall damage (`DEFENSE_DAMAGE_TO`).
+
+Not yet verified live: the tool as a whole, whether `SimulateAttackInto` gives a result for a target out of reach or at peace, the strength values, and the wall damage. How the preview's district damage and wall damage relate when a district has walls is not known; both are shown as the engine gives them.
+
 ### Religious units do not share a tile
 
 Verified at T54 on 2026-12-04, each time by sending the raw `MOVE_TO` and reading the position from GameCore.

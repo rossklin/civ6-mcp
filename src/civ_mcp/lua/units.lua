@@ -171,15 +171,8 @@ for i, u in Players[id]:GetUnits():Members() do
                             -- rules on a district tile: no capture there).
                             local civ, civHP = nil, 0
                             if tile.civ ~= nil then civ, civHP = tile.civ.type, tile.civ.hp end
-                            local simName, simHP, simPC = nil, 0, ""
-                            local isDistrict = tile.kind == "district"
-                            local distMax, distCity = 0, ""
-                            if isDistrict then
-                                simName, simHP = tile.district.type, tile.district.hp
-                                distMax, distCity = tile.district.max, tile.district.city
-                            elseif tile.target ~= nil then
-                                simName, simHP, simPC = tile.target.type, tile.target.hp, tile.target.class
-                            end
+                            -- Is there something to fight on the tile?
+                            local hasTarget = tile.kind ~= nil
                             -- Engine validity gate - the same operation the
                             -- UI's own move chain (Civ6Common.RequestMoveOperation)
                             -- would use: RANGE_ATTACK for ranged and bombard
@@ -194,12 +187,12 @@ for i, u in Players[id]:GetUnits():Members() do
                             -- apostles and inquisitors may initiate
                             -- theological combat) and on ranged LOS.
                             local engOK = true
-                            if firesRanged and simName ~= nil then
+                            if firesRanged and hasTarget then
                                 local lp = {}
                                 lp[UnitOperationTypes.PARAM_X] = tx
                                 lp[UnitOperationTypes.PARAM_Y] = ty
                                 engOK = UnitManager.CanStartOperation(u, UnitOperationTypes.RANGE_ATTACK, nil, lp)
-                            elseif simName ~= nil or civ ~= nil then
+                            elseif hasTarget or civ ~= nil then
                                 local ap = {}
                                 ap[UnitOperationTypes.PARAM_X] = tx
                                 ap[UnitOperationTypes.PARAM_Y] = ty
@@ -208,65 +201,17 @@ for i, u in Players[id]:GetUnits():Members() do
                                 engOK = UnitManager.CanStartOperation(u, UnitOperationTypes.MOVE_TO, nil, ap)
                             end
                             if engOK then
-                                if simName ~= nil then
-                                    -- Engine combat estimate (shared rules,
-                                    -- simulateAttack): the call the UI combat
-                                    -- preview uses, with the UI's combat type
-                                    -- for a unit that fires (RANGED or
-                                    -- BOMBARD) and the engine's own pick
-                                    -- (melee, theological) otherwise. nil if
-                                    -- the engine can't evaluate (busy/
-                                    -- invalid); we then emit a target with a
-                                    -- zeroed estimate.
-                                    local eDD, eDA, eR, eTheo, eMods = 0, 0, false, false, nil
-                                    local sim = simulateAttack(u, prof, tx, ty)
-                                    if sim ~= nil then
-                                        eDD, eDA = sim.dd, sim.da
-                                        eR, eTheo = sim.isRanged, sim.isTheological
-                                        -- The engine's modifier texts for
-                                        -- both sides (terrain, flanking,
-                                        -- promotion, defenses, ...), the
-                                        -- attacker's first.
-                                        local mods = {}
-                                        for _, m in ipairs(sim.attMods) do table.insert(mods, m) end
-                                        for _, m in ipairs(sim.defMods) do table.insert(mods, m) end
-                                        if #mods > 0 then eMods = mods end
-                                    end
-                                    -- A religious attacker's target must resolve
-                                    -- as THEOLOGICAL combat in the engine's own
-                                    -- simulation; anything else (e.g. a
-                                    -- non-combat religious unit that slipped the
-                                    -- capability check above, or a busy engine)
-                                    -- is not emitted.
-                                    if not aIsReligious or eTheo then
-                                        local kindStr = eTheo and "~kind:theological" or ""
-                                        -- A civilian stacked with the defender is
-                                        -- captured when a MELEE attack kills the
-                                        -- escort (ranged kills do not capture).
-                                        local capStr = ""
-                                        -- Only MELEE kills capture the escort
-                                        -- (a firing attacker's interaction is
-                                        -- always RANGED or BOMBARD, which never
-                                        -- captures).
-                                        if civ ~= nil and cs > 0 and not firesRanged and d == 1 then
-                                            capStr = "~captures:" .. civ
-                                        end
-                                        local modStr = ""
-                                        if eMods and #eMods > 0 then modStr = "~m:" .. table.concat(eMods, ",") end
-                                        -- District targets carry the defense
-                                        -- layer's max HP and the city's name.
-                                        local distStr = ""
-                                        if isDistrict then
-                                            distStr = "~kind:district~max:" .. distMax
-                                            if distCity ~= "" then distStr = distStr .. "~city:" .. distCity end
-                                        end
-                                        -- The target's promotion class, which
-                                        -- decides whether a "vs melee units"
-                                        -- style bonus applies to it.
-                                        local pcStr = ""
-                                        if simPC ~= "" then pcStr = "~class:" .. simPC end
-                                        table.insert(tgtList, simName .. "@" .. tx .. "," .. ty .. "~hp:" .. simHP .. "~dd:" .. eDD .. "~da:" .. eDA .. "~r:" .. (eR and "1" or "0") .. kindStr .. distStr .. capStr .. pcStr .. modStr)
-                                    end
+                                if hasTarget then
+                                    -- The target with the engine's combat
+                                    -- estimate (shared rules,
+                                    -- attackTargetToken - the same token
+                                    -- get_combat_estimate gives for a tile of
+                                    -- the agent's choice). nil for a religious
+                                    -- attacker whose fight the engine does not
+                                    -- resolve as theological combat: that
+                                    -- target is not listed.
+                                    local tok = attackTargetToken(u, prof, tile, tx, ty)
+                                    if tok ~= nil then table.insert(tgtList, tok) end
                                 elseif civ ~= nil and cs > 0 and d == 1 then
                                     -- Unescorted civilian adjacent to a melee-capable
                                     -- attacker: move onto the tile to capture it.

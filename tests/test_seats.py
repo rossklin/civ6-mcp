@@ -345,7 +345,12 @@ class TestTurnGate:
         self._armed(monkeypatch, local_player=0)
         reg = _registry()
         ctx = _ctx(reg, self.cfg, claims=1)
-        for tool in ("civilopedia_page", "get_pathing_estimate", "get_turn_timer"):
+        for tool in (
+            "civilopedia_page",
+            "get_pathing_estimate",
+            "get_combat_estimate",
+            "get_turn_timer",
+        ):
             assert _gate(ctx, tool) is None
 
     def test_writes_refused_off_the_clock(self, monkeypatch):

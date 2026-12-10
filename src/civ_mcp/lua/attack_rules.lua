@@ -13,6 +13,12 @@
 --                                  the attacker engages
 --   simulateAttack(unit, profile, x, y)
 --                                  the engine's combat estimate
+--   attackTargetToken(unit, profile, tile, x, y)
+--                                  the target with its estimate, as the
+--                                  token units.py parses
+--
+-- combat_estimate.lua (the get_combat_estimate tool) uses them too, for a
+-- tile of the caller's choice.
 --
 -- Pass the local player as an argument instead of reading it here: the
 -- callers already hold it.
@@ -115,7 +121,13 @@ end
 -- attacker (theological combat needs no war). A religious attacker engages
 -- only a religious unit, never a district; military units cannot attack
 -- religious units.
-local function classifyAttackTile(me, tx, ty, aIsReligious)
+--
+-- With includePeaceful (the combat estimate, which orders nothing) every
+-- foreign unit and defensible district counts, whoever owns it, so an
+-- attack that would first need a war can be evaluated. The table then also
+-- has targetOwner and targetHostile (false when attacking the chosen target
+-- needs a war that is not declared).
+local function classifyAttackTile(me, tx, ty, aIsReligious, includePeaceful)
     local t = { visible = false }
     local plot = Map.GetPlot(tx, ty)
     if plot == nil then return t end
@@ -138,7 +150,8 @@ local function classifyAttackTile(me, tx, ty, aIsReligious)
             local isHostile = otherOwner >= 62
                 or diplo:IsAtWarWith(otherOwner)
                 or (aIsReligious and oClass == "RELIGIOUS")
-            if isHostile then
+            rec.hostile = isHostile
+            if isHostile or includePeaceful then
                 if oClass == "RELIGIOUS" then
                     t.rel = t.rel or rec
                 elseif oInfo and oInfo.MakeTradeRoute then
@@ -167,7 +180,8 @@ local function classifyAttackTile(me, tx, ty, aIsReligious)
             local dOwner = plot:GetOwner()
             if dOwner == nil or dOwner < 0 or dOwner == me then return end
             t.districtOwner = dOwner
-            if not (dOwner >= 62 or diplo:IsAtWarWith(dOwner)) then return end
+            local dHostile = dOwner >= 62 or diplo:IsAtWarWith(dOwner)
+            if not (dHostile or includePeaceful) then return end
             local dObj = CityManager.GetDistrictAt(tx, ty)
             if dObj == nil then
                 attackRulesTrace("no district object at " .. tx .. "," .. ty .. " for " .. tostring(dInfo.DistrictType))
@@ -178,7 +192,7 @@ local function classifyAttackTile(me, tx, ty, aIsReligious)
             local gMax = dObj:GetMaxDamage(DefenseTypes.DISTRICT_GARRISON) or 0
             local gHP = gMax - (dObj:GetDamage(DefenseTypes.DISTRICT_GARRISON) or 0)
             local d = {
-                type = dInfo.DistrictType, owner = dOwner, city = "",
+                type = dInfo.DistrictType, owner = dOwner, hostile = dHostile, city = "",
                 wHP = wHP, wMax = wMax, gHP = gHP, gMax = gMax,
                 hp = gHP, max = gMax,
             }
@@ -211,6 +225,10 @@ local function classifyAttackTile(me, tx, ty, aIsReligious)
     elseif t.sup ~= nil and not aIsReligious then
         t.kind, t.target = "support", t.sup
     end
+    local chosen = t.target or (t.kind == "district" and t.district) or nil
+    if chosen ~= nil then
+        t.targetOwner, t.targetHostile = chosen.owner, chosen.hostile
+    end
     return t
 end
 
@@ -220,6 +238,13 @@ end
 -- the engine gives no result (busy or not a valid combat) or the call fails
 -- (a trace line says why), else a table:
 --   dd, da         estimated damage to the defender / to the attacker
+--   wallDmg        estimated damage to a district's walls (the preview's
+--                  DEFENSE_DAMAGE_TO, which UnitPanel.lua shows as the
+--                  potential wall damage next to dd)
+--   attStrength, defStrength
+--                  each side's strength in this fight as the preview shows
+--                  it: base strength plus the sum of its modifiers. nil when
+--                  the engine gives none.
 --   combatType     the engine's CombatTypes value for the fight
 --   isRanged       RANGED or BOMBARD: the attacker takes no damage back
 --   isTheological  RELIGIOUS (theological combat)
@@ -257,6 +282,11 @@ local function simulateAttack(unit, profile, tx, ty)
         end
         return out
     end
+    local function strength(c)
+        local base = c and c[CombatResultParameters.COMBAT_STRENGTH] or nil
+        if base == nil then return nil end
+        return base + (c[CombatResultParameters.STRENGTH_MODIFIER] or 0)
+    end
     local result = nil
     local ok, err = pcall(function()
         local sim = CombatManager.SimulateAttackInto(unit:GetComponentID(), profile.combatType, tx, ty)
@@ -267,6 +297,9 @@ local function simulateAttack(unit, profile, tx, ty)
         result = {
             dd = simDef and simDef[CombatResultParameters.DAMAGE_TO] or 0,
             da = simAtt and simAtt[CombatResultParameters.DAMAGE_TO] or 0,
+            wallDmg = simDef and simDef[CombatResultParameters.DEFENSE_DAMAGE_TO] or 0,
+            attStrength = strength(simAtt),
+            defStrength = strength(simDef),
             combatType = ct,
             isRanged = (ct == CombatTypes.RANGED or ct == CombatTypes.BOMBARD),
             isTheological = (ct == CombatTypes.RELIGIOUS),
@@ -278,4 +311,63 @@ local function simulateAttack(unit, profile, tx, ty)
         attackRulesTrace("SimulateAttackInto failed for unit " .. tostring(unit:GetID()) .. " at " .. tx .. "," .. ty .. ": " .. tostring(err))
     end
     return result
+end
+
+-- The combat target on a classified tile (classifyAttackTile) with the
+-- engine's estimate for `unit`, as one token for units.py
+-- (_parse_attack_target):
+--
+--   NAME@x,y~hp:N~dd:N~da:N~r:0|1[~kind:K][~max:N][~city:NAME][~wd:N]
+--     [~captures:NAME][~class:C][~as:N][~ds:N][~ma:a,b][~md:c,d]
+--
+--   NAME      the unit type, or the DISTRICT_ type of a district target
+--   hp        the target's HP; for a district the defense layer that takes
+--             the damage, with max its maximum and city the owning city
+--   dd, da    estimated damage to the target / to the attacker
+--   r         1 for ranged or bombard combat (no damage back)
+--   kind      theological | district (a plain attack has none)
+--   wd        estimated damage to a district's walls, when it has walls
+--   captures  a civilian on the tile that a melee kill of its escort captures
+--   class     the target's promotion class
+--   as, ds    attacker's / defender's strength in this fight
+--   ma, md    the modifier texts of the attacker / the defender
+--
+-- nil when there is nothing to fight on the tile, and for a religious
+-- attacker whose fight the engine does not resolve as theological combat
+-- (a religious unit that cannot start it, or no estimate). For any other
+-- attacker a missing estimate gives a token with zeroed numbers.
+local function attackTargetToken(unit, profile, tile, tx, ty)
+    if tile.kind == nil then return nil end
+    local isDistrict = tile.kind == "district"
+    local name, hp, class
+    if isDistrict then
+        name, hp, class = tile.district.type, tile.district.hp, ""
+    else
+        name, hp, class = tile.target.type, tile.target.hp, tile.target.class
+    end
+    local sim = simulateAttack(unit, profile, tx, ty)
+    if profile.isReligious and not (sim ~= nil and sim.isTheological) then return nil end
+    local tok = name .. "@" .. tx .. "," .. ty .. "~hp:" .. hp
+        .. "~dd:" .. (sim and sim.dd or 0)
+        .. "~da:" .. (sim and sim.da or 0)
+        .. "~r:" .. ((sim and sim.isRanged) and "1" or "0")
+    if sim ~= nil and sim.isTheological then tok = tok .. "~kind:theological" end
+    if isDistrict then
+        tok = tok .. "~kind:district~max:" .. tile.district.max
+        if tile.district.city ~= "" then tok = tok .. "~city:" .. tile.district.city end
+        if sim ~= nil and tile.district.wMax > 0 then tok = tok .. "~wd:" .. sim.wallDmg end
+    end
+    -- Only a MELEE kill captures the civilian the defender escorts: a unit
+    -- that fires never does.
+    if tile.civ ~= nil and profile.cs > 0 and not profile.firesRanged then
+        tok = tok .. "~captures:" .. tile.civ.type
+    end
+    if class ~= "" then tok = tok .. "~class:" .. class end
+    if sim ~= nil then
+        if sim.attStrength ~= nil then tok = tok .. "~as:" .. sim.attStrength end
+        if sim.defStrength ~= nil then tok = tok .. "~ds:" .. sim.defStrength end
+        if #sim.attMods > 0 then tok = tok .. "~ma:" .. table.concat(sim.attMods, ",") end
+        if #sim.defMods > 0 then tok = tok .. "~md:" .. table.concat(sim.defMods, ",") end
+    end
+    return tok
 end

@@ -111,6 +111,7 @@ class TestUnitIdCheck:
     def test_templates_check_the_returned_id(self):
         from civ_mcp.lua.units import (
             build_attack_unit,
+            build_combat_estimate_query,
             build_move_unit,
             build_pathing_estimate_query,
             build_unit_action,
@@ -121,6 +122,7 @@ class TestUnitIdCheck:
             build_attack_unit(7, 1, 2),
             build_unit_action(7, "UNITOPERATION_FORTIFY"),
             build_pathing_estimate_query(7, 1, 2),
+            build_combat_estimate_query(7, 1, 2),
         ):
             assert "unit:GetID() ~= 7" in lua
             assert "You have no unit with id 7" in lua
@@ -130,6 +132,129 @@ class TestUnitIdCheck:
         from civ_mcp.lua.units import build_pathing_estimate_query
 
         assert build_pathing_estimate_query(7, 1, 2).rstrip().endswith('print("---END---")')
+
+
+class TestCombatEstimate:
+    """get_combat_estimate: the engine's combat preview for any visible tile.
+    The numbers themselves are only checkable live."""
+
+    EST = (
+        "EST|UNIT_CATAPULT|12,11|100/100|3|Russia|{relation}|"
+        "UNIT_SCOUT@15,11~hp:72~dd:46~da:0~r:1~class:RECON~as:21~ds:13"
+        "~ma:-17 Less effective vs land units~md:+3 Ideal Terrain,-3 Damaged unit"
+    )
+
+    def test_query_simulates_the_given_tile_without_ordering_anything(self):
+        from civ_mcp.lua.units import build_combat_estimate_query
+
+        lua = build_combat_estimate_query(7, 12, 34)
+        assert "local tx, ty = 12, 34" in lua
+        assert "attackTargetToken(unit, prof, tile, tx, ty)" in lua
+        # Nothing is ordered, and no "can it attack now" check is made
+        assert "RequestOperation" not in lua
+        assert "UnitManager.CanStartOperation(" not in lua
+        assert lua.rstrip().endswith('print("---END---")')
+
+    def test_query_only_answers_for_tiles_in_view_but_also_at_peace(self):
+        from civ_mcp.lua.units import build_combat_estimate_query
+
+        lua = build_combat_estimate_query(7, 12, 34)
+        assert "if not tile.visible then" in lua
+        assert "ERR:NOT_VISIBLE" in lua
+        # includePeaceful: a target we are at peace with is estimated too
+        assert "classifyAttackTile(me, tx, ty, prof.isReligious, true)" in lua
+        assert "if isHostile or includePeaceful then" in lua
+        assert "if not (dHostile or includePeaceful) then return end" in lua
+        # ... while the listing and the attack command keep the war gate
+        for other in (
+            "classifyAttackTile(id, tx, ty, aIsReligious)",
+            "classifyAttackTile(me, tx, ty, aIsReligious)",
+        ):
+            assert other + ", true" not in lua
+
+    def test_reply_shows_the_units_section_line_for_the_target(self, caplog):
+        from civ_mcp import narrate as nr
+        from civ_mcp.lua.units import parse_combat_estimate
+
+        with caplog.at_level("WARNING"):
+            est = parse_combat_estimate(
+                [
+                    "MCP_TRACE|attack_rules|GetRange failed for unit 7: boom",
+                    self.EST.format(relation="war"),
+                ],
+                7,
+            )
+        assert "GetRange failed for unit 7" in caplog.text
+        assert (est.attacker_type, est.distance, est.relation) == ("UNIT_CATAPULT", 3, "war")
+        assert (est.target.attacker_strength, est.target.defender_strength) == (21, 13)
+        text = nr.narrate_combat_estimate(est)
+        assert text.splitlines()[0] == (
+            "Combat estimate for your UNIT_CATAPULT [id:7] at (12,11), HP 100/100, "
+            "against (15,11) at distance 3:"
+        )
+        assert (
+            "    >> ESTIMATE: UNIT_SCOUT at (15,11) HP:72 class:RECON — est ~46 dmg (ranged), "
+            "strength 21 vs 13 (yours: -17 Less effective vs land units; "
+            "target's: +3 Ideal Terrain, -3 Damaged unit)"
+        ) in text
+        assert "belongs to Russia." in text
+        assert "declaration of war" not in text
+        assert "CAN ATTACK" not in text
+
+    def test_reply_says_when_the_attack_needs_a_war(self):
+        from civ_mcp import narrate as nr
+        from civ_mcp.lua.units import parse_combat_estimate
+
+        est = parse_combat_estimate([self.EST.format(relation="at_peace")], 7)
+        text = nr.narrate_combat_estimate(est)
+        assert "belongs to Russia, which you are at peace with" in text
+        assert "needs a declaration of war first" in text
+
+    def test_reply_warns_when_the_attacker_would_die(self):
+        from civ_mcp import narrate as nr
+        from civ_mcp.lua.units import parse_combat_estimate
+
+        line = "EST|UNIT_WARRIOR|5,3|17/100|1|Barbarians|war|UNIT_SWORDSMAN@4,3~hp:66~dd:13~da:70~r:0"
+        text = nr.narrate_combat_estimate(parse_combat_estimate([line], 3))
+        assert "est ~13 dmg, take ~70" in text
+        assert "WARNING: the estimated damage would kill your unit." in text
+
+    def test_refusals_and_bad_replies_are_reported(self):
+        from civ_mcp import narrate as nr
+        from civ_mcp.lua.units import parse_combat_estimate
+
+        est = parse_combat_estimate(["ERR:NOT_VISIBLE|(1,2) is not in view."], 7)
+        assert nr.narrate_combat_estimate(est) == "Error: NOT_VISIBLE|(1,2) is not in view."
+        assert parse_combat_estimate([], 7).error.startswith("NO_REPLY")
+        assert parse_combat_estimate(["EST|UNIT_X|oops"], 7).error.startswith("BAD_REPLY")
+
+
+class TestAttackTargetLine:
+    """The extra detail of a target's estimate, shared by the Units section
+    and get_combat_estimate."""
+
+    def test_walled_district_shows_wall_damage(self):
+        from civ_mcp.lua.units import _parse_attack_target
+        from civ_mcp.narrate import _format_attack_target
+
+        t = _parse_attack_target(
+            "DISTRICT_CITY_CENTER@15,16~hp:80~dd:12~da:30~r:0~kind:district~max:100"
+            "~city:Tula~wd:25~as:20~ds:28~md:+2 from Districts"
+        )
+        assert t.wall_damage == 25
+        assert _format_attack_target(t) == (
+            "    >> CAN ATTACK: DISTRICT_CITY_CENTER of Tula at (15,16) HP:80/100 — est ~12 dmg, "
+            "take ~30, ~25 to walls, strength 20 vs 28 (target's: +2 from Districts)"
+        )
+
+    def test_older_token_with_merged_modifiers_still_reads(self):
+        from civ_mcp.lua.units import _parse_attack_target
+        from civ_mcp.narrate import _format_attack_target
+
+        t = _parse_attack_target("UNIT_WARRIOR@4,5~hp:80~dd:30~da:20~r:0~m:hills +3,fortified +6")
+        assert t.modifiers == ["hills +3", "fortified +6"]
+        assert (t.attacker_strength, t.wall_damage) == (None, None)
+        assert _format_attack_target(t).endswith("take ~20 (hills +3, fortified +6)")
 
 
 class TestSharedBeliefHelpers:

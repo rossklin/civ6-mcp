@@ -18,6 +18,7 @@ from civ_mcp.lua.models import (
     AttackTarget,
     BuilderInfo,
     BuilderTask,
+    CombatEstimate,
     PromotionOption,
     ThreatInfo,
     UnitActionInfo,
@@ -624,7 +625,11 @@ def _parse_attack_target(token: str) -> AttackTarget:
     """Parse one target token from the units query into an AttackTarget.
 
     Formats (most-derived first):
-      new:   ``eName@tx,ty~hp:EHP~dd:N~da:N~r:0~kind:K~captures:NAME~class:C~m:mod1,mod2``
+      new:   ``eName@tx,ty~hp:EHP~dd:N~da:N~r:0~kind:K~wd:N~captures:NAME~class:C~as:N~ds:N~ma:mod1,mod2~md:mod3``
+             (built by ``attackTargetToken`` in attack_rules.lua: as/ds are
+             the attacker's/defender's strength in the fight, ma/md their
+             modifier texts, wd the damage to a district's walls; an older
+             ``~m:`` carries the modifiers of both sides in one list)
              dd/da are the engine's predicted damage to the defender/attacker
              (from CombatManager.SimulateAttackInto), carried verbatim.
              kind: attack (default) | capture (unescorted civilian — move
@@ -649,14 +654,33 @@ def _parse_attack_target(token: str) -> AttackTarget:
         tx, ty = int(coords[0]), int(coords[1])
         fields: dict[str, str] = {}
         mods: list[str] = []
+        att_mods: list[str] = []
+        def_mods: list[str] = []
         for part in rest:
             if ":" not in part:
                 continue
             k, _, v = part.partition(":")
             if k == "m":
                 mods = [m for m in v.split(",") if m]
+            elif k == "ma":
+                att_mods = [m for m in v.split(",") if m]
+            elif k == "md":
+                def_mods = [m for m in v.split(",") if m]
             else:
                 fields[k] = v
+        if att_mods or def_mods:
+            mods = att_mods + def_mods
+
+        def _opt_int(key: str) -> int | None:
+            raw = fields.get(key, "")
+            if not raw:
+                return None
+            try:
+                return int(float(raw))
+            except ValueError:
+                log.warning("bad %s in attack target %r", key, token)
+                return None
+
         hp = int(fields.get("hp", "0") or "0")
         dmg_def = int(fields.get("dd", "0") or "0")
         dmg_att = int(fields.get("da", "0") or "0")
@@ -671,6 +695,11 @@ def _parse_attack_target(token: str) -> AttackTarget:
             is_ranged=is_ranged,
             is_kill=dmg_def >= hp if hp > 0 else False,
             modifiers=mods,
+            attacker_modifiers=att_mods,
+            defender_modifiers=def_mods,
+            attacker_strength=_opt_int("as"),
+            defender_strength=_opt_int("ds"),
+            wall_damage=_opt_int("wd"),
             kind=fields.get("kind", "attack") or "attack",
             captures=fields.get("captures", "") or "",
             hp_max=int(fields.get("max", "0") or "0"),
@@ -1053,6 +1082,73 @@ def build_pathing_estimate_query(unit_id: int, target_x: int, target_y: int) -> 
     .replace("__MCP_TARGET_X_TAG__", str(target_x))
     .replace("__MCP_TARGET_Y_TAG__", str(target_y))
     .replace("__MCP_SENTINEL_TAG__", SENTINEL)
+    )
+
+
+def build_combat_estimate_query(unit_id: int, target_x: int, target_y: int) -> str:
+    """InGame context: the engine's combat estimate against any visible tile.
+
+    The Lua lives in ``combat_estimate.lua``. It runs the simulation behind
+    the attack targets of the Units section (``CombatManager.
+    SimulateAttackInto``) for one of our units against a tile of the caller's
+    choice, with no range, movement or war gate. It uses the shared attack
+    rules (``lua_attack_rules``), so the target and its estimate are the
+    token the Units section would list. Prints one ``EST|`` line or one
+    ``ERR:`` line; read the reply with :func:`parse_combat_estimate`.
+    """
+    return (
+        load_lua_template("combat_estimate.lua")
+        .replace("__LUA_ATTACK_RULES__", lua_attack_rules())
+        .replace("__UNIT_ID__", str(int(unit_id)))
+        .replace("__TARGET_X__", str(int(target_x)))
+        .replace("__TARGET_Y__", str(int(target_y)))
+        .replace("__MCP_SENTINEL_TAG__", SENTINEL)
+    )
+
+
+def parse_combat_estimate(lines: list[str], unit_id: int) -> CombatEstimate:
+    """Parse the reply of ``build_combat_estimate_query``.
+
+    ``EST|unit type|x,y|hp/max|distance|owner|relation|token`` gives the
+    estimate, with the token parsed like a target of the Units section. An
+    ``ERR:`` line, a malformed line or an empty reply gives a result with
+    ``error`` set. Trace lines (a lookup that failed in the Lua, which says
+    which and why) go to the log.
+    """
+    for line in lines:
+        if line.startswith("MCP_TRACE|"):
+            log.warning("combat estimate query: %s", line[len("MCP_TRACE|") :])
+        elif line.startswith("ERR:"):
+            return CombatEstimate(unit_id=unit_id, error=line[len("ERR:") :])
+        elif line.startswith("EST|"):
+            parts = line.split("|", 7)
+            try:
+                ax, ay = parts[2].split(",")
+                hp, hp_max = parts[3].split("/")
+                return CombatEstimate(
+                    unit_id=unit_id,
+                    attacker_type=parts[1],
+                    attacker_x=int(ax),
+                    attacker_y=int(ay),
+                    attacker_hp=int(float(hp)),
+                    attacker_max_hp=int(float(hp_max)),
+                    distance=int(float(parts[4])),
+                    target_owner=parts[5],
+                    relation=parts[6],
+                    target=_parse_attack_target(parts[7]),
+                )
+            except (ValueError, IndexError):
+                log.warning("combat estimate query: malformed line: %s", line)
+                return CombatEstimate(
+                    unit_id=unit_id,
+                    error="BAD_REPLY|The game's reply could not be read.",
+                )
+        else:
+            log.warning("combat estimate query: unexpected line: %s", line)
+    log.warning("combat estimate query returned no result")
+    return CombatEstimate(
+        unit_id=unit_id,
+        error="NO_REPLY|The game returned nothing for the combat estimate.",
     )
 
 # ── World watch: visibility and unit changes ────────────────────────────

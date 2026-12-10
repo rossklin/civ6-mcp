@@ -120,13 +120,18 @@ def narrate_overview(ov: lq.GameOverview) -> str:
 _RANK_NAMES = {1: "Recruit", 2: "Agent", 3: "Special Agent", 4: "Senior Agent"}
 
 
-def _format_attack_target(t: lq.AttackTarget) -> str:
+def _format_attack_target(t: lq.AttackTarget, label: str | None = None) -> str:
     """Format one attackable target with its combat estimate.
 
     Full detail: damage to defender, kill flag, counter-damage (melee only),
-    and key modifiers. Capture targets (unescorted civilians) render as a
-    move-onto instruction; theological targets are labelled as religious
-    combat. Legacy bare ``x,y`` targets (no estimate) render plain.
+    wall damage for a walled district, both sides' strength in the fight and
+    the modifiers, split by side when the token carries the split. Capture
+    targets (unescorted civilians) render as a move-onto instruction;
+    theological targets are labelled as religious combat. Legacy bare
+    ``x,y`` targets (no estimate) render plain.
+
+    ``label`` replaces the default CAN ATTACK / THEOLOGICAL lead-in;
+    get_combat_estimate uses it for a target that may not be attackable now.
     """
     # Legacy bare target (only x,y populated, no unit_type/estimate)
     if not t.unit_type and t.est_damage_to_defender == 0 and t.hp == 0:
@@ -137,7 +142,8 @@ def _format_attack_target(t: lq.AttackTarget) -> str:
             parts.append(f" HP:{t.hp}")
         parts.append(" (move onto the tile)")
         return "".join(parts)
-    label = "THEOLOGICAL" if t.kind == "theological" else "CAN ATTACK"
+    if label is None:
+        label = "THEOLOGICAL" if t.kind == "theological" else "CAN ATTACK"
     is_district = t.kind == "district"
     name = t.unit_type
     if is_district and t.city:
@@ -161,9 +167,21 @@ def _format_attack_target(t: lq.AttackTarget) -> str:
             parts.append(" (ranged)")
         elif t.est_damage_to_attacker > 0:
             parts.append(f", take ~{t.est_damage_to_attacker}")
+    if is_district and t.wall_damage is not None:
+        # The preview gives the wall damage next to the district damage
+        parts.append(f", ~{t.wall_damage} to walls")
+    if t.attacker_strength is not None and t.defender_strength is not None:
+        parts.append(f", strength {t.attacker_strength} vs {t.defender_strength}")
     if t.captures:
         parts.append(f" [kill escort to capture {t.captures}]")
-    if t.modifiers:
+    if t.attacker_modifiers or t.defender_modifiers:
+        sides = []
+        if t.attacker_modifiers:
+            sides.append(f"yours: {', '.join(t.attacker_modifiers)}")
+        if t.defender_modifiers:
+            sides.append(f"target's: {', '.join(t.defender_modifiers)}")
+        parts.append(f" ({'; '.join(sides)})")
+    elif t.modifiers:
         parts.append(f" ({', '.join(t.modifiers)})")
     return "".join(parts)
 
@@ -491,21 +509,45 @@ def _append_builder_list(lines: list[str], builders: list[lq.BuilderInfo]) -> No
             )
 
 def narrate_combat_estimate(est: lq.CombatEstimate) -> str:
-    atk_type = "Ranged" if est.is_ranged else "Melee"
-    mods_str = ", ".join(est.modifiers) if est.modifiers else "none"
+    """The reply of get_combat_estimate.
+
+    The target line is the one the Units section shows for a target in
+    reach (``_format_attack_target``), led by ESTIMATE since this target may
+    be out of reach.
+    """
+    if est.error or est.target is None:
+        return f"Error: {est.error or 'NO_REPLY|no estimate'}"
+    t = est.target
     lines = [
-        f"Combat Estimate ({atk_type}):",
-        f"  {est.attacker_type} (CS:{est.attacker_cs}, HP:{est.attacker_hp}) vs "
-        f"{est.defender_type} (CS:{est.defender_cs}, HP:{est.defender_hp})",
-        f"  Modifiers: {mods_str}",
-        f"  Est damage to defender: ~{est.est_damage_to_defender}",
+        f"Combat estimate for your {est.attacker_type} [id:{est.unit_id}] at "
+        f"({est.attacker_x},{est.attacker_y}), HP {est.attacker_hp}/{est.attacker_max_hp}, "
+        f"against ({t.x},{t.y}) at distance {est.distance}:",
+        _format_attack_target(t, label="ESTIMATE"),
     ]
-    if not est.is_ranged:
-        lines.append(f"  Est damage to attacker: ~{est.est_damage_to_attacker}")
-    if est.est_damage_to_defender >= est.defender_hp:
-        lines.append("  -> LIKELY KILL")
-    elif not est.is_ranged and est.est_damage_to_attacker >= est.attacker_hp:
-        lines.append("  -> WARNING: attacker likely dies!")
+    if (
+        not t.is_ranged
+        and est.attacker_hp > 0
+        and t.est_damage_to_attacker >= est.attacker_hp
+    ):
+        lines.append("  WARNING: the estimated damage would kill your unit.")
+    if est.relation == "at_peace":
+        lines.append(
+            f"  The target belongs to {est.target_owner}, which you are at peace "
+            "with: this attack needs a declaration of war first."
+        )
+    elif est.relation == "theological":
+        lines.append(
+            f"  The target belongs to {est.target_owner}. Theological combat needs no war."
+        )
+    else:
+        lines.append(f"  The target belongs to {est.target_owner}.")
+    lines.append(
+        f"  The estimate is for an attack from ({est.attacker_x},{est.attacker_y}), "
+        "with both units as they are now. Whether the unit can reach or see the "
+        "target is not checked, and modifiers that depend on position or on the "
+        "turn (terrain, river, flanking and support, fortification, HP) can "
+        "differ when the attack is made."
+    )
     return "\n".join(lines)
 
 def narrate_strategic_map(data: lq.StrategicMapData) -> str:

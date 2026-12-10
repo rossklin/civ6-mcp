@@ -34,7 +34,11 @@ from civ_mcp.game_state import GameState
 from civ_mcp.handoff import HandoffConfig, HandoffKeeper, TurnOwnership
 from civ_mcp.logger import GameLogger
 from civ_mcp.lua._helpers import FreeText
-from civ_mcp.lua.units import build_pathing_estimate_query
+from civ_mcp.lua.units import (
+    build_combat_estimate_query,
+    build_pathing_estimate_query,
+    parse_combat_estimate,
+)
 from civ_mcp.map_capture import MapCapture
 from civ_mcp.command_executor import (
     ParamError as _ParamError,
@@ -3370,6 +3374,48 @@ async def get_pathing_estimate(
     return await _logged(
         ctx,
         "get_pathing_estimate",
+        {"unit_id": unit_id, "target_x": target_x, "target_y": target_y},
+        _run,
+    )
+
+@seat_tool(annotations={"readOnlyHint": True})
+async def get_combat_estimate(
+    ctx: Context, unit_id: int, target_x: int, target_y: int
+) -> str:
+    """Estimate the outcome of one of your units attacking a tile.
+
+    Uses the game's own combat preview, like the CAN ATTACK lines of the
+    Units section, but for any tile you can currently see: the target may be
+    out of range, out of movement reach, or owned by a player you are at
+    peace with. Nothing is ordered.
+
+    The target is what the unit would fight on that tile: a defensible
+    district (city center, encampment), else the military unit, or for a
+    religious attacker the religious unit there.
+
+    Args:
+        unit_id: The attacking unit's ID — the [id:N] value from the Units
+            section of get_full_game_state
+        target_x: Target tile X coordinate
+        target_y: Target tile Y coordinate
+
+    Returns the same line the Units section shows for a target: expected
+    damage to both sides, each side's strength and the modifiers applied. It
+    does not say whether the unit can reach or see the target. The estimate
+    is made from the unit's current position, so position-dependent
+    modifiers can change once it has moved.
+    """
+    gs = _get_game(ctx)
+
+    async def _run():
+        lines: list[str] = await gs.conn.execute_write(
+            build_combat_estimate_query(unit_id, target_x, target_y)
+        )
+        return nr.narrate_combat_estimate(parse_combat_estimate(lines, unit_id))
+
+    return await _logged(
+        ctx,
+        "get_combat_estimate",
         {"unit_id": unit_id, "target_x": target_x, "target_y": target_y},
         _run,
     )

@@ -33,6 +33,7 @@ _DELIBERATE_SCAN = frozenset(
         "get_wonder_advisor",
         "get_purchasable_tiles",
         "get_pathing_estimate",
+        "get_combat_estimate",
     }
 )
 
