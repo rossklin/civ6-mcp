@@ -80,12 +80,10 @@ from civ_mcp.lua.economy import (  # noqa: F401
     parse_trade_routes_response,
 )
 from civ_mcp.lua.great_people import (  # noqa: F401
-    build_gp_advisor_query,
     build_great_people_query,
     build_patronize_great_person,
     build_recruit_great_person,
     build_reject_great_person,
-    parse_gp_advisor_response,
     parse_great_people_response,
 )
 from civ_mcp.lua.governance import (  # noqa: F401
@@ -108,31 +106,24 @@ from civ_mcp.lua.governance import (  # noqa: F401
 )
 from civ_mcp.lua.map import (  # noqa: F401
     build_describe_tiles_query,
-    build_district_advisor_query,
     build_map_query,
     build_empire_resources_query,
     build_found_city,
-    build_global_settle_scan,
     build_ownership_delta,
     build_purchasable_tiles_query,
     build_purchase_tile,
-    build_settle_advisor_query,
     build_static_map_dump,
     build_stockpile_query,
     build_strategic_map_query,
     build_verify_city_at,
-    build_wonder_advisor_query,
     parse_described_tiles,
-    parse_district_advisor_response,
     parse_empire_resources_response,
     parse_ownership_delta,
     parse_purchasable_tiles_response,
-    parse_settle_advisor_response,
     parse_static_map_dump,
     parse_stockpile_response,
     parse_strategic_map_response,
     parse_verify_city_at,
-    parse_wonder_advisor_response,
 )
 
 # Re-export all models

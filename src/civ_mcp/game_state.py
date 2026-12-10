@@ -578,11 +578,7 @@ class GameState:
         if result.startswith("Error: CANNOT_FOUND") or result.startswith(
             "Error: FOUND_FAILED"
         ):
-            try:
-                advisor_result = await self.get_settle_advisor(unit_id)
-                result += "\n\n" + advisor_result
-            except Exception as e:
-                log.debug("Settle advisor failed: %s", e)
+            result += "\n\n Use map tacks to check settle candidates."
         return result
 
     async def _describe_new_city(self, city_id: int) -> str:
@@ -602,27 +598,6 @@ class GameState:
             log.warning("Found city: no details returned for city %s", city_id)
             return "\nNew city: details could not be read"
         return "\nNew city:\n" + body
-
-    async def get_settle_advisor(self, unit_id: int) -> str:
-        lua = lq.build_settle_advisor_query(unit_id)
-        lines = await self.conn.execute_read(lua)
-        candidates = lq.parse_settle_advisor_response(lines)
-        if candidates:
-            return narrate_settle_candidates(candidates)
-        # Auto-fallback to global scan when no local candidates
-        try:
-            global_candidates = await self.get_global_settle_scan()
-            if global_candidates:
-                header = "No valid settle locations within 5 tiles. Best sites on revealed map:\n"
-                return header + narrate_settle_candidates(global_candidates[:5])
-        except Exception:
-            log.debug("Global settle fallback failed", exc_info=True)
-        return "No valid settle locations found within 5 tiles or on revealed map."
-
-    async def get_global_settle_scan(self) -> list[lq.SettleCandidate]:
-        lua = lq.build_global_settle_scan()
-        lines = await self.conn.execute_read(lua)
-        return lq.parse_settle_advisor_response(lines)
 
     async def unit_action(
         self,
@@ -724,20 +699,7 @@ class GameState:
                 else:
                     hint = ""
                     if itype == "DISTRICT":
-                        hint = f" Tried ({target_x},{target_y})."
-                        try:
-                            placements = await self.get_district_advisor(
-                                city_id, item_name
-                            )
-                            if isinstance(placements, list) and placements:
-                                alts = ", ".join(
-                                    f"({p.x},{p.y}) Adj +{p.total_adjacency}"
-                                    for p in placements[:5]
-                                )
-                                hint += f" Valid tiles: {alts}."
-                        except Exception:
-                            pass
-                        hint += " Use place_map_tack to check a tile."
+                        hint = f" Tried ({target_x},{target_y}). Use place_map_tack to check a tile."
                     elif itype == "BUILDING":
                         # Check if Lua reported pillaged districts
                         pillaged_dists = ""
@@ -1547,26 +1509,6 @@ class GameState:
                 f"advisors rank placements, not iterate through options.",
             )
         return None, None
-
-    async def get_district_advisor(
-        self, city_id: int, district_type: str
-    ) -> list[lq.DistrictPlacement] | str:
-        """Returns placements list, or an error string if placement is impossible."""
-        hard_err, soft_warn = self._advisor_budget_check()
-        if hard_err:
-            return hard_err
-        lua = lq.build_district_advisor_query(city_id, district_type)
-        lines = await self.conn.execute_write(lua)
-        # Check for error bail lines (parser only looks for DPLOT| and silently
-        # discards errors, losing the actual reason for failure)
-        for line in lines:
-            if line.startswith("ERR:"):
-                return line  # propagate the specific error to the agent
-        # Warning only attaches to the success path — error-string returns
-        # bypass the server wrapper's narration branch and would otherwise
-        # leave a stale warning for the next advisor call.
-        self._advisor_budget_warning = soft_warn
-        return lq.parse_district_advisor_response(lines)
 
     # ------------------------------------------------------------------
     # Tile purchase methods (InGame context)

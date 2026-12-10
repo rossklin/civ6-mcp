@@ -901,63 +901,6 @@ def narrate_dedications(status: lq.DedicationStatus) -> str:
         lines.append("\nNo dedications available or required.")
     return "\n".join(lines)
 
-
-def narrate_district_advisor(
-    placements: list[lq.DistrictPlacement], district_type: str
-) -> str:
-    if not placements:
-        return f"No valid placement tiles for {district_type}."
-    lines = [f"{district_type} placement options ({len(placements)} tiles):"]
-    for i, p in enumerate(placements, 1):
-        adj_parts = [f"{v} {k}" for k, v in p.adjacency.items()]
-        adj_str = ", ".join(adj_parts) if adj_parts else "no adjacency"
-        lines.append(
-            f"  #{i} ({p.x},{p.y}) Adj: +{p.total_adjacency} ({adj_str}) — {p.terrain_desc}"
-        )
-    return "\n".join(lines)
-
-
-def narrate_wonder_advisor(
-    placements: list[lq.WonderPlacement], wonder_name: str
-) -> str:
-    if not placements:
-        return f"No valid placement tiles for {wonder_name} in this city."
-    short_name = wonder_name.replace("BUILDING_", "").replace("_", " ").title()
-    lines = [f"{wonder_name} placement options ({len(placements)} tiles):"]
-    for i, p in enumerate(placements, 1):
-        # Build terrain description
-        terrain = p.terrain.replace("TERRAIN_", "").replace("_", " ").lower()
-        feat = ""
-        if p.feature != "none":
-            feat = " " + p.feature.replace("FEATURE_", "").replace("_", " ").lower()
-        tags = []
-        if p.has_river:
-            tags.append("river")
-        if p.is_coastal:
-            tags.append("coastal")
-        tag_str = f" [{', '.join(tags)}]" if tags else ""
-        warn_parts = []
-        if p.improvement != "none":
-            imp = p.improvement.replace("IMPROVEMENT_", "").replace("_", " ").lower()
-            warn_parts.append(f"⚠ REMOVES {imp}")
-        if p.resource != "none":
-            res = p.resource.replace("RESOURCE_", "").replace("_", " ").lower()
-            warn_parts.append(f"⚠ DISPLACES {res}")
-        warn_str = f" — {', '.join(warn_parts)}" if warn_parts else ""
-        prefix = "!!" if warn_parts else "  "
-        lines.append(
-            f"{prefix} #{i} ({p.x},{p.y}) {terrain}{feat}{tag_str}"
-            f" — score:{p.displacement_score}{warn_str}"
-        )
-    best = placements[0]
-    lines.append(f"\nRecommended: ({best.x},{best.y}) — lowest displacement")
-    lines.append(
-        f'Use: set_city_production(city_id=<id>, item_type="BUILDING",'
-        f' item_name="{wonder_name}", target_x={best.x}, target_y={best.y})'
-    )
-    return "\n".join(lines)
-
-
 def narrate_purchasable_tiles(tiles: list[lq.PurchasableTile]) -> str:
     if not tiles:
         return "No purchasable tiles."
@@ -994,36 +937,6 @@ def narrate_great_people(gp: list[lq.GreatPersonInfo]) -> str:
         entry += f"\n    (individual_id: {g.individual_id})"
         lines.append(entry)
     return "\n".join(lines)
-
-
-def narrate_gp_advisor(result: lq.GPAdvisorResult) -> str:
-    district_short = (
-        result.target_district.replace("DISTRICT_", "").replace("_", " ").title()
-    )
-    class_short = (
-        result.gp_class.replace("GREAT_PERSON_CLASS_", "").replace("_", " ").title()
-    )
-    lines = [
-        f"Best activation cities for {result.gp_name} ({class_short} -> {district_short}):"
-    ]
-    if result.charges > 0:
-        lines[0] += f" [{result.charges} charge(s)]"
-    if not result.cities:
-        lines.append("  No cities with a completed matching district found.")
-        return "\n".join(lines)
-    # Sort: can_activate first, then by city_yield descending
-    ranked = sorted(result.cities, key=lambda c: (not c.can_activate, -c.city_yield))
-    for i, c in enumerate(ranked, 1):
-        status = "CAN ACTIVATE" if c.can_activate else f"needs move (dist {c.distance})"
-        yield_str = f", yield {c.city_yield}" if c.city_yield > 0 else ""
-        slots_str = ""
-        if c.slots_free >= 0:
-            slots_str = f", {c.slots_free}/{c.slots_total} great work slots free"
-        lines.append(
-            f"  {i}. {c.city_name} ({c.district_x},{c.district_y}) — {status}{yield_str}{slots_str}"
-        )
-    return "\n".join(lines)
-
 
 def narrate_religion_status(rs: lq.ReligionStatus) -> str:
     if not rs.cities and not rs.summary and not rs.religions and not rs.warnings:

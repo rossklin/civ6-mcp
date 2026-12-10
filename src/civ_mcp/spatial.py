@@ -28,9 +28,6 @@ _COORD_RE = re.compile(r"\((\d+),(\d+)\)")
 _DELIBERATE_SCAN = frozenset(
     {
         "get_map_area",
-        "get_settle_advisor",
-        "get_district_advisor",
-        "get_wonder_advisor",
         "get_purchasable_tiles",
         "get_pathing_estimate",
         "get_combat_estimate",
@@ -50,7 +47,6 @@ _DELIBERATE_ACTION = frozenset(
 _SURVEY = frozenset(
     {
         "get_strategic_map",
-        "get_global_settle_advisor",
         "get_empire_resources",
     }
 )
