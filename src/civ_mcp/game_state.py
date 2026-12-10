@@ -1932,17 +1932,11 @@ class GameState:
                             message=f"{ca.name} grew to population {ca.population}.",
                         )
                     )
-                if (
-                    cb.currently_building != "nothing"
-                    and ca.currently_building != cb.currently_building
-                ):
-                    events.append(
-                        lq.TurnEvent(
-                            priority=2,
-                            category="city",
-                            message=f"{ca.name} finished building {cb.currently_building}. Now: {ca.currently_building}.",
-                        )
-                    )
+                # Completed production is not reported here. A changed queue
+                # item does not prove it: the engine also drops an item
+                # without finishing it (an enemy unit on a district under
+                # construction). The feedback log reports real completions
+                # from the engine's own event (effect_log.lua, kind P).
 
         for cid, ca in after.cities.items():
             if cid not in before.cities:

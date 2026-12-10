@@ -133,6 +133,39 @@ def test_rollover_leaves_out_what_the_report_covers_elsewhere():
     assert len(lq.format_effects(effects)) == 8
 
 
+def test_completed_production_is_reported_under_a_command_and_at_rollover():
+    """Line shape from the live T54 -> T55 rollover."""
+    _, effects = lq.parse_effect_log(
+        [
+            "FX|9|55|P|-1|-1|Adab completed production of DISTRICT_HOLY_SITE||",
+            "FX_SEQ|9",
+        ]
+    )
+    expected = ["Adab completed production of DISTRICT_HOLY_SITE"]
+    assert lq.format_effects(effects) == expected
+    assert lq.format_effects(effects, rollover=True) == expected
+
+
+def test_snapshot_diff_does_not_claim_completed_production():
+    """Seen live at T55: an enemy unit stepped on a district under
+    construction and the engine emptied the city's queue without finishing
+    it. A changed queue item is not a completion; the feedback log reports
+    those."""
+    from civ_mcp.game_state import GameState
+
+    def snap(building: str) -> lq.TurnSnapshot:
+        city = lq.CitySnapshot(
+            city_id=1, name="Sippar", population=6, currently_building=building
+        )
+        return lq.TurnSnapshot(
+            turn=55, units={}, cities={1: city}, current_research="None",
+            current_civic="None",
+        )
+
+    events = GameState._diff_snapshots(snap("DISTRICT_ENCAMPMENT"), snap("nothing"))
+    assert events == []
+
+
 def test_notifications_section_shows_the_summary_of_news_only():
     from civ_mcp.narrate import narrate_notifications
 

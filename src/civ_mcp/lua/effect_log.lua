@@ -15,6 +15,10 @@
 --                                  Faith in plunder from your pillaging.")
 --   F  Events.WorldTextMessage   - the text floating over a tile ("+40 Gold",
 --                                  "-36", "+1 New Population")
+-- A fourth listener records something the game shows a human only through
+-- the city banner and the "Choose Production" notification:
+--   P  Events.CityProductionCompleted - a city finished a unit, building,
+--                                       district or project
 -- The listeners append to the persistent global __MCP_fx with a monotonic
 -- sequence number. Callers remember the last sequence they saw and ask for
 -- what is newer. A save load recycles the Lua state, so every call installs
@@ -31,15 +35,17 @@
 --          worded for whoever is local ("Your Warrior attacked an enemy
 --          Warrior"), so another player's popup would read backwards.
 --       F  floating text on a tile the seat could see when it appeared
+--       P  production completed in one of the seat's own cities
 --
 -- Emits  FX_SEQ|<last sequence>
 --        FX|seq|turn|kind|x|y|text|a|b      (x,y are -1 unless kind is F)
 --           N: a = notification type name, b = summary text
 --           F: a = the units on the tile, e.g. "your Warrior, Cree Scout"
+--           P: text = "Sippar completed production of DISTRICT_ENCAMPMENT"
 
 -- Raise this when the listeners change: a game that still has the old ones
 -- installed then replaces them on the next call.
-local FX_VERSION = 3
+local FX_VERSION = 4
 local FX_CAP = 300
 
 if __MCP_fx == nil or __MCP_fx.version ~= FX_VERSION then
@@ -176,6 +182,44 @@ if __MCP_fx == nil or __MCP_fx.version ~= FX_VERSION then
         push({ kind = "F", x = x, y = y, text = clean(text), target = targetID, vis = vis, units = units })
     end)
 
+    -- A city finished what it was producing. This is the only reliable
+    -- sign of it: a queue that changed proves nothing, because the engine
+    -- also empties the queue without finishing the item (live-verified T55:
+    -- an enemy unit stepped on a district under construction; the queue was
+    -- emptied and this event did not fire, nor any other production event).
+    -- The event fires for every player's cities; the reader filters.
+    -- orderType 0, 1 and 2 were seen live, 3 is assumed. `canceled` was
+    -- false in every event seen.
+    local ORDER_ITEMS = {
+        [0] = { "Units", "UnitType" },
+        [1] = { "Buildings", "BuildingType" },
+        [2] = { "Districts", "DistrictType" },
+        [3] = { "Projects", "ProjectType" },
+    }
+    handlers.CityProductionCompleted = guarded("P", function(playerID, cityID, orderType, itemIndex, canceled)
+        -- The engine raises it twice for a district (seen live). A unit can
+        -- really be finished twice in a turn (two chops), so those all count.
+        if orderType ~= 0 then
+            local key = table.concat({
+                tostring(playerID), tostring(cityID), tostring(orderType),
+                tostring(itemIndex), tostring(Game.GetCurrentGameTurn()),
+            }, ":")
+            if __MCP_fx.lastProduction == key then return end
+            __MCP_fx.lastProduction = key
+        end
+        local item = "item " .. tostring(itemIndex) .. " (order type " .. tostring(orderType) .. ")"
+        local spec = ORDER_ITEMS[orderType]
+        local row = spec and GameInfo[spec[1]][itemIndex]
+        if row then item = row[spec[2]] end
+        local cityName = "city " .. tostring(cityID)
+        local player = Players[playerID]
+        local city = player and player:GetCities():FindID(cityID)
+        if city then cityName = Locale.Lookup(city:GetName()) end
+        local text = cityName .. " completed production of " .. item
+        if canceled then text = cityName .. ": production of " .. item .. " was canceled" end
+        push({ kind = "P", player = playerID, text = clean(text) })
+    end)
+
     for name, fn in pairs(handlers) do
         Events[name].Add(fn)
     end
@@ -211,7 +255,7 @@ if listing then
     for _, e in ipairs(fx.log) do
         if e.seq > since then
             local keep, x, y, a, b = false, -1, -1, e.a or "", e.b or ""
-            if e.kind == "N" or e.kind == "S" then
+            if e.kind == "N" or e.kind == "S" or e.kind == "P" then
                 keep = (e.player == me)
             elseif e.kind == "F" then
                 keep = (e.vis[me] == true) and (e.target == -1 or e.target == me)

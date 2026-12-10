@@ -159,7 +159,7 @@ Live-verified at T54 to T57 on the same day, after `city_attack` was moved to th
 - **An encampment.** It has no strike until its city has walls: with the district built and no walls, `GetMaxDamage(DISTRICT_OUTER)` was 0 and the command answered `NO_WALLS`. One turn after Sippar finished Ancient Walls the encampment was listed (`Sippar DISTRICT_ENCAMPMENT at (3,3), ranged strength 25`, two barbarian targets) and fired through `district_x`/`district_y` with the district object as the command target: 31 damage against an estimate of 27. The game's popup names the city, not the district ("Sippar bombarded ...").
 - **City centre and encampment fire separately**, one strike each per turn. A second order for the encampment, and one for the city centre at a target 3 tiles away, both answered `NO_TARGETS`.
 - **City-state and barbarian units are targets** like those of a major civ at war (a Nalanda Archer, a barbarian Man-At-Arms and Swordsman).
-- **An enemy unit on the tile stops a district under construction.** A barbarian stood on the encampment tile on the turn it was due; the district was not finished and the city's queue was emptied. The rollover report still said "finished building DISTRICT_ENCAMPMENT" (a bug in the report, not fixed).
+- **An enemy unit on the tile stops a district under construction.** A barbarian stood on the encampment tile on the turn it was due; the district was not finished and the city's queue was emptied. The rollover report still said "finished building DISTRICT_ENCAMPMENT", because it took any change of the queue item for a completion. Fixed on 2026-12-10, see "Completed city production" under "Game feedback".
 
 Not yet seen: a target out of line of sight (`NOT_A_TARGET`).
 
@@ -326,6 +326,26 @@ Details that the implementation depends on:
 Only one tribal village reward (population) was observed. Gold, units and boosts are expected to arrive the same way, because no Lua file in the install builds that text, but they are not yet seen.
 
 The capture of a civilian raises none of the three, so it is reported from the command result (`attack_unit`) on the capturing side. On the losing side the rollover report's snapshot diff calls the unit "killed".
+
+### Completed city production
+
+Verified at T53 to T55 on 2026-12-10 (Sumeria), with a probe listener added through `run_lua` in InGame.
+
+- **`Events.CityProductionCompleted(playerID, cityID, orderType, itemIndex, canceled, typeModifier)` fires when a city finishes an item.** `orderType` was 0 for a unit, 1 for a building and 2 for a district, with `itemIndex` the row index in `GameInfo.Units`, `Buildings` or `Districts`. 3 for a project is assumed; no project finished during the test. `canceled` was false in every event.
+- **It fires twice for a district** and once for a unit or a building.
+- **It fires for every player's cities**, whoever is the local player (Russia, Inca and a city-state were seen from the Sumerian seat).
+- **A dropped item raises nothing.** Sippar had an Encampment under construction at (3,3). A barbarian Swordsman moved onto the tile (it captured a Builder standing there). At the start of Sippar's next turn `DistrictBuildProgressChanged` reported the progress going from 29 to 58 percent, and then the queue was empty. No `CityProductionCompleted`, `CityProductionChanged`, `CityProductionQueueChanged` or `DistrictRemovedFromMap` followed. The district stays on the map, incomplete.
+
+So a changed queue item does not prove a completion, and the event is the only reliable sign of one. `effect_log.lua` records it as kind `P` ("Sippar completed production of DISTRICT_ENCAMPMENT"), drops the repeat for a district, and the reader shows a seat its own cities' entries. The line appears under the command that completed the item (a chop or harvest) or in the rollover report. The snapshot diff (`GameState._diff_snapshots`) no longer reports production.
+
+Not reported: the first turn after a save load. A seat's first read of the log only marks its place, and the reload reset clears that place, so what completed at that turn start is skipped. That turn has no rollover report either.
+
+Live-verified at T55 to T57 on the same day, through `get_full_game_state` and `execute_commands` after a server restart:
+
+- **Rollover report.** The T55 to T56 report listed "Uruk completed production of UNIT_WARRIOR", the same for Sippar and Ur, and "Lagash completed production of BUILDING_LIGHTHOUSE". Cities that finished nothing had no line.
+- **A chop.** `UNITOPERATION_REMOVE_FEATURE` on a forest gave "+35 Production at (6,3)" and "Adab completed production of UNIT_CATAPULT" under the command, and the Catapult was listed under "New unit:".
+
+Not yet seen: a project, a completed district through the new listener (the duplicate was only seen with the probe), and `canceled` being true.
 
 ## Handoff: only the local player is human
 

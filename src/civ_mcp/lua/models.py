@@ -269,8 +269,9 @@ class AttackOutcome:
 class GameEffect:
     """One piece of feedback the game showed, read from effect_log.lua.
 
-    ``kind`` is ``N`` (notification), ``S`` (auto-closing popup) or ``F``
-    (text floating over a tile).
+    ``kind`` is ``N`` (notification), ``S`` (auto-closing popup), ``F``
+    (text floating over a tile) or ``P`` (a city completed its production,
+    which the log words itself).
     """
 
     seq: int  # monotonic sequence assigned by the listener

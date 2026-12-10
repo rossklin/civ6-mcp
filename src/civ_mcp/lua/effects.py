@@ -1,8 +1,9 @@
 """Game feedback domain — the notifications, popups and floating text the
 game shows after an action.
 
-``effect_log.lua`` installs listeners for the three engine events and keeps
-what they report in a log inside the game. This module builds the query that
+``effect_log.lua`` installs listeners for the three engine events, and for
+completed city production, and keeps what they report in a log inside the
+game. This module builds the query that
 reads the log, parses the answer and turns an entry into a line of text.
 :mod:`civ_mcp.effect_feed` tracks, per seat, what has already been reported.
 """
@@ -125,7 +126,7 @@ def format_effect(effect: GameEffect) -> str | None:
         if effect.summary and effect.summary != effect.text:
             return f"Notification: {effect.text} - {effect.summary}"
         return f"Notification: {effect.text}"
-    if effect.kind == "S":
+    if effect.kind in ("S", "P"):
         return effect.text or None
     if effect.kind == "F":
         if not effect.text:
