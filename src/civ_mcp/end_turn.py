@@ -899,15 +899,6 @@ async def execute_end_turn(
     and the turn is not ended.  With ``force`` the turn is ended anyway as
     long as the game allows it.
     """
-    # 0a. Run aborted due to save scumming — refuse to advance
-    if gs._run_aborted:
-        return (
-            "RUN ABORTED — save scumming threshold exceeded. "
-            "This benchmark run has been invalidated because the agent "
-            "loaded saves across too many distinct turns. Benchmark runs "
-            "must play forward from a single starting save. No further "
-            "actions will be processed."
-        )
 
     # 0. Game-over check — don't try to advance a finished game
     gameover = await gs.check_game_over()
@@ -1912,12 +1903,6 @@ async def execute_end_turn(
                 f'Use load_game_save("{latest_autosave}") to recover.'
             )
     if turn_after is not None:
-        # Reset per-turn counters only on TRUE advance. Blocker turns have
-        # turn_after == turn_before, so the counter must NOT reset — this
-        # prevents the agent from advisor-spamming between blocker retries
-        # within a single game turn.
-        if turn_after > gs._high_water_turn:
-            gs._advisor_calls_this_turn = 0
         gs._high_water_turn = max(gs._high_water_turn, turn_after)
 
     # Seated (handoff) mode: the agent has handed the human slot on, but the

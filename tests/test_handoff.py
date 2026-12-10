@@ -410,7 +410,7 @@ def _fake_seat(player_id: int, pending=None):
 
 def _fake_gs():
     return types.SimpleNamespace(
-        conn=object(), _high_water_turn=0, _advisor_calls_this_turn=99
+        conn=object(), _high_water_turn=0
     )
 
 
@@ -437,15 +437,6 @@ class TestWaitForTurn:
         result = self._run(_fake_gs(), _fake_seat(1), timeout_seconds=1)
         assert "Your turn" in result
         assert "turn 9" in result
-
-    def test_new_turn_resets_the_advisor_budget(self, monkeypatch):
-        """execute_end_turn cannot reset it for a seat: the turn counter does
-        not move when a seat ends its turn mid-round."""
-        monkeypatch.setattr(handoff, "get_ownership", self._owner(1))
-        gs = _fake_gs()
-        self._run(gs, _fake_seat(1), timeout_seconds=1)
-        assert gs._advisor_calls_this_turn == 0
-        assert gs._high_water_turn == 9
 
     def test_times_out_with_status_not_an_error(self, monkeypatch):
         monkeypatch.setattr(handoff, "get_ownership", self._owner(0))

@@ -710,7 +710,6 @@ async def wait_for_turn(
     # execute_end_turn cannot do for a seat (the turn counter does not move
     # when a seat ends its turn mid-round).
     if own.turn is not None and own.turn > gs._high_water_turn:
-        gs._advisor_calls_this_turn = 0
         gs._high_water_turn = own.turn
 
     # The deferred post-turn report is delivered by get_full_game_state (see

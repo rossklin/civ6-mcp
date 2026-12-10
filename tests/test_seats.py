@@ -89,8 +89,6 @@ class TestResetAfterSaveLoad:
         gs._last_game_over = object()
         gs._high_water_turn = 33
         gs._diary_written_turn = 33
-        gs._advisor_calls_this_turn = 7
-        gs._advisor_budget_warning = "slow down"
         gs._diplo_state_watch = {0: "DENOUNCED"}
         gs._diplo_watch_seeded = True
         gs._diplo_auto_notes = ["WAR"]

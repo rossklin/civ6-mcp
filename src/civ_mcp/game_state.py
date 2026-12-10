@@ -109,14 +109,6 @@ class GameState:
         # (ts, turn, save_name) for each successful save load — used to detect
         # save scumming in _check_save_scumming(). Bounded to last 50 entries.
         self._save_load_history: list[tuple[float, int, str]] = []
-        self._run_aborted: bool = False  # set when save scumming threshold is exceeded
-        # Per-turn advisor call budget — prevents compulsive advisor loops
-        # (e.g. Gemini Pro's 1,567 get_wonder_advisor calls in a single turn).
-        # Reset in execute_end_turn on successful turn advance.
-        self._advisor_calls_this_turn: int = 0
-        # One-shot warning from the most recent advisor call, consumed and
-        # cleared by the server wrapper.
-        self._advisor_budget_warning: str | None = None
         # Informational notes from auto-resolved diplomacy (e.g. war
         # declarations) stashed during end_turn, drained into the turn
         # report by build_post_turn_report.  Proposal sessions and pending
@@ -165,8 +157,6 @@ class GameState:
         # end_turn would report as a wrong save.
         self._high_water_turn = 0
         self._diary_written_turn = None
-        self._advisor_calls_this_turn = 0
-        self._advisor_budget_warning = None
         # Diplomatic-state watch: a civ this seat had met, or a war it was
         # in, may be undone. The next query adopts the loaded state silently.
         self._diplo_state_watch = {}
@@ -206,9 +196,6 @@ class GameState:
                     self._diary_written_turn = None
                     self._last_game_over = None
                     self._save_load_history = []
-                    self._run_aborted = False
-                    self._advisor_calls_this_turn = 0
-                    self._advisor_budget_warning = None
                 self._game_identity = new_id
                 return self._game_identity
         return ("unknown", 0)
@@ -1469,46 +1456,6 @@ class GameState:
         lua = lq.build_choose_dedication(dedication_index)
         lines = await self.conn.execute_write(lua)
         return _action_result(lines)
-
-    # ------------------------------------------------------------------
-    # District / wonder advisor (with per-turn budget)
-    # ------------------------------------------------------------------
-
-    # Pathological loops (Gemini Pro's 1,567 calls in one turn) motivate a
-    # per-turn budget. Opus averages 2-4 advisor calls/turn so 20 leaves
-    # 5x headroom for legitimate exploration.
-    ADVISOR_BUDGET_SOFT = 10
-    ADVISOR_BUDGET_HARD = 20
-
-    def _advisor_budget_check(self) -> tuple[str | None, str | None]:
-        """Check advisor budget. Returns (hard_error, soft_warning).
-
-        - hard_error: short-circuit string if budget exceeded (caller returns it)
-        - soft_warning: string to prepend to the result, or None
-        """
-        # Increment unconditionally — the hard-cap path stays sticky until
-        # the end-of-turn reset, and reporting the true call count is more
-        # honest for logs and telemetry.
-        self._advisor_calls_this_turn += 1
-        n = self._advisor_calls_this_turn
-        if n > self.ADVISOR_BUDGET_HARD:
-            return (
-                f"ERR:ADVISOR_BUDGET_EXCEEDED|You have made {n} advisor calls "
-                f"this turn (limit {self.ADVISOR_BUDGET_HARD}). The advisors "
-                f"rank placements; they are not for brute-forcing every "
-                f"wonder or district. Make a decision with the information "
-                f"you already have, skip this step, or end your turn. Budget "
-                f"resets next turn.",
-                None,
-            )
-        if n >= self.ADVISOR_BUDGET_SOFT:
-            return (
-                None,
-                f"ADVISOR BUDGET WARNING: {n}/{self.ADVISOR_BUDGET_HARD} "
-                f"advisor calls this turn. Consolidate your queries — the "
-                f"advisors rank placements, not iterate through options.",
-            )
-        return None, None
 
     # ------------------------------------------------------------------
     # Tile purchase methods (InGame context)
