@@ -38,6 +38,11 @@ def narrate_full_state(
         parts.append("\n## Units\n")
         parts.append(nr.narrate_units(state.units, None, state.trade_routes))
 
+    # ── City and District Strikes ──────────────────────────────────
+    if state.district_strikes:
+        parts.append("\n## City and District Strikes\n")
+        parts.append(nr.narrate_district_strikes(state.district_strikes))
+
     # ── Foreign Units ──────────────────────────────────────────────
     if foreign_units is not None:
         parts.append("\n## Foreign Units")

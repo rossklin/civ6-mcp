@@ -186,6 +186,34 @@ def _format_attack_target(t: lq.AttackTarget, label: str | None = None) -> str:
     return "".join(parts)
 
 
+def narrate_district_strikes(strikes: list[lq.DistrictStrike]) -> str:
+    """The "City and District Strikes" section of the game state.
+
+    One block per city center or encampment that can fire now: where it is,
+    the ``city_attack`` params that fire it, and its targets in the format
+    of the Units section (``_format_attack_target``).
+    """
+    lines = [
+        "City centers and encampments that can fire their ranged strike this"
+        " turn (one strike each per turn, only at military units). Fire with"
+        " city_attack."
+    ]
+    for s in strikes:
+        if s.is_city_center:
+            name = f"{s.city_name} city center"
+            params = f"city_id {s.city_id}"
+        else:
+            name = f"{s.city_name} {s.district_type}"
+            params = f"city_id {s.city_id}, district_x {s.x}, district_y {s.y}"
+        lines.append(
+            f"  {name} at ({s.x},{s.y}), ranged strength {s.strength}"
+            f" — city_attack with {params} and the target's target_x, target_y"
+        )
+        for t in s.targets:
+            lines.append(_format_attack_target(t, label="CAN STRIKE"))
+    return "\n".join(lines)
+
+
 def narrate_spies(spies: list[lq.SpyInfo]) -> str:
     if not spies:
         return "No spies available yet."

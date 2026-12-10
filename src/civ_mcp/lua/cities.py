@@ -11,6 +11,7 @@ from civ_mcp.lua._helpers import (
     _int,
     _lua_get_city,
     load_lua_template,
+    lua_attack_rules,
 )
 from civ_mcp.lua.models import CitySnapshot
 
@@ -38,74 +39,38 @@ def build_cities_query(only_city_ids: list[int] | None = None) -> str:
     )
 
 
-def build_city_attack(city_id: int, target_x: int, target_y: int) -> str:
-    """InGame context: fire city ranged attack at a target tile."""
-    return f"""
-{_lua_get_city(city_id)}
-local cx, cy = pCity:GetX(), pCity:GetY()
-local dist = Map.GetPlotDistance(cx, cy, {target_x}, {target_y})
-local enemy = nil
-local pu = Map.GetUnitsAt({target_x}, {target_y})
-if pu then for other in pu:Units() do if other:GetOwner() ~= me then enemy = other end end end
-if not enemy then {_bail("ERR:NO_ENEMY|No hostile unit at target tile")} end
-local eInfo = GameInfo.Units[enemy:GetType()]
-local eName = eInfo and eInfo.UnitType or "UNKNOWN"
-local eHP = enemy:GetMaxDamage() - enemy:GetDamage()
-local params = {{}}
-params[CityCommandTypes.PARAM_X] = {target_x}
-params[CityCommandTypes.PARAM_Y] = {target_y}
--- Pre-checks for specific error messages
-local ccIdx = GameInfo.Districts["DISTRICT_CITY_CENTER"].Index
-local hasWalls = false
-for _, d in pCity:GetDistricts():Members() do
-    if d:GetType() == ccIdx then
-        local wHP = d:GetMaxDamage(DefenseTypes.DISTRICT_OUTER)
-        if wHP and wHP > 0 then hasWalls = true end
-        break
-    end
-end
-if not hasWalls then
-    {_bail("ERR:NO_WALLS|City has no walls — build Ancient Walls first")}
-end
-if dist > 2 then
-    {_bail_lua('"ERR:OUT_OF_RANGE|Target is " .. dist .. " tiles away (city attack range is 2)"')}
-end
--- Check if target is in the valid target list (covers LOS + already-fired)
-local validTargets = CityManager.GetCommandTargets(pCity, CityCommandTypes.RANGE_ATTACK)
-local targetPlotIdx = {target_y} * Map.GetGridSize() + {target_x}
-local inTargets = false
-if validTargets then
-    for _, tbl in pairs(validTargets) do
-        if type(tbl) == "table" then
-            for _, idx in ipairs(tbl) do
-                if idx == targetPlotIdx then inTargets = true; break end
-            end
-        end
-        if inTargets then break end
-    end
-end
-if not inTargets then
-    -- Distinguish already-fired from LOS: if NO targets at all, city already fired
-    local totalTargets = 0
-    if validTargets then
-        for _, tbl in pairs(validTargets) do
-            if type(tbl) == "table" then totalTargets = totalTargets + #tbl end
-        end
-    end
-    if totalTargets == 0 then
-        {_bail("ERR:ALREADY_FIRED|City already attacked this turn")}
-    else
-        {_bail_lua('"ERR:NO_LOS|Line of sight to (" .. {target_x} .. "," .. {target_y} .. ") is blocked from (" .. cx .. "," .. cy .. ")"')}
-    end
-end
-local canAttack = CityManager.CanStartCommand(pCity, CityCommandTypes.RANGE_ATTACK, true, params, false)
-if not canAttack then
-    {_bail("ERR:CANNOT_ATTACK|City cannot attack this target (unknown reason)")}
-end
-CityManager.RequestCommand(pCity, CityCommandTypes.RANGE_ATTACK, params)
-print("OK:CITY_RANGE_ATTACK|" .. Locale.Lookup(pCity:GetName()) .. " -> " .. eName .. "@{target_x},{target_y}|pre_hp:" .. eHP .. "/" .. enemy:GetMaxDamage())
-print("{SENTINEL}")
-"""
+def build_city_attack(
+    city_id: int,
+    target_x: int,
+    target_y: int,
+    district_x: int | None = None,
+    district_y: int | None = None,
+) -> str:
+    """InGame context: fire the ranged strike of a city center or encampment.
+
+    The Lua lives in ``city_attack.lua`` and uses the shared attack rules
+    (``lua_attack_rules``) that the "City and District Strikes" listing
+    (``district_strikes.lua``) uses, so what is listed is what can be fired
+    at: a hostile military unit in view on a tile the engine marks as a
+    target. Without ``district_x``/``district_y`` the city center fires; with
+    them, the city's defensible district (an encampment) on that tile.
+
+    Prints ``OK:CITY_RANGE_ATTACK|...|pre_hp:hp/max`` or one ``ERR:`` line.
+    """
+    if (district_x is None) != (district_y is None):
+        raise ValueError("district_x and district_y must be given together")
+    dx = "nil" if district_x is None else str(int(district_x))
+    dy = "nil" if district_y is None else str(int(district_y))
+    return (
+        load_lua_template("city_attack.lua")
+        .replace("__LUA_ATTACK_RULES__", lua_attack_rules())
+        .replace("__CITY_ID__", str(int(city_id)))
+        .replace("__DISTRICT_X__", dx)
+        .replace("__DISTRICT_Y__", dy)
+        .replace("__TARGET_X__", str(int(target_x)))
+        .replace("__TARGET_Y__", str(int(target_y)))
+        .replace("__MCP_SENTINEL_TAG__", SENTINEL)
+    )
 
 
 def build_resolve_city_capture(action: str) -> str:

@@ -32,6 +32,7 @@ _SECTIONS: list[tuple[str, str, bool]] = [
     # (section_name, attribute_name on FullGameState, uses_write_context)
     ("overview", "overview", True),
     ("units", "units", True),
+    ("district_strikes", "district_strikes", True),
     ("spies", "spies", True),
     ("own_abilities", "own_abilities", True),
     # No pending_deals section: AI-initiated deals toward the agent are

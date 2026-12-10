@@ -499,6 +499,27 @@ class CombatEstimate:
 
 
 @dataclass
+class DistrictStrike:
+    """A city center or encampment of ours that can fire its ranged strike now.
+
+    ``targets`` are the hostile military units it can hit, each the same
+    :class:`AttackTarget` the Units section lists, with the engine's
+    estimate for the strike. ``x``/``y`` is the district's tile, which the
+    ``city_attack`` command takes as ``district_x``/``district_y`` for a
+    district that is not the city center.
+    """
+
+    city_id: int
+    city_name: str
+    district_type: str
+    is_city_center: bool
+    x: int
+    y: int
+    strength: int = 0
+    targets: list[AttackTarget] = field(default_factory=list)
+
+
+@dataclass
 class SettleCandidate:
     """A candidate location for founding a city."""
 
@@ -1192,6 +1213,8 @@ class FullGameState:
 
     overview: GameOverview | None = None
     units: list[UnitInfo] = field(default_factory=list)
+    # Our city centers and encampments that can strike now, with targets
+    district_strikes: list[DistrictStrike] = field(default_factory=list)
     city_distances: list[str] = field(default_factory=list)
     spies: list[SpyInfo] = field(default_factory=list)
 

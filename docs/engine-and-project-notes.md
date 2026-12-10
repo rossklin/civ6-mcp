@@ -125,6 +125,35 @@ Since this change a target line also carries each side's strength in the fight (
 
 Not yet verified live: the tool as a whole, whether `SimulateAttackInto` gives a result for a target out of reach or at peace, the strength values, and the wall damage. How the preview's district damage and wall damage relate when a district has walls is not known; both are shown as the engine gives them.
 
+### City and district ranged strikes
+
+Added 2026-12-10. Read from the game's files; what was verified live is listed at the end of the section.
+
+What the game does (`WorldInput.lua` `CityRangeAttack` and `DistrictRangeAttack`, `UnitPanel.lua` `InspectPlot` and `OnUnitFlagPointerEntered`, `CityBannerManager.lua` `CanRangeAttack`):
+
+- **The command** is `CityCommandTypes.RANGE_ATTACK`. It is given to the city object for a city center and to the district object for an encampment. The target params use the `UnitOperationTypes.PARAM_X`/`PARAM_Y` keys.
+- **Can it fire**: `CityManager.CanStartCommand(cityOrDistrict, RANGE_ATTACK)` without a target decides whether the strike button is on the banner.
+- **Targets**: `CityManager.GetCommandTargets(cityOrDistrict, RANGE_ATTACK, {})` returns `CityCommandResults.PLOTS` (tiles in reach) and `MODIFIERS`; the plots whose modifier is `MODIFIER_IS_TARGET` hold a target.
+- **Estimate**: the preview simulates with a district object as the attacker and no combat type: `CombatManager.SimulateAttackInto(pDistrict:GetComponentID(), nil, x, y)`. For a city that is its city center district, `Players[owner]:GetDistricts():FindID(city:GetDistrictID())`.
+- **Strength shown**: `pDistrict:GetAttackStrength()` (`ReadDistrictData`).
+
+How the server uses it:
+
+- The helpers are at the end of `lua/attack_rules.lua` (`strikeProfile`, `strikeAttackers`, `strikeCanFire`, `strikeTargetPlots`, `classifyStrikeTile`). `district_strikes.lua` (the "City and District Strikes" section of `get_full_game_state`) and `city_attack.lua` (the command) both use them.
+- A strike target is a hostile military unit in view on a tile the engine marks. Districts, units standing in one, civilians, support units, religious units and traders are not targets.
+- `city_attack` takes optional `district_x`/`district_y` for an encampment. It sets the target under both the `UnitOperationTypes` and the `CityCommandTypes` param keys: the inline builder it replaced used the latter, and whether the two are the same value is not known.
+- When a district has no target at all, the command cannot tell "already fired" from "nothing in range": it reports `NO_WALLS` when the district has no outer defense, else `NO_TARGETS` naming both causes.
+- `district_strikes.lua` prints a trace line when the engine marks a tile on which we see no hostile military unit. If that shows up in the log, the target rule above is too narrow.
+
+Live-verified at T53 on 2026-12-10 (Sumeria at war with Russia), through `get_full_game_state` and `city_attack`, for a city center only:
+
+- **Listing.** Shuruppak (walls) listed a fortified Russian Scout at distance 2: `est ~48 dmg (ranged), strength 28 vs 16`, with the modifier texts of both sides. The section's strength (25, `GetAttackStrength`) is the base value; the 28 in the fight includes the difficulty bonus. Cities without walls or without a target were left out, and no trace line appeared.
+- **Strike.** The command fired: popup "Shuruppak bombarded an enemy Scout! (40 damage)" and a `-40` floater, against the estimate of 48.
+- **Refusals.** `NO_WALLS` (Lagash), `NO_TARGETS` (Uruk, 11 tiles away, and Shuruppak when ordered a second time), `NOT_MILITARY` (a Russian Apostle) and `NO_STRIKE_DISTRICT` (a Holy Site tile given as `district_x`/`district_y`).
+- **The follow-up read is stale.** `attack_followup_query.lua` (InGame) still gave the Scout 100/100 right after the strike, as the "Combat HP" section below describes for unit attacks. The damage is only correct in the `game:` lines.
+
+Not yet seen: an encampment (listing and command), a target out of line of sight (`NOT_A_TARGET`), and a kill.
+
 ### Religious units do not share a tile
 
 Verified at T54 on 2026-12-04, each time by sending the raw `MOVE_TO` and reading the position from GameCore.
@@ -191,7 +220,7 @@ Verified at T32 on 2026-12-07 (Zulu), by giving each order through `unit_action`
 
 Verified at T85 on 2026-12-02. `PlayersVisibility[me]:IsUnitVisible(unit)` is a function in InGame and nil in GameCore. The game's UI uses it together with tile visibility to decide whether to show a foreign unit (`MapSearchPanel.lua`, `WorldInput.lua`). In the test game it agreed with tile visibility for all 37 foreign units; no stealth unit was present, so the filtering of an unseen unit is not yet observed.
 
-The Foreign Units section (`foreign_units.lua`), the map lines (`tile_describe.lua`) and the city attack targets (`cities.lua`) use it. The GameCore queries cannot: the threat scan (`build_threat_scan_query`) still goes by tile visibility alone, and `world_watch.lua` relies on `world_watch.py` dropping tiles that the InGame describer shows no foreign unit on.
+The Foreign Units section (`foreign_units.lua`), the map lines (`tile_describe.lua`) and the shared attack rules (`attack_rules.lua`, so also the city and district strike targets) use it. The GameCore queries cannot: the threat scan (`build_threat_scan_query`) still goes by tile visibility alone, and `world_watch.lua` relies on `world_watch.py` dropping tiles that the InGame describer shows no foreign unit on.
 
 ### Player and city operations land asynchronously
 

@@ -34,6 +34,10 @@ from civ_mcp.lua.cities import (  # noqa: F401
     build_verify_production,
     parse_city_snapshot_response,
 )
+from civ_mcp.lua.district_strikes import (  # noqa: F401
+    build_district_strikes_query,
+    parse_district_strikes_response,
+)
 from civ_mcp.lua.diplomacy import (  # noqa: F401
     build_check_diplo_action_validity,
     build_check_proposal_eligibility,
@@ -145,6 +149,7 @@ from civ_mcp.lua.models import (  # noqa: F401
     CitySnapshot,
     CityStateInfo,
     CombatEstimate,
+    DistrictStrike,
     CongressProposal,
     CongressResolution,
     CongressVote,

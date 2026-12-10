@@ -463,8 +463,23 @@ class GameState:
             outcome_str = "Combat could not resolve, probably insufficient movement to reach the target."
         return result + "\n  Post-combat: " + outcome_str
 
-    async def city_attack(self, city_id: int, target_x: int, target_y: int) -> str:
-        lua = lq.build_city_attack(city_id, target_x, target_y)
+    async def city_attack(
+        self,
+        city_id: int,
+        target_x: int,
+        target_y: int,
+        district_x: int | None = None,
+        district_y: int | None = None,
+    ) -> str:
+        """Fire the ranged strike of a city center, or of the city's
+        encampment on (district_x, district_y)."""
+        if (district_x is None) != (district_y is None):
+            return (
+                "Error: BAD_PARAMS|Give both district_x and district_y (the"
+                " firing district's tile), or neither to fire from the city"
+                " center."
+            )
+        lua = lq.build_city_attack(city_id, target_x, target_y, district_x, district_y)
         lines = await self.conn.execute_write(lua)
         result = _action_result(lines)
         if result.startswith("CITY_RANGE_ATTACK"):

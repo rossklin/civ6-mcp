@@ -20,6 +20,19 @@
 -- combat_estimate.lua (the get_combat_estimate tool) uses them too, for a
 -- tile of the caller's choice.
 --
+-- The ranged strikes of our city centers and encampments follow the same
+-- pattern: district_strikes.lua (the listing) and city_attack.lua (the
+-- command) share the definitions at the end of this file:
+--
+--   strikeProfile()                how a district attacks
+--   strikeAttackers(me)            our districts that can have a strike
+--   strikeCanFire(attacker)        the engine's "can strike now"
+--   strikeTargetPlots(attacker)    the tiles the engine accepts as targets
+--   classifyStrikeTile(me, x, y)   what a strike engages on a tile
+--
+-- simulateAttack and attackTargetToken take a district as the attacker too:
+-- they only need its GetComponentID() and GetID().
+--
 -- Pass the local player as an argument instead of reading it here: the
 -- callers already hold it.
 
@@ -234,7 +247,10 @@ end
 
 -- The engine's combat estimate for `unit` attacking the tile:
 -- CombatManager.SimulateAttackInto, the call behind the UI's combat preview
--- (authoritative for damage, modifiers and combat type). Returns nil when
+-- (authoritative for damage, modifiers and combat type). `unit` is a unit,
+-- or the district object of a city center or encampment with strikeProfile()
+-- (the UI's city and district strike previews make the same call with the
+-- district's component id: UnitPanel.lua InspectPlot). Returns nil when
 -- the engine gives no result (busy or not a valid combat) or the call fails
 -- (a trace line says why), else a table:
 --   dd, da         estimated damage to the defender / to the attacker
@@ -308,7 +324,7 @@ local function simulateAttack(unit, profile, tx, ty)
         }
     end)
     if not ok then
-        attackRulesTrace("SimulateAttackInto failed for unit " .. tostring(unit:GetID()) .. " at " .. tx .. "," .. ty .. ": " .. tostring(err))
+        attackRulesTrace("SimulateAttackInto failed for attacker " .. tostring(unit:GetID()) .. " at " .. tx .. "," .. ty .. ": " .. tostring(err))
     end
     return result
 end
@@ -370,4 +386,137 @@ local function attackTargetToken(unit, profile, tile, tx, ty)
         if #sim.defMods > 0 then tok = tok .. "~md:" .. table.concat(sim.defMods, ",") end
     end
     return tok
+end
+
+-- ---------------------------------------------------------------------------
+-- Ranged strikes of our own city centers and encampments
+-- ---------------------------------------------------------------------------
+-- Read from the game's files (WorldInput.lua CityRangeAttack and
+-- DistrictRangeAttack, UnitPanel.lua InspectPlot, CityBannerManager.lua
+-- CanRangeAttack):
+--   * the command is CityCommandTypes.RANGE_ATTACK, given to the CITY for a
+--     city center and to the DISTRICT for any other district;
+--   * CityManager.CanStartCommand without a target says whether the strike
+--     button is shown;
+--   * CityManager.GetCommandTargets gives the tiles in reach (PLOTS) and
+--     marks the ones that hold a target (MODIFIERS);
+--   * the preview simulates with the district object as the attacker (the
+--     city center district for a city) and no combat type.
+
+-- The attack profile (see attackProfile) of a district that fires: no melee
+-- strength, so no capture, and no combat type, as in the UI's city and
+-- district strike previews.
+local function strikeProfile()
+    return {
+        entry = nil, cs = 0, rs = 0, bs = 0, range = 0,
+        isReligious = false, isAir = false, firesRanged = true,
+        combatType = nil,
+    }
+end
+
+-- Our districts that can have a ranged strike: the defensible ones (city
+-- center, encampment and its replacements - GameInfo HitPoints > 0), built
+-- or not. Whether one can fire now is strikeCanFire. Each entry:
+--   district      the district object (the attacker of the simulation)
+--   cmd           the object the command goes to: the city for a city
+--                 center, else the district
+--   city, cityId, cityName
+--                 the owning city; the name without the delimiters of the
+--                 callers' reply formats
+--   type          the DISTRICT_ type
+--   isCityCenter
+--   x, y          the district's tile
+local function strikeAttackers(me)
+    local out = {}
+    local pDistricts = Players[me]:GetDistricts()
+    for _, city in Players[me]:GetCities():Members() do
+        local cityName = "?"
+        local nameKey = city:GetName()
+        -- Locale.Lookup raises on nil
+        if nameKey ~= nil then
+            cityName = tostring(Locale.Lookup(nameKey)):gsub("[,;~|@:]", " ")
+        end
+        local ok, err = pcall(function()
+            for _, d in city:GetDistricts():Members() do
+                local dInfo = GameInfo.Districts[d:GetType()]
+                if dInfo ~= nil and (dInfo.HitPoints or 0) > 0 then
+                    -- The player's own district list is where the UI takes
+                    -- the attacking district from (GetDistrictFromCity).
+                    local obj = pDistricts:FindID(d:GetID()) or d
+                    local isCC = dInfo.CityCenter == true
+                    table.insert(out, {
+                        district = obj,
+                        cmd = isCC and city or obj,
+                        city = city, cityId = city:GetID(), cityName = cityName,
+                        type = dInfo.DistrictType, isCityCenter = isCC,
+                        x = obj:GetX(), y = obj:GetY(),
+                    })
+                end
+            end
+        end)
+        if not ok then
+            attackRulesTrace("district list failed for city " .. cityName .. ": " .. tostring(err))
+        end
+    end
+    return out
+end
+
+-- Whether the engine lets the attacker (a strikeAttackers entry) strike now:
+-- the check behind the strike button on the city banner. False for a
+-- district without a strike, one that has fired this turn and one with no
+-- target in reach.
+local function strikeCanFire(a)
+    local can = false
+    local ok, err = pcall(function()
+        can = CityManager.CanStartCommand(a.cmd, CityCommandTypes.RANGE_ATTACK) == true
+    end)
+    if not ok then
+        attackRulesTrace("strike CanStartCommand failed for " .. a.cityName .. " " .. a.type .. ": " .. tostring(err))
+    end
+    return can
+end
+
+-- The tiles the engine accepts as strike targets for the attacker, as a
+-- list of plot indices and a set {[plotIndex] = true}. Range, line of sight
+-- and "already fired" are the engine's: a tile it does not mark is no
+-- target.
+local function strikeTargetPlots(a)
+    local list, set = {}, {}
+    local ok, err = pcall(function()
+        local res = CityManager.GetCommandTargets(a.cmd, CityCommandTypes.RANGE_ATTACK, {})
+        if res == nil then return end
+        local plots = res[CityCommandResults.PLOTS]
+        if plots == nil then return end
+        local mods = res[CityCommandResults.MODIFIERS]
+        if mods == nil then
+            -- Not expected (the UI reads it unguarded). Every tile in reach
+            -- is then a candidate; classifyStrikeTile still filters them.
+            attackRulesTrace("strike targets of " .. a.cityName .. " " .. a.type .. " came without MODIFIERS")
+        end
+        for i, plotId in ipairs(plots) do
+            if (mods == nil or mods[i] == CityCommandResults.MODIFIER_IS_TARGET) and not set[plotId] then
+                set[plotId] = true
+                table.insert(list, plotId)
+            end
+        end
+    end)
+    if not ok then
+        attackRulesTrace("strike GetCommandTargets failed for " .. a.cityName .. " " .. a.type .. ": " .. tostring(err))
+    end
+    return list, set
+end
+
+-- What a district strike engages on a tile: only a hostile military unit in
+-- view (classifyAttackTile's `def`). Never a district, so neither a unit
+-- standing in one; never a civilian, support unit, religious unit or
+-- trader. Returns two values:
+--   the tile as attackTargetToken takes it (kind "military"), or nil when
+--     there is nothing a strike can hit;
+--   the full classification (classifyAttackTile), for explaining a refusal.
+local function classifyStrikeTile(me, tx, ty)
+    local tile = classifyAttackTile(me, tx, ty, false)
+    if not tile.visible or tile.district ~= nil or tile.def == nil then
+        return nil, tile
+    end
+    return { visible = true, kind = "military", target = tile.def }, tile
 end

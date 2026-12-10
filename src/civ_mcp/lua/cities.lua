@@ -340,26 +340,8 @@ local function describeCity(c, nm)
             break
         end
     end
-    local cityTargets = {}
-    if wallMax > 0 then
-        local cx, cy = c:GetX(), c:GetY()
-        for dy = -3, 3 do for dx = -3, 3 do
-            local tx, ty = cx + dx, cy + dy
-            local d = Map.GetPlotDistance(cx, cy, tx, ty)
-            if d >= 1 and d <= 3 then
-                local pu = Map.GetUnitsAt(tx, ty)
-                if pu then for other in pu:Units() do
-                    -- Skip units we cannot see (stealth), as the map does.
-                    if other:GetOwner() ~= me and PlayersVisibility[me]:IsUnitVisible(other) then
-                        local eInfo = GameInfo.Units[other:GetType()]
-                        local eName = eInfo and eInfo.UnitType or "UNKNOWN"
-                        local eHP = other:GetMaxDamage() - other:GetDamage()
-                        table.insert(cityTargets, eName .. "@" .. tx .. "," .. ty .. "(" .. eHP .. "hp)")
-                    end
-                end end
-            end
-        end end
-    end
+    -- Strike targets are not listed here: the "City and District Strikes"
+    -- section (district_strikes.lua) has them.
     local distLocs = {}
     for _, d in c:GetDistricts():Members() do
         local dInfo = GameInfo.Districts[d:GetType()]
