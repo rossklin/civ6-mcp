@@ -61,6 +61,10 @@ It returns nil, not -1, in both the InGame and GameCore contexts (verified 2026-
 
 The game-over checks in `src/civ_mcp/lua/overview.py` use `Game.GetWinningTeam() or -1`. Keep that guard in any new code that reads the winning team.
 
+### `GetStats():GetMilitaryStrength()` fails in GameCore
+
+Seen in the server log on 2026-12-10: `Players[me]:GetStats():GetMilitaryStrength()` sent to GameCore ended in a Lua runtime error (the message was cut off in the log, so which call is missing is not known). Every other read of it runs in InGame and works. The own-strength read for the military disparity warning in `end_turn._check_empire_warnings` was the one GameCore call; it failed silently every fifth turn, so that warning never appeared. It now runs in InGame and logs a warning when it fails. Not yet verified live.
+
 ### `DiplomacyManager` is nil in GameCore
 
 Diplomacy session reads need the InGame context.

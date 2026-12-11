@@ -704,18 +704,24 @@ async def _check_empire_warnings(
                         )
                     )
 
-                # Military disparity
-                our_mil_lines = await gs.conn.execute_read(
-                    "local me = Game.GetLocalPlayer(); "
-                    "print(Players[me]:GetStats():GetMilitaryStrength()); "
-                    'print("---END---")'
-                )
+                # Military disparity. Read from InGame, like every other
+                # military strength read (the rival snapshot above included):
+                # the same line sent to GameCore failed with a Lua runtime
+                # error (seen in the server log, 2026-12-10).
                 our_mil = 0
-                if our_mil_lines:
-                    try:
-                        our_mil = int(float(our_mil_lines[0]))
-                    except (ValueError, IndexError):
-                        pass
+                try:
+                    our_mil_lines = await gs.conn.execute_write(
+                        "local me = Game.GetLocalPlayer(); "
+                        "print(Players[me]:GetStats():GetMilitaryStrength()); "
+                        'print("---END---")'
+                    )
+                    our_mil = int(float(our_mil_lines[0]))
+                except Exception:
+                    log.warning(
+                        "Own military strength read failed; no military "
+                        "disparity warning this turn",
+                        exc_info=True,
+                    )
                 if our_mil > 0:
                     for r in rivals:
                         if r.mil >= our_mil * 2:
@@ -730,7 +736,7 @@ async def _check_empire_warnings(
                                 )
                             )
         except Exception:
-            log.debug("Rival snapshot for warnings failed", exc_info=True)
+            log.warning("Rival snapshot for warnings failed", exc_info=True)
 
     return events, game_score
 
