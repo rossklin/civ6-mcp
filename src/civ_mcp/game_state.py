@@ -27,6 +27,7 @@ from civ_mcp.lua.diplomacy import (
     build_diplo_adoption_check,
     build_diplo_close_step,
     build_diplo_effect_check,
+    parse_diplo_adoption,
 )
 from civ_mcp.lua.civilopedia import (
     CIVILOPEDIA_STATE,
@@ -950,6 +951,7 @@ class GameState:
 
         applied = False
         adopted = False
+        view_state = ""
         deadline = time.monotonic() + _DIPLO_AI_ANSWER_TIMEOUT
         while True:
             valid, has_del = await self._read_diplo_effect(
@@ -961,7 +963,7 @@ class GameState:
                 applied = True
                 break
             if not adopted:
-                adopted = await self._check_diplo_adoption(sid)
+                adopted, view_state = await self._check_diplo_adoption(sid)
                 if adopted:
                     # The AI has answered; the settle window lets a possibly
                     # same-frame-stale effect read catch up before the
@@ -982,6 +984,16 @@ class GameState:
                 f"OK:REJECTED|{name} declined your {noun} proposal"
                 f" (no effect registered){note}"
             )
+        # One line for the whole attempt; the polls themselves are silent.
+        log.warning(
+            "%s to P%d (session %s) got no answer within %.0fs; diplomacy "
+            "view state at the last poll: %s",
+            action,
+            other_player_id,
+            sid,
+            _DIPLO_AI_ANSWER_TIMEOUT,
+            view_state or "not reported",
+        )
         return (
             f"OK:NO_ANSWER|{name} did not answer within "
             f"{_DIPLO_AI_ANSWER_TIMEOUT:.0f}s — the session was closed and "
@@ -1009,19 +1021,20 @@ class GameState:
                 has_del = line.split("|", 1)[1] == "true"
         return valid, has_del
 
-    async def _check_diplo_adoption(self, sid: int) -> bool:
+    async def _check_diplo_adoption(self, sid: int) -> tuple[bool, str]:
         """Has the DiplomacyActionView adopted this session yet? (Statement
-        delivered = the AI's answer arrived.)"""
+        delivered = the AI's answer arrived.) Returns ``(adopted, state)``,
+        the state being the view's session state as text for the log."""
         from civ_mcp import handoff
 
         try:
             lines = await self.conn.execute_in_named_state(
                 handoff.DIPLO_SHIM_STATE, build_diplo_adoption_check(sid)
             )
-        except Exception:
+        except Exception as e:
             log.debug("Diplo AI-answer adoption check failed", exc_info=True)
-            return False
-        return any(line == "ADOPTED|true" for line in lines)
+            return False, f"check failed: {e}"
+        return parse_diplo_adoption(lines)
 
     async def _teardown_proposed_diplo_session(
         self, from_player: int, to_player: int

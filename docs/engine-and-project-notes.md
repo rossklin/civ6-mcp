@@ -408,6 +408,11 @@ A proposer-side `RequestSession` + two `AddResponse(sid, me, POSITIVE)` + `Close
 
 `build_send_diplo_action` routes the three response-able actions (friendship, delegation, embassy) to `build_send_diplo_proposal.lua`. It validates and then does only what the native UI button does: a bare `RequestSession`. The AI answers on later frames. Python polls the validity flip in `_await_diplo_ai_answer` and tears down the session and leader screen.
 
+Seen in a two-agent game on 2026-12-10:
+
+- **A proposal to a civ that is not yet listed as met gets no answer.** An agent sent a delegation to Brazil on the turn its scout met it, with a guessed player id, and got `OK:NO_ANSWER` after the 8 s timeout. The same proposal a turn later, with Brazil listed under Known Civilizations, was accepted at once.
+- **The adoption check is polled and must stay quiet.** It used to print an `MCP_TRACE` line per poll, which the server logged several times a second for as long as an attempt lasted. It now returns the view's state as an `ADOPT_STATE|` line, and the callers log one warning per attempt that ends without adoption (`parse_diplo_adoption`).
+
 ### Completion recipe for managed targets
 
 `server._execute_diplo_agreement` runs this at accept time. The target must be the local player and it must be the target's turn.

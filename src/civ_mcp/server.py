@@ -1594,9 +1594,20 @@ async def _diplo_recipe_prepare(
             )
         except Exception as e:
             return False, f"adoption poll failed: {e}", sid
-        if any(l == "ADOPTED|true" for l in lines):
+        adopted, state = diplo_lua.parse_diplo_adoption(lines)
+        if adopted:
             break
         if time.monotonic() >= deadline:
+            log.warning(
+                "Diplomacy view did not adopt session %s (P%d to P%d, %s) "
+                "within %.0fs; last state: %s",
+                sid,
+                from_player,
+                to_player,
+                action_name,
+                _DIPLO_ADOPT_TIMEOUT,
+                state or "not reported",
+            )
             return (
                 False,
                 "diplomacy view did not adopt the session in time",

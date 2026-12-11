@@ -545,15 +545,39 @@ def build_diplo_adoption_check(sid: int) -> str:
     Prints ``ADOPTED|true``/``ADOPTED|false`` by comparing the file-scope
     global ``ms_ActiveSessionID`` to the expected sid. ``ms_Mode`` may stay
     nil even after adoption (observed live) — never gate on it.
+
+    Also prints ``ADOPT_STATE|ms_ActiveSessionID=..|ms_Mode=..`` for the
+    caller's log. It is a plain reply line, not an ``MCP_TRACE`` one: the
+    check is polled several times a second, and a trace line per poll filled
+    the server log. Callers log the last state once per attempt
+    (:func:`parse_diplo_adoption`).
     """
     return f"""
 print("ADOPTED|" .. tostring(ms_ActiveSessionID == {sid}))
 pcall(function()
-    print("MCP_TRACE|adoption: ms_ActiveSessionID=" .. tostring(ms_ActiveSessionID)
-        .. " ms_Mode=" .. tostring(ms_Mode))
+    print("ADOPT_STATE|ms_ActiveSessionID=" .. tostring(ms_ActiveSessionID)
+        .. "|ms_Mode=" .. tostring(ms_Mode))
 end)
 print("{SENTINEL}")
 """
+
+
+def parse_diplo_adoption(lines: list[str]) -> tuple[bool, str]:
+    """Parse :func:`build_diplo_adoption_check`: ``(adopted, state)``.
+
+    ``state`` is the view's session state as text, for one log line when the
+    polling ends ("" when the reply had none).
+    """
+    adopted = any(line == "ADOPTED|true" for line in lines)
+    state = next(
+        (
+            line[len("ADOPT_STATE|") :].replace("|", " ")
+            for line in lines
+            if line.startswith("ADOPT_STATE|")
+        ),
+        "",
+    )
+    return adopted, state
 
 
 def build_diplo_effect_check(from_player: int, to_player: int, action_name: str) -> str:
