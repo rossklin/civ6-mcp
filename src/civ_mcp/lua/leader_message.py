@@ -7,7 +7,13 @@ screen with the text and a "Respond" / "Ignore" choice.
 
 from __future__ import annotations
 
-from civ_mcp.lua._helpers import SENTINEL, FreeText, load_lua_template, lua_quote
+from civ_mcp.lua._helpers import (
+    SENTINEL,
+    FreeText,
+    load_lua_template,
+    lua_quote,
+    lua_user_notification,
+)
 
 #: The speech bubble does not scroll, so longer text is cut off here and the
 #: human is pointed to the chat panel, which has all of it.
@@ -71,6 +77,7 @@ def build_send_chat_notification(human_pid: int, from_pid: int, summary: str) ->
     unread messages from *from_pid*. *summary* is the visible text."""
     return (
         load_lua_template("chat_notification.lua")
+        .replace("__LUA_USER_NOTIFICATION__", lua_user_notification())
         .replace("__MCP_HUMAN_ID__", str(int(human_pid)))
         .replace("__MCP_FROM_ID__", str(int(from_pid)))
         .replace("__MCP_SENTINEL_TAG__", SENTINEL)

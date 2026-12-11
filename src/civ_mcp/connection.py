@@ -700,7 +700,10 @@ def _parse_mcpdeal_line(payload: str) -> dict | None:
 
     # Notification sent acknowledgment
     if text.startswith("NOTIFY_SENT|"):
-        return {"type": "notify_sent", "proposal_id": text[len("NOTIFY_SENT|"):].strip()}
+        # NOTIFY_SENT|<proposal id>|<unique or positional>; the last field
+        # is absent in replies from before the AlwaysUnique change.
+        fields = text[len("NOTIFY_SENT|"):].strip().split("|")
+        return {"type": "notify_sent", "proposal_id": fields[0]}
 
     # Deal shim: the human answered a mailbox deal they were reviewing on the
     # native trade screen. Format: MCPDEAL_RESPONDED|<proposal_id>|<response>

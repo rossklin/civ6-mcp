@@ -129,6 +129,10 @@ class Seat:
     # clock starts it; the budget is 60 + turn seconds.
     timer_start: float | None = None
     timer_turn: int | None = None
+    # Number of wait_for_turn calls of this seat that are still blocking.
+    # A turn-gated call refused meanwhile was sent alongside the wait
+    # instead of after it, and the refusal says so.
+    waiting_for_turn: int = 0
     # Held for the whole of a tool call that changes this seat's game or its
     # per-seat state (see seat_tool(serialized=True) in server.py), so two
     # calls made with the same token run one after the other.

@@ -599,25 +599,30 @@ async def _open_app_context() -> AsyncIterator[AppContext]:
         # Start the background deal monitor.
         await conn.start_deal_monitor()
 
+        # The three notify loops below send notifications that expire at the
+        # end of the turn, so they share one watch that tells the human's own
+        # turn from the other times the human holds the slot.
+        human_turn = handoff.HumanTurnWatch(cfg)
+
         # Background task: notify the human about pending deals at turn start.
         _deal_notify_task = asyncio.create_task(
             _deal_notify_loop(
-                conn, mailbox, cfg, _notified_proposals
+                conn, mailbox, cfg, _notified_proposals, human_turn
             ),
             name="deal-notify",
         )
 
-        # Background task: at the human's slot start, notify about pending
+        # Background task: at the human's turn start, notify about pending
         # agent→human diplo proposals and drain answered human-proposed ones.
         _diplo_notify_task = asyncio.create_task(
-            _diplo_notify_loop(conn, diplo_mailbox, cfg, gs),
+            _diplo_notify_loop(conn, diplo_mailbox, cfg, gs, human_turn),
             name="diplo-notify",
         )
 
-        # Background task: while the human has the slot, send a clickable
+        # Background task: during the human's turn, send a clickable
         # notification for chat messages from agents that have none yet.
         _chat_notify_task = asyncio.create_task(
-            _chat_notify_loop(conn, message_mailbox, cfg),
+            _chat_notify_loop(conn, message_mailbox, cfg, human_turn),
             name="chat-notify",
         )
 
@@ -655,6 +660,7 @@ async def _open_app_context() -> AsyncIterator[AppContext]:
             conn.last_autosave_turn = None
             mailbox.clear()
             diplo_mailbox.clear()
+            human_turn.reset()
 
         keeper.add_reload_callback(_reset_after_save_load)
 
@@ -1116,9 +1122,21 @@ async def _check_turn_gate(
         # Game unreachable — let the call through so the agent sees the real
         # connection error rather than a misleading "not your turn".
         return None
-    if own.local_player == seat.player_id:
+    if own.on_turn(seat.player_id):
         return None
     whose = handoff.describe_ownership(own, app.handoff_config, seat.player_id)
+    if seat.waiting_for_turn > 0:
+        # Agents send wait_for_turn and the next call in one message and then
+        # read the two answers as "your turn, but refused" (seen in every
+        # such report of a two-agent game, 2026-12-10).
+        return (
+            f"Not your turn — {tool_name} refused. {whose}\n"
+            "Your wait_for_turn() call is still waiting: this call was sent "
+            "alongside it, not after it. Do not send them together. Wait "
+            f"for wait_for_turn() to report that it is your turn, then call "
+            f"{tool_name} again. A \"Your turn\" answer that arrives "
+            "together with this refusal is the later of the two."
+        )
     if tool_name in _TURN_GATED_READS:
         return (
             f"Not your turn — {tool_name} refused. {whose}\n"
@@ -1354,24 +1372,43 @@ async def _deal_notify_loop(
     mailbox: DealMailbox,
     cfg: HandoffConfig,
     notified: set,
+    human_turn: handoff.HumanTurnWatch,
     poll_interval: float = 5.0,
 ) -> None:
-    """Background loop: send deal notifications when the human gets the slot."""
-    previous_local: int | None = None
+    """Background loop: send deal notifications when the human's turn starts.
+
+    Not when the human gets the slot: that is already when the built-in AI
+    players start to move, and a notification sent then expires with the
+    turn, before the human can see it (see handoff.HumanTurnWatch).
+    """
+    was_on_turn = False
     while True:
         try:
             own = await handoff.try_ownership(conn)
-            if own.local_player == cfg.human_id and own.local_player != previous_local:
-                # Human just got the slot — check for pending deals, and
-                # report how agents answered the human's own proposals.
+            on_turn = human_turn.observe(own)
+            if on_turn and not was_on_turn:
+                # The human's turn just started — check for pending deals,
+                # and report how agents answered the human's own proposals.
                 await _send_deal_notifications(conn, mailbox, cfg, notified)
                 await _report_deal_answers_to_human(conn, mailbox, cfg)
-            previous_local = own.local_player
+            was_on_turn = on_turn
         except asyncio.CancelledError:
             raise
         except Exception:
             log.debug("Deal notify loop error", exc_info=True)
         await asyncio.sleep(poll_interval)
+
+
+def _warn_if_notification_not_unique(lines: list[str], what: str) -> None:
+    """Log when a notification went out without ``AlwaysUnique``.
+
+    ``user_notification.lua`` falls back to the positional call when the
+    table form fails; the engine may then drop the notification as a
+    duplicate of another one of the same type, and the human never sees it.
+    """
+    for line in lines:
+        if line.startswith("MCP_TRACE|user_notification|"):
+            log.warning("%s: %s", what, line[len("MCP_TRACE|user_notification|") :])
 
 
 async def _send_deal_notifications(
@@ -1416,7 +1453,7 @@ async def _send_deal_notifications(
         summary = f"{leader} proposes: {offer_str}. Click to review."
 
         try:
-            await conn.execute_write(
+            lines = await conn.execute_write(
                 handoff.build_send_deal_notification_lua(
                     human_pid,
                     proposal.from_player,
@@ -1424,6 +1461,9 @@ async def _send_deal_notifications(
                     summary,
                 ),
                 perspective=False,
+            )
+            _warn_if_notification_not_unique(
+                lines, f"Deal notification {proposal.proposal_id}"
             )
             notified.add(proposal.proposal_id)
             log.info("Sent notification for proposal %s", proposal.proposal_id)
@@ -1955,21 +1995,25 @@ async def _diplo_notify_loop(
     diplo_mb: DiploMailbox,
     cfg: HandoffConfig,
     gs: GameState,
+    human_turn: handoff.HumanTurnWatch,
     poll_interval: float = 5.0,
 ) -> None:
-    """Background loop: at the start of the human's slot, (a) re-send
+    """Background loop: at the start of the human's turn, (a) re-send
     clickable notifications for still-pending agent→human diplo proposals
     and (b) report human-proposed proposals the target agents have answered
     (accepted ones were executed at accept time on the target's turn, so
-    this is chat-report-only)."""
-    previous_local: int | None = None
+    this is chat-report-only).
+
+    The human's turn, not the human's slot: see _deal_notify_loop."""
+    was_on_turn = False
     while True:
         try:
             own = await handoff.try_ownership(conn)
-            if own.local_player == cfg.human_id and own.local_player != previous_local:
+            on_turn = human_turn.observe(own)
+            if on_turn and not was_on_turn:
                 await _send_diplo_notifications(conn, diplo_mb, cfg)
                 await _drain_human_diplo_proposals(conn, diplo_mb, cfg)
-            previous_local = own.local_player
+            was_on_turn = on_turn
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -2001,7 +2045,7 @@ async def _send_diplo_notifications(
             f"{leader} proposes {label}. Click to respond."
         )
         try:
-            await conn.execute_write(
+            lines = await conn.execute_write(
                 handoff.build_send_diplo_notification_lua(
                     human_pid,
                     proposal.from_player,
@@ -2009,6 +2053,9 @@ async def _send_diplo_notifications(
                     summary,
                 ),
                 perspective=False,
+            )
+            _warn_if_notification_not_unique(
+                lines, f"Diplo notification {proposal.proposal_id}"
             )
             log.info(
                 "Sent diplo notification for proposal %s", proposal.proposal_id
@@ -2177,22 +2224,24 @@ async def _chat_notify_loop(
     conn: GameConnection,
     mb: MessageMailbox,
     cfg: HandoffConfig,
+    human_turn: handoff.HumanTurnWatch,
     poll_interval: float = 5.0,
 ) -> None:
-    """Background loop: while the human has the slot, send one clickable
+    """Background loop: during the human's turn, send one clickable
     notification per civ whose chat messages have none yet.
 
     An agent sends during its own turn, when the human is not the local
     player and the leader screen cannot be opened for them. The messages
-    wait here until the human's slot; the click opens the leader screen
-    (:func:`_handle_chat_notification_click`).
+    wait here until the human's turn; the click opens the leader screen
+    (:func:`_handle_chat_notification_click`). Holding the slot is not
+    enough: see _deal_notify_loop.
     """
     while True:
         try:
             # No game round-trip while there is nothing to announce.
             if mb.unnotified_senders(cfg.human_id):
                 own = await handoff.try_ownership(conn)
-                if own.local_player == cfg.human_id:
+                if human_turn.observe(own):
                     await _send_chat_notifications(conn, mb, cfg)
         except asyncio.CancelledError:
             raise
@@ -2227,6 +2276,9 @@ async def _send_chat_notifications(
                 "Chat notification for P%d failed", from_pid, exc_info=True
             )
             continue
+        _warn_if_notification_not_unique(
+            lines, f"Chat notification for P{from_pid}"
+        )
         if not any(l.startswith("CHAT_NOTIFY_SENT|") for l in lines):
             log.warning(
                 "Chat notification for P%d not confirmed: %r", from_pid, lines
@@ -2583,8 +2635,9 @@ async def get_full_game_state(ctx: Context) -> str:
     start of your turn to orient yourself, then issue commands via
     execute_commands.
 
-    Call wait_for_turn first: this tool is refused while another player is
-    on the clock.
+    Call wait_for_turn first and wait for its answer: this tool is refused
+    while another player is on the clock, so it must not be sent in the same
+    message as wait_for_turn.
     """
     gs = _get_game(ctx)
 
@@ -3292,7 +3345,7 @@ async def get_turn_status(ctx: Context) -> str:
             f"{text} The game may not have a save loaded yet — ask the human, "
             "or call wait_for_turn() to wait for it."
         )
-    if own.local_player == seat.player_id:
+    if own.on_turn(seat.player_id):
         return f"{text} Give your orders, then call end_turn()."
     return (
         f"{text} get_full_game_state and the write tools are refused. Call "
@@ -3307,9 +3360,13 @@ async def wait_for_turn(ctx: Context, timeout_seconds: float = 90.0) -> str:
     Args:
         timeout_seconds: How long to wait before returning. Capped at 600.
 
-    Returns a short status telling you your turn has started.  Call update_diary() 
-    first to record your plans, then call wait_for_turn() to block until your next 
+    Returns a short status telling you your turn has started.  Call update_diary()
+    first to record your plans, then call wait_for_turn() to block until your next
     turn. Call it again on timeout — no diary interaction happens here.
+
+    Send this call on its own and read its answer before calling anything
+    else. get_full_game_state or execute_commands sent in the same message is
+    refused, because it is answered while this call is still waiting.
     """
     app = _app(ctx)
     seat = app.seats.resolve(seats_mod.get_seat_token())
@@ -3321,9 +3378,13 @@ async def wait_for_turn(ctx: Context, timeout_seconds: float = 90.0) -> str:
     timeout = max(1.0, min(float(timeout_seconds), 600.0))
 
     async def _wait_and_drain() -> str:
-        report = await handoff.wait_for_turn(
-            seat.game, seat, app.handoff_config, timeout
-        )
+        seat.waiting_for_turn += 1
+        try:
+            report = await handoff.wait_for_turn(
+                seat.game, seat, app.handoff_config, timeout
+            )
+        finally:
+            seat.waiting_for_turn -= 1
         # If the turn actually started (not a timeout), report diplo
         # proposals this seat filed that the target has since answered.
         # Accepted ones were already executed at accept time on the target's

@@ -258,6 +258,17 @@ def lua_attack_rules() -> str:
     """
     return _LUA_OCCUPANCY_CLASS + "\n" + load_lua_template("attack_rules.lua")
 
+def lua_user_notification() -> str:
+    """Lua snippet defining ``mcpSendUserNotification(pid, marker, summary)``.
+
+    The one way the server sends the human a clickable notification (deal,
+    diplomacy and chat), with ``AlwaysUnique`` set so the engine does not
+    drop it as a duplicate of another one of the same type. See
+    ``user_notification.lua``.
+    """
+    return load_lua_template("user_notification.lua")
+
+
 # Maximum number of religions in this game — defines maxReligions().
 # Mirrors the game's own ReligionScreen.lua: the limit comes from the map
 # size (Map_GreatPersonClasses.MaxWorldInstances for Great Prophets), NOT

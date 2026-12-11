@@ -31,7 +31,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from civ_mcp.connection import GameConnection
-from civ_mcp.lua._helpers import SENTINEL, FreeText, load_lua_template
+from civ_mcp.lua._helpers import (
+    SENTINEL,
+    FreeText,
+    load_lua_template,
+    lua_user_notification,
+)
 from civ_mcp.lua.diplomacy import lua_agreement_duration_helper
 
 log = logging.getLogger(__name__)
@@ -90,6 +95,17 @@ class TurnOwnership:
     local_player: int | None
     handler_installed: bool = False
     managed: tuple[int, ...] = field(default_factory=tuple)
+    # Whether the local player's turn is active; None when the game did not
+    # report it. Holding the slot is not the same as being on turn: the human
+    # holds it while the built-in AI players move, and a seat still holds it
+    # between its end-turn request and the next player's turn start.
+    local_turn_active: bool | None = None
+
+    def on_turn(self, player_id: int) -> bool:
+        """True when ``player_id`` holds the slot and its turn is not known
+        to be inactive. An unreported state counts as on turn, so a status
+        reply without the flag never locks a seat out."""
+        return self.local_player == player_id and self.local_turn_active is not False
 
 
 def build_install_lua(cfg: HandoffConfig, force: bool = False) -> str:
@@ -327,24 +343,10 @@ async def install_unit_operation_bridge(conn: GameConnection) -> str:
 
 
 def build_status_lua() -> str:
-    """GameCore Lua reporting turn, local player, and handler presence."""
-    return (
-        'print("TURN|" .. tostring(Game.GetCurrentGameTurn())) '
-        'print("LOCAL|" .. tostring(Game.GetLocalPlayer())) '
-        "local h = __civmcp_handoff "
-        # Both listeners count: a game armed by an older server has only the
-        # first, and reporting it as not installed makes the keeper add the
-        # second.
-        'print("HOOK|" .. tostring(h ~= nil and h.fn ~= nil '
-        "and h.return_fn ~= nil and h.enabled == true)) "
-        "if h and h.players then "
-        "  local ids = {} "
-        "  for pid, on in pairs(h.players) do "
-        "    if on then ids[#ids + 1] = tostring(pid) end "
-        "  end "
-        '  print("MANAGED|" .. table.concat(ids, ",")) '
-        "end "
-        f'print("{SENTINEL}")'
+    """GameCore Lua reporting turn, local player, whether that player's turn
+    is active, and handler presence. See the template for the output."""
+    return load_lua_template("handoff_status.lua").replace(
+        "__MCP_SENTINEL_TAG__", SENTINEL
     )
 
 
@@ -422,19 +424,26 @@ def parse_status(lines: list[str]) -> TurnOwnership:
     turn: int | None = None
     local: int | None = None
     hook = False
+    active: bool | None = None
     managed: tuple[int, ...] = ()
     for line in lines:
         if line.startswith("TURN|"):
             turn = _parse_int(line[5:])
         elif line.startswith("LOCAL|"):
             local = _parse_int(line[6:])
+        elif line.startswith("ACTIVE|"):
+            active = line[7:].strip() == "true"
         elif line.startswith("HOOK|"):
             hook = line[5:].strip() == "true"
         elif line.startswith("MANAGED|"):
             ids = [_parse_int(p) for p in line[8:].split(",") if p.strip()]
             managed = tuple(sorted(i for i in ids if i is not None))
     return TurnOwnership(
-        turn=turn, local_player=local, handler_installed=hook, managed=managed
+        turn=turn,
+        local_player=local,
+        handler_installed=hook,
+        managed=managed,
+        local_turn_active=active,
     )
 
 
@@ -655,13 +664,70 @@ class HandoffKeeper:
             await asyncio.sleep(self._interval)
 
 
+class HumanTurnWatch:
+    """Tells the human's own turn apart from the other times the human holds
+    the local-player slot.
+
+    The notify loops in server.py send the human clickable notifications,
+    and those expire at the end of the turn they are sent in
+    (``ExpiresEndOfTurn`` in the game's Notifications.xml). So they must be
+    sent while the human's own turn is active, and not
+
+    * while the built-in AI players move: the human holds the slot then
+      (lua/handoff_return_to_human.lua) but the turn is not active;
+    * during a World Congress session: the engine re-activates the finished
+      game turn for the human, after the agents have played it.
+
+    The second case is recognised by an agent having held the slot earlier
+    in the same game turn. The watch only sees what its callers poll, so an
+    agent turn shorter than the poll interval is missed.
+    """
+
+    def __init__(self, cfg: HandoffConfig) -> None:
+        self._cfg = cfg
+        self._turn: int | None = None
+        self._agent_seen = False
+
+    def reset(self) -> None:
+        """Forget the current turn (a save was loaded)."""
+        self._turn = None
+        self._agent_seen = False
+
+    def observe(self, own: TurnOwnership) -> bool:
+        """Record one ownership reading. True when it shows the human's own
+        turn in progress."""
+        if own.turn is None or own.local_player is None:
+            return False
+        if own.turn != self._turn:
+            self._turn = own.turn
+            self._agent_seen = False
+        if own.local_player in self._cfg.agent_ids:
+            self._agent_seen = True
+            return False
+        return (
+            own.local_player == self._cfg.human_id
+            and own.local_turn_active is True
+            and not self._agent_seen
+        )
+
+
 def describe_ownership(own: TurnOwnership, cfg: HandoffConfig, seat_id: int) -> str:
     """One-line summary of who is on the clock, from ``seat_id``'s point of view."""
     if own.local_player is None:
         return "Turn owner unknown — could not read the local player."
     if own.local_player == seat_id:
+        if own.local_turn_active is False:
+            return (
+                f"T{own.turn}: your (P{seat_id}) turn has ended and play is "
+                "passing to the next player."
+            )
         return f"T{own.turn}: you (P{seat_id}) are on the clock."
     if own.local_player == cfg.human_id:
+        if own.local_turn_active is False:
+            return (
+                f"T{own.turn}: the built-in AI players are moving; the "
+                f"human (P{cfg.human_id}) plays next."
+            )
         return f"T{own.turn}: the human (P{cfg.human_id}) is playing."
     if own.local_player in cfg.agent_ids:
         return f"T{own.turn}: agent P{own.local_player} is playing."
@@ -675,7 +741,11 @@ async def wait_for_turn(
     timeout_seconds: float = 90.0,
     poll_interval: float = 3.0,
 ) -> str:
-    """Block until ``seat`` holds the local-player slot, then return a status.
+    """Block until ``seat`` holds the local-player slot with its turn active,
+    then return a status.
+
+    The slot alone is not enough: a seat still holds it between its end-turn
+    request and the next player's turn start.
 
     On timeout it returns the current ownership instead of raising — the agent
     simply calls again.  Blocking for the whole round in one tool call would
@@ -684,7 +754,7 @@ async def wait_for_turn(
     loop = asyncio.get_running_loop()
     deadline = loop.time() + max(timeout_seconds, 0.0)
     own = await try_ownership(gs.conn)
-    while own.local_player != seat.player_id:
+    while not own.on_turn(seat.player_id):
         if own.local_player is not None and not own.handler_installed:
             return (
                 "The turn-handoff hook is not installed, so the local-player "
@@ -1022,12 +1092,12 @@ def build_send_diplo_notification_lua(
     """
     safe_summary = summary.replace("\\", "\\\\").replace("'", "\\'")
     return (
+        f"{lua_user_notification()}\n"
         f"local pid = {human_pid} "
-        "local nType = DB.MakeHash('NOTIFICATION_USER_DEFINED_1') "
-        "NotificationManager.SendNotification(pid, nType, "
+        "local how = mcpSendUserNotification(pid, "
         f"'MCPDIPLO:{proposal_id}', "
-        f"'{safe_summary}', -1, -1) "
-        f'print("DIPLO_NOTIFY_SENT|{proposal_id}") '
+        f"'{safe_summary}') "
+        f'print("DIPLO_NOTIFY_SENT|{proposal_id}|" .. how) '
         f'print("{SENTINEL}")'
     )
 
@@ -1291,12 +1361,12 @@ def build_send_deal_notification_lua(
     # Escape single quotes in summary for Lua string.
     safe_summary = summary.replace("\\", "\\\\").replace("'", "\\'")
     return (
+        f"{lua_user_notification()}\n"
         f"local pid = {human_pid} "
-        "local nType = DB.MakeHash('NOTIFICATION_USER_DEFINED_1') "
-        "NotificationManager.SendNotification(pid, nType, "
+        "local how = mcpSendUserNotification(pid, "
         f"'MCPDEAL:{proposal_id}', "
-        f"'{safe_summary}', -1, -1) "
-        f'print("NOTIFY_SENT|{proposal_id}") '
+        f"'{safe_summary}') "
+        f'print("NOTIFY_SENT|{proposal_id}|" .. how) '
         f'print("{SENTINEL}")'
     )
 

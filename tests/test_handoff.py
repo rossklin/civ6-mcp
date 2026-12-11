@@ -241,6 +241,26 @@ class TestParseStatus:
         own = handoff.parse_status(["some debug print", "LOCAL|3"])
         assert own.local_player == 3
 
+    def test_turn_active_flag(self):
+        own = handoff.parse_status(["TURN|42", "LOCAL|1", "ACTIVE|false"])
+        assert own.local_turn_active is False
+        assert own.on_turn(1) is False
+        own = handoff.parse_status(["TURN|42", "LOCAL|1", "ACTIVE|true"])
+        assert own.local_turn_active is True
+        assert own.on_turn(1) is True
+        assert own.on_turn(2) is False
+
+    def test_a_reply_without_the_flag_does_not_lock_the_seat_out(self):
+        own = handoff.parse_status(["TURN|42", "LOCAL|1"])
+        assert own.local_turn_active is None
+        assert own.on_turn(1) is True
+
+    def test_status_lua_reports_the_flag(self):
+        lua = handoff.build_status_lua()
+        assert "__MCP_" not in lua
+        assert "Players[lp]:IsTurnActive()" in lua
+        assert 'print("ACTIVE|" .. tostring(active))' in lua
+
 
 class TestParseRoster:
     def test_parses_civ_and_leader(self):
@@ -487,3 +507,98 @@ class TestWaitForTurn:
         )
         assert "Your turn" in result
         assert owners == []
+
+    def test_keeps_waiting_while_the_seat_holds_the_slot_with_its_turn_ended(
+        self, monkeypatch
+    ):
+        """After its end-turn request a seat is still the local player until
+        the next player's turn starts. That is not a new turn."""
+        states = [(1, False), (1, False), (2, True), (0, True), (1, True)]
+
+        async def fake_ownership(conn):
+            local, active = states.pop(0) if states else (1, True)
+            return TurnOwnership(
+                turn=9,
+                local_player=local,
+                handler_installed=True,
+                local_turn_active=active,
+            )
+
+        monkeypatch.setattr(handoff, "get_ownership", fake_ownership)
+        result = self._run(
+            _fake_gs(), _fake_seat(1), timeout_seconds=30, poll_interval=0
+        )
+        assert "Your turn" in result
+        assert states == []
+
+    def test_times_out_naming_the_ended_turn(self, monkeypatch):
+        async def fake_ownership(conn):
+            return TurnOwnership(
+                turn=9,
+                local_player=1,
+                handler_installed=True,
+                local_turn_active=False,
+            )
+
+        monkeypatch.setattr(handoff, "get_ownership", fake_ownership)
+        result = self._run(
+            _fake_gs(), _fake_seat(1), timeout_seconds=0, poll_interval=0
+        )
+        assert "Not your turn yet" in result
+        assert "turn has ended" in result
+
+
+# ---------------------------------------------------------------------------
+# HumanTurnWatch
+# ---------------------------------------------------------------------------
+
+
+class TestHumanTurnWatch:
+    """Notifications expire at the end of the turn, so the notify loops must
+    know the human's own turn from the other times the human holds the slot."""
+
+    cfg = HandoffConfig(enabled=True, human_id=0, agent_ids=(1, 2))
+
+    @staticmethod
+    def _own(turn, local, active):
+        return TurnOwnership(
+            turn=turn,
+            local_player=local,
+            handler_installed=True,
+            local_turn_active=active,
+        )
+
+    def test_a_round_with_two_agents(self):
+        watch = handoff.HumanTurnWatch(self.cfg)
+        assert watch.observe(self._own(5, 0, True)) is True  # human plays
+        assert watch.observe(self._own(5, 1, True)) is False  # agent P1
+        assert watch.observe(self._own(5, 2, True)) is False  # agent P2
+        # The built-in AI players move: the human holds the slot again, but
+        # a notification sent now would expire before the human's turn.
+        assert watch.observe(self._own(5, 0, False)) is False
+        assert watch.observe(self._own(6, 0, True)) is True
+
+    def test_a_world_congress_session_is_not_the_humans_turn(self):
+        """The engine re-activates the finished turn for the human."""
+        watch = handoff.HumanTurnWatch(self.cfg)
+        assert watch.observe(self._own(5, 0, True)) is True
+        assert watch.observe(self._own(5, 1, True)) is False
+        assert watch.observe(self._own(5, 0, False)) is False
+        assert watch.observe(self._own(5, 0, True)) is False  # the session
+        assert watch.observe(self._own(6, 0, True)) is True
+
+    def test_an_unreported_turn_state_is_not_the_humans_turn(self):
+        watch = handoff.HumanTurnWatch(self.cfg)
+        assert watch.observe(self._own(5, 0, None)) is False
+
+    def test_an_unreachable_game_is_not_the_humans_turn(self):
+        watch = handoff.HumanTurnWatch(self.cfg)
+        assert watch.observe(TurnOwnership(turn=None, local_player=None)) is False
+
+    def test_reset_forgets_the_agents_seen_this_turn(self):
+        """A save loaded back to the human's turn of the same game turn."""
+        watch = handoff.HumanTurnWatch(self.cfg)
+        watch.observe(self._own(5, 1, True))
+        assert watch.observe(self._own(5, 0, True)) is False
+        watch.reset()
+        assert watch.observe(self._own(5, 0, True)) is True

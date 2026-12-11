@@ -339,6 +339,44 @@ class TestTurnGate:
         ctx = _ctx(reg, self.cfg, claims=1)
         assert _gate(ctx, "get_full_game_state") is None
 
+    def test_refused_when_the_seat_holds_the_slot_but_its_turn_has_ended(
+        self, monkeypatch
+    ):
+        """Between a seat's end-turn request and the next player's turn start
+        the seat is still the local player."""
+
+        async def fake(conn):
+            return TurnOwnership(
+                turn=12,
+                local_player=1,
+                handler_installed=True,
+                local_turn_active=False,
+            )
+
+        monkeypatch.setattr(handoff, "get_ownership", fake)
+        reg = _registry()
+        ctx = _ctx(reg, self.cfg, claims=1)
+        for tool in ("get_full_game_state", "execute_commands"):
+            msg = _gate(ctx, tool)
+            assert msg is not None
+            assert "turn has ended" in msg
+
+    def test_refusal_names_a_wait_for_turn_still_in_flight(self, monkeypatch):
+        """Agents send wait_for_turn and get_full_game_state in one message
+        and then read "Your turn" plus the refusal as a server fault."""
+        self._armed(monkeypatch, local_player=0)
+        reg = _registry()
+        ctx = _ctx(reg, self.cfg, claims=1)
+        reg.get(1).waiting_for_turn = 1
+        msg = _gate(ctx, "get_full_game_state")
+        assert msg is not None
+        assert "Not your turn" in msg
+        assert "still waiting" in msg
+        assert "Do not send them together" in msg
+
+        reg.get(1).waiting_for_turn = 0
+        assert "still waiting" not in _gate(ctx, "get_full_game_state")
+
     def test_small_reads_stay_open_off_the_clock(self, monkeypatch):
         self._armed(monkeypatch, local_player=0)
         reg = _registry()

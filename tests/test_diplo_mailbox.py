@@ -1592,6 +1592,7 @@ class TestDiploShimBuilders:
             0, 1, "abc123", "Cleopatra proposes friendship.")
         assert "'MCPDIPLO:abc123'" in lua
         assert "Cleopatra proposes friendship." in lua
+        assert "data.AlwaysUnique = true" in lua
 
 
 # ---------------------------------------------------------------------------
@@ -1668,8 +1669,18 @@ class TestDiploRecipeBuilders:
         lua = diplo_lua.build_diplo_adoption_check(7)
         assert "ms_ActiveSessionID == 7" in lua
         assert 'print("ADOPTED|" .. tostring' in lua
-        # ms_Mode is traced but never gated on (may stay nil after adoption).
+        # ms_Mode is reported but never gated on (may stay nil after adoption).
         assert "ms_Mode" in lua
+        # The check is polled, so it must not print a trace line per poll.
+        assert "MCP_TRACE" not in lua
+
+    def test_adoption_reply_gives_the_state_for_one_log_line(self):
+        adopted, state = diplo_lua.parse_diplo_adoption(
+            ["ADOPTED|false", "ADOPT_STATE|ms_ActiveSessionID=nil|ms_Mode=nil"]
+        )
+        assert adopted is False
+        assert state == "ms_ActiveSessionID=nil ms_Mode=nil"
+        assert diplo_lua.parse_diplo_adoption(["ADOPTED|true"]) == (True, "")
 
     def test_effect_check_direction_and_delegation_flag(self):
         lua = diplo_lua.build_diplo_effect_check(0, 1, "DIPLOMATIC_DELEGATION")

@@ -449,7 +449,18 @@ class TestSendDealNotificationLua:
             0, 1, "abc123", "Test summary"
         )
         assert "local pid = 0" in lua
-        assert "NotificationManager.SendNotification(pid, nType," in lua
+        assert "mcpSendUserNotification(pid, 'MCPDEAL:abc123'," in lua
+
+    def test_sends_as_always_unique(self):
+        """The engine drops a second notification of one type as redundant
+        unless told otherwise: of four sent, the human saw one."""
+        lua = handoff.build_send_deal_notification_lua(
+            0, 1, "abc123", "Test summary"
+        )
+        assert "data.AlwaysUnique = true" in lua
+        assert "data[ParameterTypes.MESSAGE] = marker" in lua
+        assert "data[ParameterTypes.SUMMARY] = summary" in lua
+        assert "NotificationManager.SendNotification(pid, nType, data)" in lua
 
     def test_embeds_proposal_id(self):
         lua = handoff.build_send_deal_notification_lua(
@@ -479,7 +490,7 @@ class TestSendDealNotificationLua:
         lua = handoff.build_send_deal_notification_lua(
             0, 1, "abc123", "Test"
         )
-        assert 'print("NOTIFY_SENT|abc123")' in lua
+        assert 'print("NOTIFY_SENT|abc123|" .. how)' in lua
 
     def test_sentinel_present(self):
         lua = handoff.build_send_deal_notification_lua(

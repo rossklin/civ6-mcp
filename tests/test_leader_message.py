@@ -202,8 +202,10 @@ class TestBuildSendChatNotification:
         lua = leader_lua.build_send_chat_notification(0, 2, 'He said "hi"')
         assert '"MCPCHAT:2"' in lua
         assert '"He said \\"hi\\""' in lua
-        assert 'print("CHAT_NOTIFY_SENT|2")' in lua
-        assert "SendNotification(\n    0, nType" in lua
+        assert 'print("CHAT_NOTIFY_SENT|2|" .. how)' in lua
+        assert "__LUA_" not in lua and "__MCP_" not in lua
+        assert "mcpSendUserNotification(\n    0, " in lua
+        assert "data.AlwaysUnique = true" in lua
 
 
 class TestChatShimRespondListener:

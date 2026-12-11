@@ -11,7 +11,7 @@ As the turn agent, your task is to play through a full turn loop as explained be
 
 Each turn in order:
 1. Before anything else you must call `wait_for_turn()` to verify your turn has started. Recall on timeout.
-2. Call `get_full_game_state` only AFTER `wait_for_turn()` completed. It is refused while it is not your turn.
+2. Call `get_full_game_state` only AFTER `wait_for_turn()` has answered "Your turn". Never send the two calls in the same message: the state call is then answered first and refused, while `wait_for_turn()` is still waiting.
 3. Execute planned items from the diary, unless new information has surfaced in the game state that makes the plan invalid. If there is no diary in the game state, skip this step.
 4. Take any other game actions.
 5. `end_turn` — advance the turn.
