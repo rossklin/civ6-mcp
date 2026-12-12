@@ -210,13 +210,16 @@ class AttackTarget:
 
     ``kind`` classifies the interaction: ``attack`` (default — military
     target with a damage estimate), ``capture`` (unescorted civilian; moving
-    onto the tile captures it, no damage fields), ``theological``
+    onto the tile captures it, no damage fields), ``displace`` (unescorted
+    civilian that cannot be captured, such as a great person; moving onto
+    the tile sends it back to its owner's nearest city), ``theological``
     (religious combat; dd/da are theological damage), or ``district`` (a
     hostile defensible district — city center, encampment; ``unit_type`` is
     the DISTRICT_* type, ``hp``/``hp_max`` the defense layer that takes
     damage (walls first, else district HP) and ``city`` the owning city's
     name). ``captures`` names a civilian stacked with the defender — a melee
-    kill of the escort captures it.
+    kill of the escort captures it. ``displaces`` names one that retreats to
+    its owner's nearest city instead.
     """
 
     unit_type: str
@@ -241,6 +244,7 @@ class AttackTarget:
     wall_damage: int | None = None
     kind: str = "attack"
     captures: str = ""
+    displaces: str = ""
     hp_max: int = 0  # district targets only
     city: str = ""  # district targets only: owning city's name
     # Promotion class of a unit target without the PROMOTION_CLASS_ prefix

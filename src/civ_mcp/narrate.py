@@ -126,7 +126,8 @@ def _format_attack_target(t: lq.AttackTarget, label: str | None = None) -> str:
     Full detail: damage to defender, kill flag, counter-damage (melee only),
     wall damage for a walled district, both sides' strength in the fight and
     the modifiers, split by side when the token carries the split. Capture
-    targets (unescorted civilians) render as a move-onto instruction;
+    targets (unescorted civilians) render as a move-onto instruction, and
+    so do displace targets (civilians that retreat instead);
     theological targets are labelled as religious combat. Legacy bare
     ``x,y`` targets (no estimate) render plain.
 
@@ -142,6 +143,13 @@ def _format_attack_target(t: lq.AttackTarget, label: str | None = None) -> str:
             parts.append(f" HP:{t.hp}")
         parts.append(" (move onto the tile)")
         return "".join(parts)
+    if t.kind == "displace":
+        # A civilian that cannot be captured (great people, ...)
+        return (
+            f"    >> CAN DISPLACE: {t.unit_type} at ({t.x},{t.y})"
+            " (move onto the tile: it is not captured, it retreats to its"
+            " owner's nearest city)"
+        )
     if label is None:
         label = "THEOLOGICAL" if t.kind == "theological" else "CAN ATTACK"
     is_district = t.kind == "district"
@@ -174,6 +182,11 @@ def _format_attack_target(t: lq.AttackTarget, label: str | None = None) -> str:
         parts.append(f", strength {t.attacker_strength} vs {t.defender_strength}")
     if t.captures:
         parts.append(f" [kill escort to capture {t.captures}]")
+    if t.displaces:
+        parts.append(
+            f" [killing the escort does not capture {t.displaces}:"
+            " it retreats to its owner's nearest city]"
+        )
     if t.attacker_modifiers or t.defender_modifiers:
         sides = []
         if t.attacker_modifiers:

@@ -305,7 +305,9 @@ def build_attack_unit(unit_id: int, target_x: int, target_y: int) -> str:
       old inline builder wrongly required war for every attack);
     * occupancy-class tile classification: combat targets the military
       defender; an adjacent melee-capable attacker captures an unescorted
-      civilian (a move onto the tile, no damage); religious attackers engage
+      civilian (a move onto the tile, no damage), or displaces one that
+      retreats to its owner's nearest city instead (great people and the
+      other ``CanRetreatWhenCaptured`` units); religious attackers engage
       only the religious unit — military units cannot attack religious units
       (that path is UNITCOMMAND_CONDEMN_HERETIC or theological combat);
     * operation routing mirrors the UI (Civ6Common.RequestMoveOperation):
@@ -316,13 +318,14 @@ def build_attack_unit(unit_id: int, target_x: int, target_y: int) -> str:
       CanStartOperation with the target params.
 
     Emits ``OK:RANGE_ATTACK`` / ``OK:AIR_ATTACK`` / ``OK:MELEE_ATTACK`` /
-    ``OK:THEOLOGICAL_ATTACK`` / ``OK:CAPTURE`` (the ``pre_hp:``/``your HP:``
+    ``OK:THEOLOGICAL_ATTACK`` / ``OK:CAPTURE`` / ``OK:DISPLACE`` (the ``pre_hp:``/``your HP:``
     fields feed game_state.attack_unit's post-combat GameCore poll; for a
     defensible-district target ``pre_hp`` is the defense layer that takes
     damage — walls first, else district HP) or ``ERR:*`` with a specific
     reason. Whether a strike landed is not provable in Lua state; the
     GameCore poll gives the concrete outcome (combat HP deltas, district
-    defense HP, or the ownership change of a capture).
+    defense HP, the ownership change of a capture, or the attacker standing
+    on the tile after a displacement).
     """
     return (
         load_lua_template("attack_unit.lua")
@@ -620,12 +623,15 @@ def _parse_attack_target(token: str) -> AttackTarget:
              dd/da are the engine's predicted damage to the defender/attacker
              (from CombatManager.SimulateAttackInto), carried verbatim.
              kind: attack (default) | capture (unescorted civilian — move
-             onto the tile; no damage fields) | theological (religious
+             onto the tile; no damage fields) | displace (unescorted
+             civilian that retreats to its owner's nearest city instead
+             of being captured, e.g. a great person) | theological (religious
              combat; dd/da are theological damage) | district (hostile
              defensible district: eName is the DISTRICT_* type, with
              ``~max:N`` the defense layer's max HP and ``~city:NAME`` the
              owning city). captures names a civilian escorted by the
-             defender (melee kill captures it). class is the target unit's
+             defender (melee kill captures it), displaces one that
+             retreats instead. class is the target unit's
              promotion class without the PROMOTION_CLASS_ prefix.
       old:   ``eName@tx,ty(EHP hp)``
       legacy:``tx,ty``  (bare — tests only; no estimate)
@@ -689,6 +695,7 @@ def _parse_attack_target(token: str) -> AttackTarget:
             wall_damage=_opt_int("wd"),
             kind=fields.get("kind", "attack") or "attack",
             captures=fields.get("captures", "") or "",
+            displaces=fields.get("displaces", "") or "",
             hp_max=int(fields.get("max", "0") or "0"),
             city=(fields.get("city", "") or "").strip(),
             promotion_class=fields.get("class", "") or "",

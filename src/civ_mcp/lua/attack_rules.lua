@@ -76,8 +76,12 @@ local function attackProfile(unit)
     return p
 end
 
--- One unit on a tile: {unit, owner, type, hp, max, class}. class is the
--- promotion class without its PROMOTION_CLASS_ prefix, "" when it has none.
+-- One unit on a tile: {unit, owner, type, hp, max, class, retreats}. class
+-- is the promotion class without its PROMOTION_CLASS_ prefix, "" when it has
+-- none. retreats is the GameInfo.Units CanRetreatWhenCaptured column: such a
+-- civilian (every great person, the Archaeologist, some DLC units) is not
+-- captured by a unit that moves onto it - it is sent back to the nearest
+-- city of its owner. The mover takes the tile; the unit is "displaced".
 local function attackUnitRecord(u)
     local info = GameInfo.Units[u:GetType()]
     local max = u:GetMaxDamage()
@@ -89,6 +93,7 @@ local function attackUnitRecord(u)
         hp = max - u:GetDamage(),
         max = max,
         class = pc and (tostring(pc):gsub("^PROMOTION_CLASS_", "")) or "",
+        retreats = info ~= nil and info.CanRetreatWhenCaptured == true,
     }
 end
 
@@ -127,7 +132,8 @@ end
 --                                   on it kills it.
 --                  kind is nil when there is nothing to fight. A civilian
 --                  capture is left to the caller, since it depends on the
---                  attacker and the distance.
+--                  attacker and the distance. So is the displacement of a
+--                  civilian that retreats instead (civ.retreats).
 --
 -- Hostile means: owned by a barbarian or free city (owner >= 62), or by a
 -- player `me` is at war with, or a religious unit facing a religious
@@ -334,7 +340,7 @@ end
 -- (_parse_attack_target):
 --
 --   NAME@x,y~hp:N~dd:N~da:N~r:0|1[~kind:K][~max:N][~city:NAME][~wd:N]
---     [~captures:NAME][~class:C][~as:N][~ds:N][~ma:a,b][~md:c,d]
+--     [~captures:NAME|~displaces:NAME][~class:C][~as:N][~ds:N][~ma:a,b][~md:c,d]
 --
 --   NAME      the unit type, or the DISTRICT_ type of a district target
 --   hp        the target's HP; for a district the defense layer that takes
@@ -344,6 +350,9 @@ end
 --   kind      theological | district (a plain attack has none)
 --   wd        estimated damage to a district's walls, when it has walls
 --   captures  a civilian on the tile that a melee kill of its escort captures
+--   displaces a civilian on the tile that retreats to its owner's nearest
+--             city, instead of being captured, when a melee kill of its
+--             escort takes the tile
 --   class     the target's promotion class
 --   as, ds    attacker's / defender's strength in this fight
 --   ma, md    the modifier texts of the attacker / the defender
@@ -374,9 +383,9 @@ local function attackTargetToken(unit, profile, tile, tx, ty)
         if sim ~= nil and tile.district.wMax > 0 then tok = tok .. "~wd:" .. sim.wallDmg end
     end
     -- Only a MELEE kill captures the civilian the defender escorts: a unit
-    -- that fires never does.
+    -- that fires never does. A civilian that retreats is displaced instead.
     if tile.civ ~= nil and profile.cs > 0 and not profile.firesRanged then
-        tok = tok .. "~captures:" .. tile.civ.type
+        tok = tok .. (tile.civ.retreats and "~displaces:" or "~captures:") .. tile.civ.type
     end
     if class ~= "" then tok = tok .. "~class:" .. class end
     if sim ~= nil then

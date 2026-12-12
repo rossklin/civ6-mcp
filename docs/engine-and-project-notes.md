@@ -117,6 +117,18 @@ Live-verified at T53 to T54 on 2026-12-09 (Sumeria at war with Russia), through 
 - **Refusals.** `attack_unit` answered `NOT_VISIBLE` for a tile in the fog and `NOT_AT_WAR` for a Russian Scout before the war. An Archer with no line of sight got `NO_LOS`, and the listing showed no target for it.
 - Not yet seen: a foreign siege unit's `bombard:` display, a stealth unit, a lone support unit and a capture.
 
+### Civilians that retreat instead of being captured
+
+Added 2026-12-12, from the game's data and the project owner's report.
+
+Live-verified at T125 on 2026-12-12 (Maya at war with Cree): a Hul'che in Coba listed `CAN DISPLACE: UNIT_GREAT_GENERAL`, `get_combat_estimate` answered `CIVILIAN_TARGET` with the retreat text, and `attack_unit` answered `DISPLACE` and confirmed the Hul'che on the general's tile. Not yet seen: the `~displaces:` field for an escorted one, and `move_unit`'s `DISPLACE_MOVE`.
+
+- `GameInfo.Units` has a `CanRetreatWhenCaptured` column. It is true for every great person and the Archaeologist in `Units.xml`, and for some DLC units. All of them are `FORMATION_CLASS_CIVILIAN`.
+- When a hostile unit moves onto such a unit it is not captured. It is moved to the nearest city of its owner, and the mover takes the tile.
+- The attack rules record the flag as `retreats` on the civilian record. The Units section lists such a target as `kind:displace` (`CAN DISPLACE`), and as `~displaces:` in place of `~captures:` when a defender escorts it.
+- `attack_unit` answers `OK:DISPLACE` and verifies by position: our unit must stand on the target tile in GameCore. The ownership check of a capture would never succeed.
+- `move_unit` answers `OK:DISPLACE_MOVE` when the only foreign unit on the destination is such a civilian. Like `CAPTURE_MOVE`, the tag does not test for war.
+
 ### Combat estimate for a chosen tile
 
 `get_combat_estimate(unit_id, x, y)` (`combat_estimate.lua`) gives the estimate the Units section lists, for any tile in view. The line of a target is built in one place, `attackTargetToken` in `attack_rules.lua`, which both `units.lua` and `combat_estimate.lua` call; `units.py` parses it and `narrate._format_attack_target` prints it, with the lead-in ESTIMATE for the tool. The differences from the listing are deliberate:

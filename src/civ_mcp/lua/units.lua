@@ -29,7 +29,9 @@
 -- the same call the UI combat preview uses, authoritative for damage,
 -- modifiers, and combat type); an unescorted civilian adjacent to a
 -- melee-capable attacker is a CAPTURE target (move onto the tile - civilians
--- are never valid ranged targets); religious targets appear only for
+-- are never valid ranged targets), or a DISPLACE target when it retreats to
+-- its owner's nearest city instead of being captured (great people and the
+-- other GameInfo.Units CanRetreatWhenCaptured rows); religious targets appear only for
 -- religious attackers (theological combat - the simulator reports
 -- CombatTypes.RELIGIOUS; military units cannot attack religious units).
 
@@ -169,8 +171,10 @@ for i, u in Players[id]:GetUnits():Members() do
                         do
                             -- An unescorted hostile civilian (cleared by the
                             -- rules on a district tile: no capture there).
-                            local civ, civHP = nil, 0
-                            if tile.civ ~= nil then civ, civHP = tile.civ.type, tile.civ.hp end
+                            local civ, civHP, civRetreats = nil, 0, false
+                            if tile.civ ~= nil then
+                                civ, civHP, civRetreats = tile.civ.type, tile.civ.hp, tile.civ.retreats
+                            end
                             -- Is there something to fight on the tile?
                             local hasTarget = tile.kind ~= nil
                             -- Engine validity gate - the same operation the
@@ -217,7 +221,11 @@ for i, u in Players[id]:GetUnits():Members() do
                                     -- attacker: move onto the tile to capture it.
                                     -- No damage simulation - civilians aren't damage
                                     -- targets, and ranged units cannot target them.
-                                    table.insert(tgtList, civ .. "@" .. tx .. "," .. ty .. "~hp:" .. civHP .. "~kind:capture")
+                                    -- A civilian that retreats when captured (great
+                                    -- people, ...) is not captured: it goes back to
+                                    -- its owner's nearest city - kind:displace.
+                                    local civKind = civRetreats and "displace" or "capture"
+                                    table.insert(tgtList, civ .. "@" .. tx .. "," .. ty .. "~hp:" .. civHP .. "~kind:" .. civKind)
                                 end
                             end
                         end

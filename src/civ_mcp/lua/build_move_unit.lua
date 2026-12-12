@@ -45,7 +45,9 @@
 -- Air units: the UI routes them through AIR_ATTACK/DEPLOY (Civ6Common) -
 -- not handled here, same as before this template existed.
 --
--- Emits OK:SWAPPING|<x>,<y>|from:<fx>,<fy>, OK:CAPTURE_MOVE|... or
+-- Emits OK:SWAPPING|<x>,<y>|from:<fx>,<fy>, OK:CAPTURE_MOVE|...,
+-- OK:DISPLACE_MOVE|...|displaces:<type> (the only foreign unit on the
+-- destination is a civilian that retreats instead of being captured) or
 -- OK:MOVING_TO|... on success; ERR:* lines otherwise
 -- (ERR:RELIGIOUS_UNIT_ON_TILE when a religious mover targets a tile held by
 -- a foreign religious unit).
@@ -102,6 +104,12 @@ local moverClass = occupancyClass(GameInfo.Units[unit:GetType()])
 local blockedBy = nil
 local foreignReligious = nil
 local hasHostile = false
+-- A foreign civilian that retreats when captured (GameInfo.Units
+-- CanRetreatWhenCaptured: great people, the Archaeologist, ...): moving
+-- onto it does not capture it, it goes back to its owner's nearest city.
+-- hasOtherForeign is any other foreign unit counted in hasHostile.
+local retreating = nil
+local hasOtherForeign = false
 local tgtUnits = Units.GetUnitsInPlotLayerID(targetX, targetY, MapLayers.ANY)
 if tgtUnits then
     for _, other in ipairs(tgtUnits) do
@@ -119,6 +127,11 @@ if tgtUnits then
             end
         else
             hasHostile = true
+            if info and info.CanRetreatWhenCaptured == true then
+                retreating = retreating or info.UnitType
+            else
+                hasOtherForeign = true
+            end
         end
     end
 end
@@ -155,5 +168,11 @@ if not UnitManager.CanStartOperation(unit, UnitOperationTypes.MOVE_TO, nil, para
 end
 UnitManager.RequestOperation(unit, UnitOperationTypes.MOVE_TO, params)
 local tag = hasHostile and "OK:CAPTURE_MOVE|" or "OK:MOVING_TO|"
-print(tag .. targetX .. "," .. targetY .. "|from:" .. fromX .. "," .. fromY)
+local note = ""
+if retreating ~= nil and not hasOtherForeign then
+    -- Only a retreating civilian stands there: nothing is captured.
+    tag = "OK:DISPLACE_MOVE|"
+    note = "|displaces:" .. retreating .. " (if hostile it is not captured - it retreats to its owner's nearest city)"
+end
+print(tag .. targetX .. "," .. targetY .. "|from:" .. fromX .. "," .. fromY .. note)
 print("__MCP_SENTINEL_TAG__")

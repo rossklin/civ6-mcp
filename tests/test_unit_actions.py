@@ -639,6 +639,9 @@ class TestBuildAttackUnit:
             assert f"OK:{tag}|" in lua
         # CAPTURE is a move, not damage — no poll, but reported
         assert "OK:CAPTURE|" in lua
+        # DISPLACE: a civilian that retreats instead of being captured
+        assert "OK:DISPLACE|" in lua
+        assert "CanRetreatWhenCaptured" in lua
         # pre_hp:/your HP: fields feed _extract_pre_hp/_extract_attacker_pre_hp
         assert "pre_hp:" in lua
         assert "your HP:" in lua
@@ -724,6 +727,33 @@ class TestGameStateAttackUnit:
         result = asyncio.run(gs.attack_unit(7, 12, 4))
         assert "capture did NOT complete" in result
         assert "UNIT_SETTLER" in result
+
+    def test_displace_verified_by_position(self):
+        # A great person is not captured: no ownership change, the attacker
+        # standing on the tile is the proof.
+        conn = _StubConnection(
+            ["OK:DISPLACE|unit:UNIT_GREAT_GENERAL at (12,4)", "---END---"],
+            read_lines=["POS|12|4", "---END---"],
+        )
+        gs = GameState.__new__(GameState)
+        gs.conn = conn
+        result = asyncio.run(gs.attack_unit(7, 12, 4))
+        assert result.startswith("DISPLACE|unit:UNIT_GREAT_GENERAL")
+        assert "was not captured" in result
+        assert "retreated to its owner's nearest city" in result
+        assert "holds (12,4)" in result
+        assert "did NOT complete" not in result
+
+    def test_displace_failure_reported_by_position(self):
+        conn = _StubConnection(
+            ["OK:DISPLACE|unit:UNIT_GREAT_GENERAL at (12,4)", "---END---"],
+            read_lines=["POS|11|4", "---END---"],
+        )
+        gs = GameState.__new__(GameState)
+        gs.conn = conn
+        result = asyncio.run(gs.attack_unit(7, 12, 4))
+        assert "did NOT complete" in result
+        assert "is at (11,4)" in result
 
     def test_no_damage_reports_failure(self):
         # Both HPs unchanged in GameCore -> the strike did not land; the

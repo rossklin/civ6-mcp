@@ -29,6 +29,10 @@
 --     always targets the military defender. A non-religious attacker
 --     engages the defender, or captures an unescorted civilian adjacent to
 --     it (a move onto the tile - no damage, requires Combat > 0). A
+--     civilian that retreats when captured (GameInfo.Units
+--     CanRetreatWhenCaptured: great people, the Archaeologist, ...) is not
+--     captured by that move: it goes back to its owner's nearest city and
+--     the attacker takes the tile (OK:DISPLACE instead of OK:CAPTURE). A
 --     religious attacker engages ONLY the religious unit: military units
 --     cannot attack religious units (that interaction is
 --     UNITCOMMAND_CONDEMN_HERETIC or theological combat), and religious
@@ -60,10 +64,11 @@
 -- up nor whether a strike landed is provable in Lua state right after the
 -- order, so the caller's GameCore poll gives the concrete outcome: damage
 -- on either combatant, district defense HP, the ownership change of a
--- capture, or the attacker's real position when the charge stopped short.
+-- capture, the attacker standing on the tile after a displacement, or the
+-- attacker's real position when the charge stopped short.
 --
 -- Emits OK:RANGE_ATTACK / OK:AIR_ATTACK / OK:MELEE_ATTACK /
--- OK:THEOLOGICAL_ATTACK / OK:CAPTURE (the pre_hp:/your HP: fields feed
+-- OK:THEOLOGICAL_ATTACK / OK:CAPTURE / OK:DISPLACE (the pre_hp:/your HP: fields feed
 -- game_state.attack_unit's post-combat GameCore poll; for a district
 -- target pre_hp is the defense layer that takes damage - walls first,
 -- else the district HP) or ERR:* with a specific reason.
@@ -130,9 +135,18 @@ end
 -- The combat target (district, defender, religious unit or lone support
 -- unit - tagged target_class:SUPPORT so the caller's GameCore poll reads
 -- the support unit, not a defender, as the enemy), or else an unescorted
--- civilian next to a melee-capable attacker: a capture.
+-- civilian next to a melee-capable attacker: a capture, or a displacement
+-- when the civilian retreats to its owner's nearest city instead (same
+-- engine order, isCapture covers both; isDisplace tells them apart).
 local simName, simHP, simMax = nil, 0, 0
 local isCapture = false
+local isDisplace = false
+-- What moving onto the unescorted civilian does, for the messages.
+local civVerb = (tile.civ ~= nil and tile.civ.retreats) and "displace" or "capture"
+local civNote = ""
+if tile.civ ~= nil and tile.civ.retreats then
+    civNote = " It cannot be captured: a unit that moves onto it sends it back to its owner's nearest city."
+end
 local isTheological = tile.kind == "theological"
 local isSupport = tile.kind == "support"
 if tile.kind == "district" then
@@ -142,6 +156,7 @@ elseif tile.target ~= nil then
 elseif tile.civ ~= nil and cs > 0 and dist == 1 and not isAir then
     simName, simHP, simMax = tile.civ.type, tile.civ.hp, tile.civ.max
     isCapture = true
+    isDisplace = tile.civ.retreats
 end
 
 if simName == nil then
@@ -160,11 +175,11 @@ if simName == nil then
     elseif tile.civ ~= nil then
         local civName = tile.civ.type
         if cs <= 0 or isAir then
-            print("ERR:CAPTURE_NOT_POSSIBLE|" .. civName .. " at (" .. tx .. "," .. ty .. ") is an unescorted civilian; capturing it requires a melee-capable unit (Combat > 0, not air) moving onto the tile.")
+            print("ERR:CAPTURE_NOT_POSSIBLE|" .. civName .. " at (" .. tx .. "," .. ty .. ") is an unescorted civilian; to " .. civVerb .. " it a melee-capable unit (Combat > 0, not air) must move onto the tile." .. civNote)
         elseif dist > 1 then
-            print("ERR:OUT_OF_RANGE|" .. civName .. " at (" .. tx .. "," .. ty .. ") is an unescorted civilian - move adjacent (distance 1) to capture it; current distance " .. dist .. ".")
+            print("ERR:OUT_OF_RANGE|" .. civName .. " at (" .. tx .. "," .. ty .. ") is an unescorted civilian - move adjacent (distance 1) to " .. civVerb .. " it; current distance " .. dist .. "." .. civNote)
         else
-            print("ERR:ATTACK_BLOCKED|Cannot move onto (" .. tx .. "," .. ty .. ") to capture " .. civName .. ".")
+            print("ERR:ATTACK_BLOCKED|Cannot move onto (" .. tx .. "," .. ty .. ") to " .. civVerb .. " " .. civName .. ".")
         end
     elseif tile.trader ~= nil then
         print("ERR:TRADER_TARGET|" .. tile.trader.type .. " at (" .. tx .. "," .. ty .. ") is a trader - it cannot be attacked or captured. Move a military unit onto its tile and use unit_action UNITCOMMAND_PLUNDER_TRADE_ROUTE.")
@@ -260,18 +275,27 @@ UnitManager.RequestOperation(unit, UnitOperationTypes.MOVE_TO, params)
 -- in this script - a stale position would misreport a charge that reached
 -- the target and struck as stopped short. The caller's GameCore poll gives
 -- the concrete outcome: damage on either combatant, district defense HP, the
--- ownership change of a capture, or - when nothing landed - where the
--- attacker actually ended up (the OUTCOME line's att_pos/att_dist).
-if isCapture then
+-- ownership change of a capture, the attacker's arrival on the tile of a
+-- displaced civilian, or - when nothing landed - where the attacker
+-- actually ended up (the OUTCOME line's att_pos/att_dist).
+if isDisplace then
+    print("OK:DISPLACE|unit:" .. simName .. " at (" .. tx .. "," .. ty .. ")")
+elseif isCapture then
     print("OK:CAPTURE|unit:" .. simName .. " at (" .. tx .. "," .. ty .. ")")
 elseif isTheological then
     print("OK:THEOLOGICAL_ATTACK|target:" .. simName .. " at (" .. tx .. "," .. ty .. ")|pre_hp:" .. simHP .. "/" .. simMax .. "|your HP:" .. myHP)
 else
     -- A civilian stacked with the defender is captured if the melee attack
     -- kills its escort (matches the units.lua ~captures: target listing;
-    -- none on a district tile, where the rules clear the civilian).
+    -- none on a district tile, where the rules clear the civilian). One
+    -- that retreats is displaced instead (the ~displaces: listing). Only a
+    -- melee attack reaches this branch.
     local capNote = ""
-    if tile.civ ~= nil then capNote = "|captures:" .. tile.civ.type .. " if the defender dies" end
+    if tile.civ ~= nil and tile.civ.retreats then
+        capNote = "|displaces:" .. tile.civ.type .. " if the defender dies (not captured - it retreats to its owner's nearest city)"
+    elseif tile.civ ~= nil then
+        capNote = "|captures:" .. tile.civ.type .. " if the defender dies"
+    end
     print("OK:MELEE_ATTACK|target:" .. simName .. " at (" .. tx .. "," .. ty .. ")|pre_hp:" .. simHP .. "/" .. simMax .. "|your HP:" .. myHP .. "|CS:" .. cs .. capNote .. classNote)
 end
 print("__MCP_SENTINEL_TAG__")

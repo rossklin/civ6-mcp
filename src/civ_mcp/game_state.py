@@ -238,7 +238,9 @@ class GameState:
         lines = await self.conn.execute_write(lua)
         result = _action_result(lines)
         # Post-move: read actual position from GameCore (move is async in InGame)
-        if result.startswith(("MOVING_TO", "CAPTURE_MOVE", "SWAPPING")):
+        if result.startswith(
+            ("MOVING_TO", "CAPTURE_MOVE", "DISPLACE_MOVE", "SWAPPING")
+        ):
             try:
                 pos_lines = await self.conn.execute_read(
                     lq.build_unit_position_query(
@@ -266,7 +268,7 @@ class GameState:
                                 )  # positive dy = south (higher Y = south in Civ 6)
                                 result += f"|(moved dx:{dx:+d} dy:{dy:+d})"
                                 tgt_match = re.search(
-                                    r"(?:MOVING_TO|CAPTURE_MOVE|SWAPPING)\|(\d+),(\d+)",
+                                    r"(?:MOVING_TO|CAPTURE_MOVE|DISPLACE_MOVE|SWAPPING)\|(\d+),(\d+)",
                                     result,
                                 )
                                 if tgt_match:
@@ -341,6 +343,32 @@ class GameState:
         # attack kind has a GameCore-verifiable effect: damage changes at
         # least one combatant's HP, and a civilian capture changes the
         # civilian's ownership (OURS| lines) — no damage lands for a capture.
+        # A civilian that retreats instead of being captured (great people)
+        # changes nothing but the attacker's position: it takes the tile.
+        if result.startswith("DISPLACE"):
+            displaced_type = _extract_captured_type(result)
+            now: tuple[int, int] | None = None
+            for _ in range(4):
+                await asyncio.sleep(0.4)
+                now = await self._read_unit_position(unit_id, "attack_unit displace")
+                if now == (target_x, target_y):
+                    return (
+                        result
+                        + f"\n  Post-combat: {displaced_type} was not captured — it"
+                        " retreated to its owner's nearest city. Your unit now"
+                        f" holds ({target_x},{target_y})."
+                    )
+            where = f"is at ({now[0]},{now[1]})" if now else "could not be located"
+            log.warning(
+                "attack_unit: displace of %s at (%d,%d) not confirmed, unit %s %s",
+                displaced_type, target_x, target_y, unit_id, where,
+            )
+            return result + (
+                f"\n  Post-combat: the move did NOT complete — your unit {where},"
+                f" not on ({target_x},{target_y}); the order may have been silently"
+                " blocked (popup/diplomacy) or movement rules prevented entering"
+                " the tile."
+            )
         is_melee = result.startswith("MELEE_ATTACK")
         is_ranged = result.startswith("RANGE_ATTACK")
         is_air = result.startswith("AIR_ATTACK")
@@ -2172,10 +2200,11 @@ def _extract_attacker_pre_hp(result: str) -> int | None:
 
 
 def _extract_captured_type(result: str) -> str:
-    """Extract the captured civilian's unit type from a CAPTURE result.
+    """Extract the civilian's unit type from a CAPTURE or DISPLACE result.
 
     The Lua line is ``CAPTURE|unit:UNIT_SETTLER at (x,y)``; the type is the
-    ownership key checked against the GameCore OURS| lines.
+    ownership key checked against the GameCore OURS| lines. A DISPLACE line
+    has the same form and the type is only used in the report.
     """
     import re
 

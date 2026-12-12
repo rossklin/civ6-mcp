@@ -90,6 +90,8 @@ local function estimate()
             print("ERR:NO_TARGET|Religious units fight only other religious units (theological combat). There is none in view at " .. where .. ".")
         elseif tile.sawRel ~= nil and tile.civ == nil then
             print("ERR:RELIGIOUS_TARGET|" .. tile.sawRel.type .. " at " .. where .. " is a religious unit. Military units cannot attack it: use an apostle or inquisitor for theological combat, or unit_action UNITCOMMAND_CONDEMN_HERETIC.")
+        elseif tile.civ ~= nil and tile.civ.retreats then
+            print("ERR:CIVILIAN_TARGET|" .. tile.civ.type .. " at " .. where .. " is an unescorted civilian, so there is no combat to estimate. It cannot be captured: at war, a unit with melee strength that moves onto the tile sends it back to its owner's nearest city.")
         elseif tile.civ ~= nil then
             print("ERR:CIVILIAN_TARGET|" .. tile.civ.type .. " at " .. where .. " is an unescorted civilian, so there is no combat to estimate. At war, a unit with melee strength captures it by moving onto the tile.")
         elseif tile.trader ~= nil then

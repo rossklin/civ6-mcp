@@ -213,6 +213,31 @@ class TestParseUnits:
         assert t.est_damage_to_defender == 0
         assert t.is_kill is False
 
+    def test_target_displace_kind(self):
+        # A great person cannot be captured: it retreats to its owner's
+        # nearest city, so the target is listed as displace.
+        from civ_mcp.narrate import _format_attack_target
+
+        tgt = "UNIT_GREAT_GENERAL@14,6~hp:100~kind:displace"
+        line = f"2|Warrior|UNIT_WARRIOR|5,5|2.0/2.0|100/100|20|0|0|{tgt}|0|0|||"
+        t = parse_units_response([line])[0].targets[0]
+        assert t.kind == "displace"
+        assert t.unit_type == "UNIT_GREAT_GENERAL"
+        text = _format_attack_target(t)
+        assert "CAN DISPLACE: UNIT_GREAT_GENERAL at (14,6)" in text
+        assert "CAN CAPTURE" not in text
+        assert "retreats to its owner's nearest city" in text
+
+        # Escorted: a melee kill of the escort displaces it, no capture.
+        tgt2 = "UNIT_WARRIOR@15,7~hp:60~dd:55~da:10~r:0~displaces:UNIT_GREAT_GENERAL"
+        line2 = f"2|Warrior|UNIT_WARRIOR|5,5|2.0/2.0|100/100|20|0|0|{tgt2}|0|0|||"
+        t2 = parse_units_response([line2])[0].targets[0]
+        assert t2.displaces == "UNIT_GREAT_GENERAL"
+        assert t2.captures == ""
+        text2 = _format_attack_target(t2)
+        assert "does not capture UNIT_GREAT_GENERAL" in text2
+        assert "kill escort to capture" not in text2
+
     def test_target_theological_and_captures(self):
         # Theological combat estimate + escort-capture annotation on a
         # military target.
