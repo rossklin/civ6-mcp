@@ -35,6 +35,7 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from civ_mcp.effect_feed import collect_effects
+from civ_mcp.end_turn import clear_diplomacy_after_batch
 from civ_mcp.lua._helpers import FreeText
 from civ_mcp.world_watch import collect_world_changes
 
@@ -398,6 +399,12 @@ async def execute_commands(gs: GameState, commands_json: str, already_counted: i
             if late:
                 results.append("After the batch:")
                 results.extend(late)
+        # A command can leave a diplomacy session open (meeting a civ opens
+        # one) that would swallow the next diplomatic action, so close what
+        # is open, as end_turn does. Before the world read, so that what
+        # closing a session reveals can still land in this batch's report.
+        for note in await clear_diplomacy_after_batch(gs):
+            results.append(f"Diplomacy: {note}")
         if world_on:
             results.extend(_world_block(await collect_world_changes(gs) or []))
 

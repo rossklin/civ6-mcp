@@ -387,6 +387,43 @@ def test_late_changes_are_reported_before_the_next_batch():
     ]
 
 
+def test_diplomacy_is_cleared_after_the_batch_and_its_notes_are_shown(monkeypatch):
+    order: list[str] = []
+
+    async def clear(gs):
+        order.append(f"clear after {len(gs.conn.reads)} world read(s)")
+        return ["WAR — Brazil (Pedro II) is now at war with us!"]
+
+    monkeypatch.setattr(command_executor, "clear_diplomacy_after_batch", clear)
+    gs = _Game(
+        write_lines=[RuntimeError("no feedback log")],
+        read_lines=[_NO_CHANGE, _NO_CHANGE + ["UNIT_LOST|7|UNIT_WARRIOR|10|20"]],
+    )
+    assert _run(gs, [_RESEARCH]).splitlines() == [
+        "[1/1] set_research: RESEARCHING|TECH_MINING",
+        "Diplomacy: WAR — Brazil (Pedro II) is now at war with us!",
+        "Units no longer on the map:",
+        "  UNIT_WARRIOR [id:7] (last recorded at (10,20))",
+    ]
+    # Sessions are closed before the world read that follows the batch.
+    assert order == ["clear after 1 world read(s)"]
+
+
+def test_diplomacy_is_not_cleared_when_no_command_ran(monkeypatch):
+    calls: list[int] = []
+
+    async def clear(gs):
+        calls.append(1)
+        return []
+
+    monkeypatch.setattr(command_executor, "clear_diplomacy_after_batch", clear)
+    gs = _Game(
+        write_lines=[RuntimeError("no feedback log")], read_lines=[_NO_CHANGE]
+    )
+    _run(gs, [{"action": "no_such_command", "params": {}}])
+    assert calls == []
+
+
 def test_no_read_after_the_batch_when_no_command_ran():
     gs = _Game(
         write_lines=[RuntimeError("no feedback log")], read_lines=[_NO_CHANGE]

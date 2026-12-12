@@ -285,10 +285,36 @@ async def _congress_outcome_events(gs: GameState) -> list[lq.TurnEvent]:
     return events
 
 
-async def _auto_clear_diplomacy(gs: GameState) -> tuple[bool, list[str]]:
-    """Diplomacy housekeeping at every end_turn checkpoint: watch
-    diplomatic-state transitions, reject pending deals, close open
-    sessions.
+async def clear_diplomacy_after_batch(gs: GameState) -> list[str]:
+    """Diplomacy housekeeping at the end of a command batch.
+
+    A command can leave a diplomacy session open that nothing of ours
+    started: meeting a civilization opens a first-meeting session, and a
+    diplomatic action sent to that civ while it is open gets no answer
+    (live-verified, see docs/engine-and-project-notes.md). So the batch ends
+    with the same clean-up as end_turn. Returns the notes to show the agent:
+    wars and denouncements that began. A newly met civ is left out, because
+    the world watch describes it in full for the same batch.
+
+    Never raises: a failure is logged and the batch result stands.
+    """
+    try:
+        _, notes = await _auto_clear_diplomacy(gs, report_met=False)
+    except Exception:
+        log.warning("Diplomacy auto-clear after a command batch failed", exc_info=True)
+        return []
+    return notes
+
+
+async def _auto_clear_diplomacy(
+    gs: GameState, report_met: bool = True
+) -> tuple[bool, list[str]]:
+    """Diplomacy housekeeping at every end_turn checkpoint and after every
+    command batch: watch diplomatic-state transitions, reject pending deals,
+    close open sessions.
+
+    With ``report_met`` False a newly met civ is recorded in the state watch
+    but gets no note (see ``clear_diplomacy_after_batch``).
 
     Built-in-AI proposals and deals toward a managed agent are rare (the
     agent is only a valid target while it holds the local-player slot) and
@@ -338,7 +364,7 @@ async def _auto_clear_diplomacy(gs: GameState) -> tuple[bool, list[str]]:
             if prev is None:
                 # The query lists met civs only, so a player that appears
                 # after the first observation has just been met.
-                if gs._diplo_watch_seeded:
+                if gs._diplo_watch_seeded and report_met:
                     notes.append(
                         f"MET — {civ} ({leader}), a new civilization."
                         " See the diplomacy state."
@@ -359,7 +385,7 @@ async def _auto_clear_diplomacy(gs: GameState) -> tuple[bool, list[str]]:
                 )
         gs._diplo_watch_seeded = True
     except Exception:
-        log.debug("Diplomatic-state watch failed", exc_info=True)
+        log.warning("Diplomatic-state watch failed", exc_info=True)
 
     # 1. Reject pending trade deals (also closes their sessions).
     any_resolved = False
@@ -375,13 +401,13 @@ async def _auto_clear_diplomacy(gs: GameState) -> tuple[bool, list[str]]:
                     d.other_leader_name,
                 )
             except Exception:
-                log.debug(
+                log.warning(
                     "Auto-decline of deal from P%d failed",
                     d.other_player_id,
                     exc_info=True,
                 )
     except Exception:
-        log.debug("Pending deal scan failed", exc_info=True)
+        log.warning("Pending deal scan failed", exc_info=True)
 
     # 2. Close any remaining diplomacy sessions — silently.  (Whatever the
     # session carried — proposal, demand, peace offer — the agent cannot
@@ -390,7 +416,7 @@ async def _auto_clear_diplomacy(gs: GameState) -> tuple[bool, list[str]]:
     try:
         sessions = await gs.get_diplomacy_sessions()
     except Exception:
-        log.debug("Diplomacy session scan failed", exc_info=True)
+        log.warning("Diplomacy session scan failed", exc_info=True)
         return any_resolved, notes
     for s in sessions:
         try:
@@ -398,7 +424,7 @@ async def _auto_clear_diplomacy(gs: GameState) -> tuple[bool, list[str]]:
                 lq.build_diplomacy_respond(s.other_player_id, "EXIT")
             )
         except Exception:
-            log.debug(
+            log.warning(
                 "Session EXIT with P%d failed", s.other_player_id, exc_info=True
             )
             continue

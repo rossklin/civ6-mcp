@@ -316,11 +316,14 @@ Added 2026-12-12. The baseline also holds the players we have met (`GetDiplomacy
 Live-verified at T97 on 2026-12-12 (Rome), through `execute_commands`:
 
 - **`HasMet` is fresh in GameCore.** A Scout stepped next to Brazil's border; the read after the batch reported the meeting, and the InGame details query had the block on its first attempt.
-- **The block is complete on the turn of meeting**, except that the capital was not revealed yet: "Cities: 1 (all in fog)". The seven tiles around Rio de Janeiro were revealed a moment later and came under "Since your last command" in the next batch.
-- **Diplomacy works on the same turn.** Meeting a new civ triggers a leader session. `send_diplomatic_action` with `DIPLOMATIC_DELEGATION` to the id from the block generated `NO_ANSWER` when sent while that session was still open. The cleanup then removed the session. Sending a delegation on the same turn after the session was closed worked. 
+- **The block is complete on the turn of meeting**, except that the capital is not revealed: "Cities: 1 (all in fog)".
+- **The capital is revealed only when the human goes through the first-meeting screen.** When the project owner closed the leader screen by hand, the seven tiles around Rio de Janeiro were revealed and came under "Since your last command" in the next batch. In the two runs where the server closed the session (`EXIT`), no tiles were revealed, also not in later batches. Which choice on the screen causes the reveal was not recorded; it is assumed to be the exchange of capital information.
+- **Diplomacy works on the same turn once the first-meeting session is closed.** Meeting a new civ opens a leader session. `send_diplomatic_action` with `DIPLOMATIC_DELEGATION` to the id from the block answered `NO_ANSWER` while that session was still open. The command's own cleanup then removed the session, and the same command was accepted on the second try.
+- **The batch now closes the session itself.** `execute_commands` ends with `end_turn.clear_diplomacy_after_batch` (the clean-up of `_auto_clear_diplomacy`: state watch, pending deals declined, sessions closed), after the settle wait and before the world read. With that, the delegation sent in the batch after the meeting was accepted on the first try, with nobody touching the UI. A diplomatic action in the same batch as the move that causes the meeting is still sent while the session is open.
+- The clean-up's WAR and DENOUNCED notes are printed in the batch as `Diplomacy: ...` lines (not yet seen live). A meeting gets no note there, since the block above covers it, and is recorded in the state watch, so the turn report does not announce it again (not yet checked live).
 - The game's own notification ("You have met a new civilization") arrived under the command that caused the meeting, in the same batch.
 
-Not yet seen live: a city-state met (this game has none), two players met in one batch, a managed civ met, and the fallback line. The turn rollover report still prints its own "MET" note for the same meeting (`end_turn._auto_clear_diplomacy`).
+Not yet seen live: a city-state met (this game has none), two players met in one batch, a managed civ met, and the fallback line. The turn rollover report still prints its "MET" note for a meeting that happens while the seat is off the clock (`end_turn._auto_clear_diplomacy`).
 
 ## Which context has fresh state
 

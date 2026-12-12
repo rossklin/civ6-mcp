@@ -161,6 +161,40 @@ class TestNewlyMet:
         _, notes = _run(gs)
         assert notes == []
 
+    def test_after_a_batch_a_meeting_is_recorded_without_a_note(self):
+        """The world watch describes the new civ for the same batch, and the
+        turn report must not announce it again."""
+        gs = _FakeGS(state_lines=[_state(2, "Rome", "Trajan", "NEUTRAL")])
+        _run(gs)
+        gs.conn._state_lines.append(_state(3, "Brazil", "Pedro II", "NEUTRAL"))
+        assert asyncio.run(end_turn.clear_diplomacy_after_batch(gs)) == []
+        assert gs._diplo_state_watch[3] == "NEUTRAL"
+        _, notes = _run(gs)
+        assert notes == []
+
+    def test_after_a_batch_a_war_is_reported_and_sessions_are_closed(self):
+        gs = _FakeGS(
+            state_lines=[_state(2, "Rome", "Trajan", "WAR")],
+            sessions=[DiplomacySession(2, "Rome", "Trajan")],
+        )
+        gs._diplo_state_watch = {2: "NEUTRAL"}
+        gs._diplo_watch_seeded = True
+
+        async def go():
+            notes = await end_turn.clear_diplomacy_after_batch(gs)
+            await asyncio.sleep(0)  # let the scheduled cleanup task run
+            return notes
+
+        notes = asyncio.run(go())
+        assert len(notes) == 1 and "WAR" in notes[0]
+        assert gs.cleanup_scheduled is True
+
+    def test_after_a_batch_a_failure_is_swallowed(self):
+        class _Broken:
+            conn = None
+
+        assert asyncio.run(end_turn.clear_diplomacy_after_batch(_Broken())) == []
+
     def test_first_civ_met_after_empty_seed_reported(self):
         """Nobody met at the first query — the first meeting still counts."""
         gs = _FakeGS(state_lines=[])
