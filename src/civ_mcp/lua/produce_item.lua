@@ -11,7 +11,7 @@
 --   ERR:CANNOT_PRODUCE|...   the item is not offered in this city at all
 --   ERR:CANNOT_START|...     offered, but cannot start now; with the reasons
 --                            the production tables show (production_check.lua)
---   MAYBE:PRODUCING|<item>|canStart=false[|REASONS:...][|PILLAGED:...]
+--   MAYBE:PRODUCING|<item>|canStart=false[|REASONS:...][|TILES:...][|PILLAGED:...]
 --                            requested although the BUILD operation test
 --                            failed for the given tile; the caller reads the
 --                            queue back to see whether it took
@@ -56,9 +56,9 @@ local function produce()
         return "ERR:MISSING_COORDS|" .. ITEM_NAME .. " is a wonder and requires target_x/target_y for placement. Use place_map_tack to check whether a tile is valid."
     end
 
-    local blocked, note, checkErr = mcpProductionStartCheck(pCity, KIND, item)
+    local blocked, note, checkErr, tiles = mcpProductionStartCheck(pCity, KIND, item)
     if blocked then return "ERR:CANNOT_START|" .. ITEM_NAME .. " cannot start: " .. blocked end
-    if note then return "ERR:CANNOT_START|" .. ITEM_NAME .. " cannot start: " .. note end
+    if note then return "ERR:CANNOT_START|" .. ITEM_NAME .. " cannot start: " .. note .. ". Tiles: " .. tostring(tiles) end
     local warning = ""
     if checkErr then warning = "|WARNING: the start check failed (" .. checkErr .. ")" end
 
@@ -82,6 +82,7 @@ local function produce()
     local line = "MAYBE:PRODUCING|" .. ITEM_NAME .. "|canStart=false"
     local reasons = mcpFailureReasons(opResults)
     if #reasons > 0 then line = line .. "|REASONS:" .. table.concat(reasons, "; ") end
+    if tiles then line = line .. "|TILES:" .. tiles end
     -- Pillaged districts, for an actionable error.
     local pillaged = {}
     for _, d in pCity:GetDistricts():Members() do

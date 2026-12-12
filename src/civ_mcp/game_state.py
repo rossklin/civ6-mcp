@@ -679,11 +679,24 @@ class GameState:
         # operation test failed for the given tile; the request was sent, so
         # verify via readback.
         if any("MAYBE:" in l for l in lines):
+            # Fields of the MAYBE line; their texts contain no "|".
             op_reasons = ""
+            valid_tiles = ""
             for ml in lines:
-                if "|REASONS:" in ml:
-                    op_reasons = ml.split("|REASONS:", 1)[1].split("|PILLAGED:", 1)[0]
-                    break
+                if "MAYBE:" not in ml:
+                    continue
+                for part in ml.split("|"):
+                    if part.startswith("REASONS:"):
+                        op_reasons = part[len("REASONS:") :]
+                    elif part.startswith("TILES:"):
+                        valid_tiles = part[len("TILES:") :]
+                break
+            tiles_hint = ""
+            if valid_tiles:
+                tiles_hint = (
+                    f" Tried ({target_x},{target_y}). Tiles it can go on:"
+                    f" {valid_tiles}. Use place_map_tack to check another tile."
+                )
             try:
                 verify_lines = await self.conn.execute_read(
                     lq.build_verify_production(city_id, item_name)
@@ -695,7 +708,9 @@ class GameState:
                     )
                 else:
                     hint = ""
-                    if itype == "DISTRICT":
+                    if tiles_hint:
+                        hint = tiles_hint
+                    elif itype == "DISTRICT":
                         hint = f" Tried ({target_x},{target_y}). Use place_map_tack to check a tile."
                     elif itype == "BUILDING":
                         # Check if Lua reported pillaged districts

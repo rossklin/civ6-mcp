@@ -14,8 +14,8 @@ local function CityProductionOptions(cityId)
     local START_COL = " | CANNOT START: reason, or NEEDS TILE PURCHASE (only when the item cannot be started right now)"
     local sections = {
         {key="UNITS:",              header="type | production cost | turns to build | gold cost | faith cost  (- = cannot be purchased with that yield)" .. START_COL},
-        {key="BUILDINGS:",          header="type | production cost | turns to build | gold cost | faith cost" .. START_COL},
-        {key="DISTRICTS:",          header="type | production cost | turns to build | gold cost | faith cost" .. START_COL},
+        {key="BUILDINGS:",          header="type | production cost | turns to build | gold cost | faith cost | placement tiles (wonders only: the 5 nearest the city center, 'buy' = buy it with purchase_tile first; - = needs no tile)" .. START_COL},
+        {key="DISTRICTS:",          header="type | production cost | turns to build | gold cost | faith cost | placement tiles (the 5 with the best adjacency bonus on the map as it is now, 'buy' = buy it with purchase_tile first; use place_map_tack to plan other tiles)" .. START_COL},
         {key="PROJECTS:",           header="type | production cost | turns to build | name | description" .. START_COL},
         {key="FAITH PURCHASE ONLY (not in the tables above; buy with purchase_item, yield_type YIELD_FAITH):", header="type | faith cost | CANNOT BUY NOW: reason (only when the purchase is refused right now)"},
         {key="REPAIRS (DISTRICTS)", header="type | production cost | turns to build"},
@@ -39,13 +39,25 @@ local function CityProductionOptions(cityId)
     -- started now, else "|CANNOT START: <reasons>" or "|NEEDS TILE
     -- PURCHASE: ..." from the shared start check. A check that raised is
     -- collected in startErrors and reported once below the tables.
+    -- For a district or building it is preceded by the placement tiles
+    -- column ("-" for a plain building, which needs no tile).
     local startErrors = {}
     local function startColumn(kind, row, name)
-        local blocked, note, err = mcpProductionStartCheck(pCity, kind, row)
+        local blocked, note, err, tiles = mcpProductionStartCheck(pCity, kind, row)
         if err then table.insert(startErrors, name .. ": " .. err) end
-        if blocked then return "|CANNOT START: " .. blocked end
-        if note then return "|" .. note end
-        return ""
+        local col = ""
+        if kind == "DISTRICT" or kind == "BUILDING" then
+            if tiles then
+                col = "|" .. tiles
+            elseif kind == "BUILDING" and not row.IsWonder then
+                col = "|-"
+            else
+                col = "|?"
+            end
+        end
+        if blocked then return col .. "|CANNOT START: " .. blocked end
+        if note then return col .. "|" .. note end
+        return col
     end
     -- Gold purchase cost, or -1. Like the game's ProductionPanel, a gold
     -- price is only offered for items whose PurchaseYield is YIELD_GOLD:
@@ -281,7 +293,7 @@ local function CityProductionOptions(cityId)
         end
     end
     if #startErrors > 0 then
-        table.insert(parts, "WARNING: the start check failed for " .. #startErrors .. " item(s), so they are listed without a CANNOT START verdict. First error: " .. startErrors[1])
+        table.insert(parts, "WARNING: the start check failed for " .. #startErrors .. " item(s), so they are listed without a CANNOT START verdict (and with ? for placement tiles). First error: " .. startErrors[1])
     end
     if #faithErrors > 0 then
         table.insert(parts, "WARNING: faith cost lookup failed for " .. #faithErrors .. " item(s), their faith cost shows as '-'. First error: " .. faithErrors[1])

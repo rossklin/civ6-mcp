@@ -139,6 +139,26 @@ class TestSetCityProductionVerification:
         assert "PILLAGED" not in result
         assert "Tried (3,4)" in result
 
+    def test_unconfirmed_request_lists_the_valid_tiles(self):
+        """MAYBE with TILES, queue not changed → the tiles are in the error."""
+        gs = _gs(
+            write_lines=[
+                [
+                    "MAYBE:PRODUCING|DISTRICT_CAMPUS|canStart=false"
+                    "|TILES:20,15 (+4 science), 19,19 (+2 science, buy) +7 more"
+                ]
+            ],
+            read_lines=[["NOT_SET|current=nil|expected=DISTRICT_CAMPUS"]],
+        )
+        result = asyncio.run(
+            gs.set_city_production(65536, "DISTRICT", "DISTRICT_CAMPUS", 3, 4)
+        )
+        assert result == (
+            "Error: CANNOT_START|DISTRICT_CAMPUS cannot start. Tried (3,4). "
+            "Tiles it can go on: 20,15 (+4 science), 19,19 (+2 science, buy) "
+            "+7 more. Use place_map_tack to check another tile."
+        )
+
     def test_verify_failure_falls_through(self):
         """If verify itself throws, return the original OK optimistically."""
 

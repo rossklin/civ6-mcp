@@ -41,11 +41,26 @@ local function mcpTraderCap(playerId)
     return count >= cap, count, cap
 end
 
--- Number of tiles the city could buy that pass test(plot). Same lookup as
--- the game's GetCityRelatedPlotIndexesDistrictsAlternative /
+-- Plot indexes of the tiles the city OWNS that can hold the item now: the
+-- tiles the game's placement screen offers. paramKey is PARAM_DISTRICT_TYPE
+-- or PARAM_BUILDING_TYPE (a wonder).
+local function mcpOwnedPlacementPlots(pCity, paramKey, hash)
+    local out = {}
+    local p = {}
+    p[CityOperationTypes[paramKey]] = hash
+    local targets = CityManager.GetOperationTargets(pCity, CityOperationTypes.BUILD, p)
+    local plots = targets and targets[CityOperationResults.PLOTS]
+    if plots then
+        for _, plotId in ipairs(plots) do out[#out + 1] = plotId end
+    end
+    return out
+end
+
+-- Plot indexes of the tiles the city could buy that pass test(plot). Same
+-- lookup as the game's GetCityRelatedPlotIndexesDistrictsAlternative /
 -- ...WondersAlternative (AdjacencyBonusSupport.lua).
-local function mcpCountPurchasablePlots(pCity, test)
-    local n = 0
+local function mcpBuyablePlacementPlots(pCity, test)
+    local out = {}
     local params = {}
     params[CityCommandTypes.PARAM_PLOT_PURCHASE] = UI.GetInterfaceModeParameter(CityCommandTypes.PARAM_PLOT_PURCHASE)
     local res = CityManager.GetCommandTargets(pCity, CityCommandTypes.PURCHASE, params)
@@ -53,15 +68,81 @@ local function mcpCountPurchasablePlots(pCity, test)
     if plots then
         for _, plotId in pairs(plots) do
             local plot = Map.GetPlotByIndex(plotId)
-            if plot and test(plot) then n = n + 1 end
+            if plot and test(plot) then out[#out + 1] = plotId end
         end
     end
-    return n
+    return out
+end
+
+-- District types that have adjacency rules at all, built on first use.
+local mcpAdjacencyDistricts = nil
+local function mcpHasAdjacencyRules(districtType)
+    if mcpAdjacencyDistricts == nil then
+        mcpAdjacencyDistricts = {}
+        for r in GameInfo.District_Adjacencies() do mcpAdjacencyDistricts[r.DistrictType] = true end
+    end
+    return mcpAdjacencyDistricts[districtType] == true
+end
+
+-- The placement tiles of a district or wonder as text: at most MCP_TILE_CAP
+-- tiles, then "+N more". A district's tiles are ranked by the adjacency
+-- bonus the placement screen shows on them: plot:GetAdjacencyYield(player,
+-- cityId, districtIndex, yieldIndex) summed over the yields
+-- (GetAdjacentYieldBonusString in AdjacencyBonusSupport.lua). That is the
+-- bonus on the map as it is now; unlike a map tack it does not count
+-- planned districts. Ties, and all tiles of a wonder (which has no
+-- adjacency bonus of its own), are ordered owned before buyable, then
+-- nearest the city center. Example:
+--   20,15 (+4 gold), 19,19 (+2 gold, buy), 20,17 (+0) +7 more
+-- "buy" marks a tile that must be bought first. "none" when there is no tile.
+local MCP_TILE_CAP = 5
+local function mcpPlacementTileList(pCity, kind, row, owned, buyable)
+    local owner, cityId = pCity:GetOwner(), pCity:GetID()
+    local cx, cy = pCity:GetX(), pCity:GetY()
+    local ranked = kind == "DISTRICT" and mcpHasAdjacencyRules(row.DistrictType)
+    local entries = {}
+    local function add(plotId, buy)
+        local plot = Map.GetPlotByIndex(plotId)
+        if plot == nil then return end
+        local e = {id = plotId, x = plot:GetX(), y = plot:GetY(), buy = buy, total = 0, parts = {}}
+        e.dist = Map.GetPlotDistance(cx, cy, e.x, e.y)
+        if ranked then
+            for y in GameInfo.Yields() do
+                local b = plot:GetAdjacencyYield(owner, cityId, row.Index, y.Index)
+                if b and b > 0 then
+                    e.total = e.total + b
+                    e.parts[#e.parts + 1] = string.format("+%g %s", b, y.YieldType:gsub("^YIELD_", ""):lower())
+                end
+            end
+            if #e.parts == 0 then e.parts[1] = "+0" end
+        end
+        if buy then e.parts[#e.parts + 1] = "buy" end
+        entries[#entries + 1] = e
+    end
+    for _, id in ipairs(owned) do add(id, false) end
+    for _, id in ipairs(buyable) do add(id, true) end
+    if #entries == 0 then return "none" end
+    table.sort(entries, function(a, b)
+        if a.total ~= b.total then return a.total > b.total end
+        if a.buy ~= b.buy then return not a.buy end
+        if a.dist ~= b.dist then return a.dist < b.dist end
+        return a.id < b.id
+    end)
+    local shown = {}
+    for i = 1, math.min(#entries, MCP_TILE_CAP) do
+        local e = entries[i]
+        local s = e.x .. "," .. e.y
+        if #e.parts > 0 then s = s .. " (" .. table.concat(e.parts, ", ") .. ")" end
+        shown[#shown + 1] = s
+    end
+    local text = table.concat(shown, ", ")
+    if #entries > MCP_TILE_CAP then text = text .. " +" .. (#entries - MCP_TILE_CAP) .. " more" end
+    return text
 end
 
 -- Whether the city can start producing an item that passed the exclusion
 -- test. kind is "UNIT", "BUILDING", "DISTRICT" or "PROJECT"; row its
--- GameInfo row. Returns three values:
+-- GameInfo row. Returns four values:
 --   blocked: nil when it can start, else the reasons joined with "; "
 --   note:    nil, or "NEEDS TILE PURCHASE: ..." for a district or wonder
 --            whose only obstacle is that no OWNED tile can hold it while a
@@ -69,8 +150,12 @@ end
 --            enabled, as its placement screen can buy the tile)
 --   err:     nil, or the Lua error that stopped the check (then blocked and
 --            note are nil and the caller must report err)
+--   tiles:   nil for an item that needs no tile, else where a district or
+--            wonder can go (see mcpPlacementTileList), or "placed at x,y"
+--            for a one-per-city district that is already on the map
 local function mcpProductionStartCheck(pCity, kind, row)
-    local blocked, note = nil, nil
+    local blocked, note, tiles = nil, nil, nil
+    local BUY_NOTE = "NEEDS TILE PURCHASE: no tile the city owns can hold it; buy one of the tiles marked 'buy' with purchase_tile first"
     local ok, e = pcall(function()
         local bq = pCity:GetBuildQueue()
         local owner, cityId = pCity:GetOwner(), pCity:GetID()
@@ -84,23 +169,41 @@ local function mcpProductionStartCheck(pCity, kind, row)
         local extra = nil
 
         if kind == "DISTRICT" then
-            local owned = 0
-            local p = {}
-            p[CityOperationTypes.PARAM_DISTRICT_TYPE] = row.Hash
-            local targets = CityManager.GetOperationTargets(pCity, CityOperationTypes.BUILD, p)
-            local plots = targets and targets[CityOperationResults.PLOTS]
-            if plots then owned = #plots end
-            local buyable = mcpCountPurchasablePlots(pCity, function(plot)
+            local owned = mcpOwnedPlacementPlots(pCity, "PARAM_DISTRICT_TYPE", row.Hash)
+            local buyable = mcpBuyablePlacementPlots(pCity, function(plot)
                 return plot:CanHaveDistrict(row.Index, owner, cityId)
             end)
-            if owned + buyable == 0 then
-                -- No tile at all. Fine only when the district is already on
-                -- the map (placed earlier, or being repaired).
-                local placed = false
-                for _, d in pCity:GetDistricts():Members() do
-                    if d:GetType() == row.Index then placed = true; break end
+            -- Already on the map (placed earlier, complete or not)?
+            local placedAt = nil
+            for _, d in pCity:GetDistricts():Members() do
+                if d:GetType() == row.Index then placedAt = d:GetX() .. "," .. d:GetY(); break end
+            end
+            if placedAt and row.OnePerCity then
+                tiles = "placed at " .. placedAt
+            else
+                -- A city at its population limit gets no operation targets
+                -- at all (seen live: 0 targets, while the buyable tiles
+                -- still pass CanHaveDistrict). The list is then built from
+                -- the city's own tiles with the same CanHaveDistrict test,
+                -- so it shows where the district could go once it can be
+                -- started. Only the list: the verdict below keeps the
+                -- engine's targets.
+                local listOwned = owned
+                if #owned == 0 and disabled then
+                    listOwned = {}
+                    for _, plotId in ipairs(Map.GetCityPlots():GetPurchasedPlots(pCity)) do
+                        local plot = Map.GetPlotByIndex(plotId)
+                        if plot and plot:CanHaveDistrict(row.Index, owner, cityId) then
+                            listOwned[#listOwned + 1] = plotId
+                        end
+                    end
                 end
-                if not placed then
+                tiles = mcpPlacementTileList(pCity, kind, row, listOwned, buyable)
+            end
+            if #owned + #buyable == 0 then
+                -- No tile at all. Fine only when the district is already on
+                -- the map.
+                if not placedAt then
                     disabled = true
                     extra = "no tile this city owns or can buy can hold this district"
                 end
@@ -111,17 +214,19 @@ local function mcpProductionStartCheck(pCity, kind, row)
                 end
                 if onlyLocation then
                     disabled = false
-                    note = "NEEDS TILE PURCHASE: no owned tile can hold it, but " .. buyable .. " tile(s) the city can buy can (purchase_tile first)"
+                    note = BUY_NOTE
                 end
             end
-        elseif kind == "BUILDING" and row.IsWonder and disabled
-            and results ~= nil and results[CityOperationResults.NO_SUITABLE_LOCATION] == true then
-            local buyable = mcpCountPurchasablePlots(pCity, function(plot)
+        elseif kind == "BUILDING" and row.IsWonder then
+            local owned = mcpOwnedPlacementPlots(pCity, "PARAM_BUILDING_TYPE", row.Hash)
+            local buyable = mcpBuyablePlacementPlots(pCity, function(plot)
                 return plot:CanHaveWonder(row.Index, owner, cityId)
             end)
-            if buyable > 0 then
+            tiles = mcpPlacementTileList(pCity, kind, row, owned, buyable)
+            if disabled and results ~= nil and results[CityOperationResults.NO_SUITABLE_LOCATION] == true
+                and #buyable > 0 then
                 disabled = false
-                note = "NEEDS TILE PURCHASE: no owned tile can hold it, but " .. buyable .. " tile(s) the city can buy can (purchase_tile first)"
+                note = BUY_NOTE
             end
         end
 
@@ -160,6 +265,6 @@ local function mcpProductionStartCheck(pCity, kind, row)
             end
         end
     end)
-    if not ok then return nil, nil, tostring(e) end
-    return blocked, note, nil
+    if not ok then return nil, nil, tostring(e), nil end
+    return blocked, note, nil, tiles
 end

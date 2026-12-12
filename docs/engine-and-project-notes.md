@@ -813,6 +813,17 @@ Read from the game's `ProductionPanel.lua` (`GetData`) and `AdjacencyBonusSuppor
 
 Before this change the tables dropped units and buildings that failed `CanStartOperation` and did not test districts and projects at all.
 
+#### Placement tiles
+
+Added 2026-12-12 and verified live the same day (Maya, T85). The DISTRICTS and BUILDINGS tables have a "placement tiles" column built from the same two tile lists (`mcpPlacementTileList`): at most 5 tiles, then "+N more", with tiles that must be bought first marked `buy`. `set_city_production` lists the same tiles when the engine refuses the given tile.
+
+- **Districts are ranked by adjacency bonus.** The placement screen gets the number it shows on a tile from `plot:GetAdjacencyYield(playerId, cityId, districtIndex, yieldIndex)`, once per yield (`GetAdjacentYieldBonusString` in `AdjacencyBonusSupport.lua`); we sum it over the yields. It is the bonus on the map as it is now and, unlike a map tack, does not count planned districts.
+- **Wonders have no adjacency bonus of their own**, so their tiles, tied district tiles and the tiles of districts without rows in `GameInfo.District_Adjacencies` are ordered owned before buyable, then nearest the city centre.
+- Seen live: Commercial Hub tiles on a river "+2 gold" and "+3 gold", Observatory tiles next to Plantations "+4 science". An invalid tile given to `set_city_production` was answered with the list.
+- **A city at its population limit gets no operation targets.** `GetOperationTargets` returned 0 plots for every district in the population 3 city, while its purchasable tiles still passed `CanHaveDistrict`, so the first version listed only tiles to buy. For a blocked district with no targets the list is now built from `Map.GetCityPlots():GetPurchasedPlots(city)` filtered with `CanHaveDistrict`; that gave 5 owned tiles for the Encampment and 10 for the Commercial Hub in that city, and its Commercial Hub line then led with owned tiles ("20,22 (+3 gold), 21,21 (+2 gold), ..."). Wonders in the same city did get targets.
+- A one-per-city district that is already on the map shows "placed at x,y" (seen for a Government Plaza under construction).
+- Wonder tiles are now looked up for every listed wonder, not only blocked ones, which adds one `GetOperationTargets` and one `GetCommandTargets` call per wonder and city.
+
 ### Faith purchase costs
 
 Read from the game's `ProductionPanel.lua` on 2026-12-01 (`ComposeUnitForPurchase`, `ComposeBldgForPurchase`, `ComposeDistrictForPurchase`). An item is offered for faith when its `PurchaseYield` is `YIELD_FAITH` or `city:GetGold():IsUnitFaithPurchaseEnabled(hash)` / `IsBuildingFaithPurchaseEnabled(hash)` is true, and `CityManager.CanStartCommand(city, CityCommandTypes.PURCHASE, true, params, false)` passes. The cost is `city:GetGold():GetPurchaseCost(yieldIndex, hash, formation)` for units and without the formation for buildings and districts. `cities.lua` follows this.
