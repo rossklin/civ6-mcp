@@ -80,8 +80,8 @@ Units:
 - `{"action": "move_unit", "params": {"unit_id": 0, "target_x": 10, "target_y": 20}}` — move toward a tile (can target tiles beyond this turn's movement range)
 - `{"action": "attack_unit", "params": {"unit_id": 0, "target_x": 10, "target_y": 20}}` — attack enemy at tile
 - `{"action": "unit_action", "params": {"unit_id": 0, "unit_action": "UNITCOMMAND_PLUNDER_TRADE_ROUTE"}}` — generic executor for any action shown in the unit's ">> unit_action:" list in the Units section (e.g. UNITCOMMAND_CONDEMN_HERETIC, UNITCOMMAND_PLUNDER_TRADE_ROUTE, UNITOPERATION_COASTAL_RAID). `unit_action` (the param) is the full action id exactly as listed. Add extra params to `params` only when the action needs them: `target_x`/`target_y`, `target_unit_id`, `improvement`, `promotion_type`, `wmd_type` — e.g. `{"action": "unit_action", "params": {"unit_id": 0, "unit_action": "UNITOPERATION_BUILD_IMPROVEMENT", "improvement": "IMPROVEMENT_MINE"}}`. The suffix in the list tells you which params it needs: `(x,y)` -> target_x/target_y; `(target_unit_id)` -> the partner unit (formations, corps/army — valid partner ids are in [partners:..]); `(improvement)` -> improvement=IMPROVEMENT_X (types shown in the unit's "Can build" list); `(promotion_type)` -> promotion_type=PROMOTION_X (options shown as CAN PROMOTE); `(wmd_type,x,y)` -> wmd_type (WMD_NUCLEAR_DEVICE | WMD_THERMONUCLEAR_DEVICE, types shown in [types:..]) plus the target tile. No suffix -> no extra params.
-- `{"action": "skip_unit", "params": {"unit_id": 0}}` — end the unit's turn (always works)
-- `{"action": "skip_remaining_units", "params": {}}` — fortify combat units, then skip the rest. This will also skip units with queued moves that were not issued this turn.
+- `{"action": "skip_unit", "params": {"unit_id": 0}}` — end the unit's turn (always works), consumes all movement
+- `{"action": "skip_remaining_units", "params": {}}` — fortify combat units, then skip the rest. This will also cancel queued moves that were not issued this turn.
 
 Settling & cities:
 - `{"action": "found_city", "params": {"unit_id": 0}}` — settle; must be at least 4 steps away from any other city
@@ -161,9 +161,9 @@ The behaviour below has been checked and works as intended. Most of it is simply
 
 Game state:
 - The game state is large (30-50k tokens), and it lists the full tech and civic trees, including the locked ones, every turn. This is intended and fits comfortably in your context. If the application warns that the tool output is big, ignore the warning.
-- Positive Y is north on the map, ositive X is east.
+- Unappointed governors are only listed via `get_available_governors`.
+- Positive Y is north on the map, positive X is east.
 - Your own units show HP only when they are damaged. A unit without an HP tag is at full health.
-- A unit tagged `[MOVING TO (x,y)]` still has full movement points at the start of your turn. It makes its queued move when `end_turn` is called, so do not issue the move again.
 - A unit tagged `[AUTO-EXPLORING]` also shows full movement points. It explores by itself when `end_turn` is called and keeps doing so every turn, so do not issue the order again. `UNITCOMMAND_CANCEL` or any new order ends it.
 - `[FORTIFIED]`, `[FORTIFYING]`, `[SLEEPING]`, `[ON ALERT]` and `[HEALING]` on a unit show the standing order it already has. These units need no new order. `[FORTIFYING]` means the unit has the fortify order but is still building its fortifications; it shows `[FORTIFIED]` once they are complete. A unit without such a tag has none, also when it stood still last turn.
 - `class:` on a unit, a foreign unit or an attack target is its promotion class (MELEE, RANGED, ANTI_CAVALRY, ...). A bonus worded "vs. melee units" applies to targets with `class:MELEE`.
@@ -174,6 +174,7 @@ Promotions:
 - A unit usually can't be promoted on the turn it earns the promotion because it needs movement points, and a unit that has just fought has none left.
 - The promotion options are not shown in the command output when a unit earns a promotion in the middle of your turn. They are listed in the Units section of `get_full_game_state`.
 - A unit will not show promotion options if it is mid command, for example [FORTIFYING]. When UNITCOMMAND_CANCEL is available, you will have to call that first, then get the game state again to see promotion options. 
+- We commonly use a game mod that reduces the health gained when promoting. This will cause a "-25" floater notification on the unit's tile.
 
 Command output:
 - `game:` lines come from the game asynchronously, so one can end up under a later command of the batch than the one that caused it. Use the coordinates and unit names in the line to tell what it belongs to, not its position in the output.
@@ -186,9 +187,31 @@ Command output:
 - A tribal village gives one random reward out of many: gold, faith, XP, era score, a tech or civic boost, population, a unit and others. What the `game:` lines show is the whole reward, also when it is only XP and era score.
 - The population reward of a tribal village is reported at the tile of the unit that entered the village, and the city that grew is not named. The population goes to your nearest city.
 - Command output for actions related to diplomacy, trade and messages is ordered separately from other actions.
+- `send_message` confirmation is truncated, the whole message is still sent.
 
 Unit actions:
 - A new unit that shares a tile with another unit of the same class, such as a new Warrior in a city with a garrisoned Slinger, needs to move to an un-stacked tile before performing any other actions.
+- If a unit failed to perform an action after moving, it is probably because it did not have enough movement points left for that action.
+- Auto-explore is sometimes cancelled by the game engine, for example if the unit saw an enemy or failed to move.
+- Action to condemn heretic does not show when you are adjacent to an enemy religious unit, only when you stand on top of it with a military unit.
+
+Other:
+- Ending the turn when a unit has queued movement that enters an invalid tile, for instance because a foreign unit has moved into it, will cause a blocker with no helpful details. End the turn with force=true or give the unit new orders.
+- You cannot purchase a unit when each arrival site in the city (eg city center and encampment for military units) is already occupied by a unit of the same type, since this would create a stacking conflict.
+
+### Some issues that are on the TODO list but haven't been fixed yet
+- The floater notifications (damage taken, healing etc) will always be listed on the unit standing on a tile, even if the numbers actually refer to for example the city center the unit is standing on.
+- There is no notification about pillaged buildings, you have to notice them in the production options.
+- The overview rounds figures up which in rare cases means it looks like you can afford a purchase but you can't.
+- If your civilian unit is captured, this will be reported as a kill, but you can see the unit listed under the foreign civ that captured it.
+- If you batch attacks against a unit, all attack outcomes will report the same pre-HP, so later attacks in the batch will appear to deal much more damage than they did.
+- Upgrade cost is missing.
+- City loyalty info has no detail.
+- `move_unit` doesn't report movement points left afterwards.
+- Great person activation requirement not visible until after recruiting.
+
+### What to do when you don't understand how something works
+Searching the civilopedia takes less than 0.1 seconds. Reading the rules explains the rules. Rather than repeated trial and error on some command where you don't fully understand the mechanisms, take the time to read the civilopedia. You have time for this. It is invaluable for anything that is not explained in sufficient detail in this reference or the tool output. 
 
 ## Strategic Patterns
 
@@ -197,7 +220,7 @@ Moving into a tile costs movement points depending on the terrain and features. 
 
 Before moving a builder, settler, or trader to a new tile, consider if there are threats. Civilians have zero combat strength — a single barbarian scout captures them. The cost of losing a builder (5-7 turns of production + charges) is almost always worse than taking one extra turn to check or escort. Conversely, you can (re-)capture a civilian unit once it is controlled by the barbarians or an enemy civ by moving onto it (or successfully attacking it's escorting military unit). Great People (and a few other units such as the Archaeologist) are the exception: they cannot be captured. Moving onto an enemy one sends it back to its owner's nearest city. The Units section lists such a target as CAN DISPLACE instead of CAN CAPTURE.
 
-You can use the move_unit command to initiate movement to a target that is further away than this turn's movement allows. The unit will then automatically continue towards that target at the end of each turn unless you give it other orders. A unit with such a queued move shows `[MOVING TO (x,y)]` in the Units section; if the tag is missing the unit has no standing order and needs a new one.
+You can use the move_unit command to initiate movement to a target that is further away than this turn's movement allows. The unit will then automatically continue towards that target at the end of each turn unless you give it other orders. A unit with such a queued move shows `[MOVING TO (x,y)]` in the Units section; if the tag is missing the unit has no standing order and needs a new one. A unit tagged `[MOVING TO (x,y)]` still has full movement points at the start of your turn. It makes its queued move when `end_turn` is called, so do not issue the move again.
 
 `get_pathing_estimate(unit_id, target_x, target_y)` returns the quickest path to a target, using the game's actual pathfinding and considering terrain and other movement modifiers. Reasoning about every step when moving to a distant target can be very difficult. Prefer calling this tool when moving more than a couple tiles. Also, unit movement may path around obstacles (even if they are temporary), in a way that sometimes selects long roundabout paths. So before calling move_unit, if you think this is a risk, get the pathing estimate to verify it will move the way you expect.
 
@@ -307,7 +330,7 @@ Do not use `WebFetch` or web search to look up rules. It would cause a blocking 
 | `move_unit` | Move to tile | unit_id, target_x, target_y required |
 | `attack_unit` | Attack enemy | unit_id, target_x, target_y; shows actual post-combat outcome (estimates are shown in the game state units section); melee/ranged/air/theological auto-detected; also captures unescorted civilians by moving onto them, or displaces one that cannot be captured, like a Great Person, which retreats to its owner's nearest city (theological combat between religious units needs no war) |
 | `unit_action` | Any other unit action | Executes the actions listed per-unit as ">> unit_action:" in the Units section (fortify, heal, sleep, alert, auto-explore, disband, formations, promote, upgrade, builder ops, religious ops, coastal raid, plunder trade route, condemn heretic, corps/army, airlift, rebase/deploy, spy ops, activate great people, ...). The ">> not yet possible:" line lists actions the unit could perform once their stated requirement is met — the reason shown is the engine's own (e.g. `FORM_CORPS — requires Nationalism`) |
-| `skip_unit` | End unit's turn | Always works |
+| `skip_unit` | End unit's turn | Always works, consumes all movement |
 | `found_city` | Settle | Settlers only |
 | `make_trade_route` | Start route | Traders; target_x/y of destination city |
 
