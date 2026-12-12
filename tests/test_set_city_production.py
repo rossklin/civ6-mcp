@@ -8,7 +8,9 @@ in a degenerate state. The OK-path verification catches this.
 import asyncio
 import types
 
+from civ_mcp import lua as lq
 from civ_mcp.game_state import GameState
+from civ_mcp.lua._helpers import lua_production_check
 
 
 class _StubConnection:
@@ -29,6 +31,33 @@ def _gs(write_lines, read_lines) -> GameState:
     gs = GameState.__new__(GameState)
     gs.conn = _StubConnection(write_lines, read_lines)
     return gs
+
+
+class TestProduceItemBuilder:
+    def test_template_is_fully_substituted(self):
+        lua = lq.build_produce_item(65536, "district", "DISTRICT_CAMPUS", 3, 4)
+        assert "__" not in lua.replace("__index", "")
+        assert 'local ITEM_NAME = "DISTRICT_CAMPUS"' in lua
+        assert 'local KIND = "DISTRICT"' in lua
+        assert "local TX, TY = 3, 4" in lua
+        assert "GameInfo.Districts[ITEM_NAME]" in lua
+        assert "CityOperationTypes.PARAM_DISTRICT_TYPE] = item.Hash" in lua
+
+    def test_shares_the_start_check_with_the_production_tables(self):
+        check = lua_production_check()
+        assert "local function mcpProductionStartCheck" in check
+        assert check in lq.build_produce_item(65536, "UNIT", "UNIT_WARRIOR")
+        assert check in lq.build_cities_query()
+
+    def test_district_needs_coordinates(self):
+        lua = lq.build_produce_item(65536, "DISTRICT", "DISTRICT_CAMPUS")
+        assert "ERR:MISSING_COORDS" in lua
+        assert "RequestOperation" not in lua
+
+    def test_unknown_item_type_is_refused(self):
+        lua = lq.build_produce_item(65536, "IMPROVEMENT", "IMPROVEMENT_FARM")
+        assert "ERR:INVALID_TYPE" in lua
+        assert "RequestOperation" not in lua
 
 
 class TestSetCityProductionVerification:
@@ -69,6 +98,46 @@ class TestSetCityProductionVerification:
             gs.set_city_production(65536, "BUILDING", "BUILDING_UNIVERSITY")
         )
         assert "CANNOT_PRODUCE" in result
+
+    def test_start_check_refusal_is_returned_with_reasons(self):
+        """ERR:CANNOT_START from the shared start check is passed through."""
+        gs = _gs(
+            write_lines=[
+                [
+                    "ERR:CANNOT_START|DISTRICT_CAMPUS cannot start: "
+                    "This city needs at least 4 Population."
+                ]
+            ],
+            read_lines=[],  # never called
+        )
+        result = asyncio.run(
+            gs.set_city_production(65536, "DISTRICT", "DISTRICT_CAMPUS", 3, 4)
+        )
+        assert result == (
+            "Error: CANNOT_START|DISTRICT_CAMPUS cannot start: "
+            "This city needs at least 4 Population."
+        )
+
+    def test_unconfirmed_request_reports_operation_reasons(self):
+        """MAYBE with reasons, queue not changed → the reasons are reported."""
+        gs = _gs(
+            write_lines=[
+                [
+                    "MAYBE:PRODUCING|DISTRICT_CAMPUS|canStart=false"
+                    "|REASONS:Too close to another city.|PILLAGED:DISTRICT_HARBOR"
+                ]
+            ],
+            read_lines=[["NOT_SET|current=nil|expected=DISTRICT_CAMPUS"]],
+        )
+        result = asyncio.run(
+            gs.set_city_production(65536, "DISTRICT", "DISTRICT_CAMPUS", 3, 4)
+        )
+        assert result.startswith(
+            "Error: CANNOT_START|DISTRICT_CAMPUS cannot start: "
+            "Too close to another city.."
+        )
+        assert "PILLAGED" not in result
+        assert "Tried (3,4)" in result
 
     def test_verify_failure_falls_through(self):
         """If verify itself throws, return the original OK optimistically."""

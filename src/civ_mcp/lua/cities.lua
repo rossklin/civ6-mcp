@@ -1,15 +1,22 @@
 -- Full narrated per-city report (production options, defense, buildings,
 -- distance matrix). __MCP_SENTINEL_TAG__ is replaced with the response
--- sentinel (see _helpers.SENTINEL).
+-- sentinel (see _helpers.SENTINEL). The next line is replaced with the shared
+-- production start check (production_check.lua).
+__LUA_PRODUCTION_CHECK__
+
 local function CityProductionOptions(cityId)
     -- Section headings in display order, each with its column header.
     -- Headings and headers are emitted only for sections that collect items,
     -- so empty sections are dropped from the output entirely.
+    -- The four production tables list every item the game's production
+    -- panel lists; one that cannot be started right now (greyed out in the
+    -- panel) has a last column with the game's reasons.
+    local START_COL = " | CANNOT START: reason, or NEEDS TILE PURCHASE (only when the item cannot be started right now)"
     local sections = {
-        {key="UNITS:",              header="type | production cost | turns to build | gold cost | faith cost  (- = cannot be purchased with that yield)"},
-        {key="BUILDINGS:",          header="type | production cost | turns to build | gold cost | faith cost"},
-        {key="DISTRICTS:",          header="type | production cost | turns to build | gold cost | faith cost"},
-        {key="PROJECTS:",           header="type | production cost | turns to build | name | description"},
+        {key="UNITS:",              header="type | production cost | turns to build | gold cost | faith cost  (- = cannot be purchased with that yield)" .. START_COL},
+        {key="BUILDINGS:",          header="type | production cost | turns to build | gold cost | faith cost" .. START_COL},
+        {key="DISTRICTS:",          header="type | production cost | turns to build | gold cost | faith cost" .. START_COL},
+        {key="PROJECTS:",           header="type | production cost | turns to build | name | description" .. START_COL},
         {key="FAITH PURCHASE ONLY (not in the tables above; buy with purchase_item, yield_type YIELD_FAITH):", header="type | faith cost | CANNOT BUY NOW: reason (only when the purchase is refused right now)"},
         {key="REPAIRS (DISTRICTS)", header="type | production cost | turns to build"},
         {key="REPAIRS (BUILDINGS)", header="type | production cost | turns to build"},
@@ -27,13 +34,18 @@ local function CityProductionOptions(cityId)
     local bq = pCity:GetBuildQueue()
     local goldIdx = GameInfo.Yields["YIELD_GOLD"].Index
     local cityGold = pCity:GetGold()
-    -- Localized text of a GameInfo text key with markup removed; "" for a
-    -- nil key (Locale.Lookup(nil) raises).
-    local function cleanText(key)
-        if key == nil then return "" end
-        local s = Locale.Lookup(key)
-        s = s:gsub("%[NEWLINE%]", " "):gsub("%[[Ii][Cc][Oo][Nn]_[%w_]+%]%s*", ""):gsub("%[COLOR[^%]]*%]", ""):gsub("%[ENDCOLOR%]", ""):gsub("\n", " "):gsub("|", "/")
-        return s
+    local cleanText = mcpCleanText
+    -- Last column of a production table line: "" when the item can be
+    -- started now, else "|CANNOT START: <reasons>" or "|NEEDS TILE
+    -- PURCHASE: ..." from the shared start check. A check that raised is
+    -- collected in startErrors and reported once below the tables.
+    local startErrors = {}
+    local function startColumn(kind, row, name)
+        local blocked, note, err = mcpProductionStartCheck(pCity, kind, row)
+        if err then table.insert(startErrors, name .. ": " .. err) end
+        if blocked then return "|CANNOT START: " .. blocked end
+        if note then return "|" .. note end
+        return ""
     end
     -- Gold purchase cost, or -1. Like the game's ProductionPanel, a gold
     -- price is only offered for items whose PurchaseYield is YIELD_GOLD:
@@ -142,70 +154,55 @@ local function CityProductionOptions(cityId)
         end)
         return cost
     end
-    -- Check Trader cap: game silently rejects Traders when count >= route capacity
-    local pTrade = Players[me]:GetTrade()
-    local traderCount = 0
-    for _, u in Players[me]:GetUnits():Members() do
-        if GameInfo.Units[u:GetType()].UnitType == "UNIT_TRADER" then traderCount = traderCount + 1 end
-    end
-    local routeCap = pTrade:GetOutgoingRouteCapacity()
-    local traderCapped = (traderCount >= routeCap)
+    -- Trader cap, for the faith-only table below (the start check applies
+    -- it to the UNITS table itself).
+    local traderCapped, traderCount, routeCap = mcpTraderCap(me)
+    -- As in the game's ProductionPanel, an item is listed when the
+    -- exclusion test CanProduce(hash, true) passes. Whether it can be
+    -- started now (the strict test and the rest of the shared start check)
+    -- only decides the last column: an unstartable item stays listed with
+    -- the reason, so the reader can see what is missing (population for
+    -- another district, a strategic resource, a repaired district, ...).
     -- MustPurchase items (religious units, worship buildings) are never
-    -- built with production: the game's ProductionPanel leaves them out of
-    -- its build lists even though CanProduce accepts them. They are listed
-    -- under FAITH PURCHASE ONLY below instead.
+    -- built with production: the panel leaves them out of its build lists
+    -- even though CanProduce accepts them. They are listed under FAITH
+    -- PURCHASE ONLY below instead.
     for unit in GameInfo.Units() do
         if not unit.MustPurchase and bq:CanProduce(unit.Hash, true) then
-            if unit.UnitType == "UNIT_TRADER" and traderCapped then
-                -- skip: game will silently reject (traders >= route capacity)
-            else
-                -- CanStartOperation catches missing strategic resources that CanProduce misses
-                local unitCheck = {}
-                unitCheck[CityOperationTypes.PARAM_UNIT_TYPE] = unit.Hash
-                local canStart = CityManager.CanStartOperation(pCity, CityOperationTypes.BUILD, unitCheck, true)
-                if canStart then
-                    local t = bq:GetTurnsLeft(unit.Hash)
-                    local gc = getGoldCost(unit, true)
-                    local adjCost = prodCost("GetUnitCost", unit)
-                    local fc = getFaithCost("UNIT", unit)
-                    registerOutput("UNITS:", unit.UnitType .. "|" .. adjCost .. "|" .. t .. "|" .. costStr(gc) .. "|" .. costStr(fc))
-                    listed[unit.UnitType] = true
-                end
-            end
+            local t = bq:GetTurnsLeft(unit.Hash)
+            local gc = getGoldCost(unit, true)
+            local adjCost = prodCost("GetUnitCost", unit)
+            local fc = getFaithCost("UNIT", unit)
+            registerOutput("UNITS:", unit.UnitType .. "|" .. adjCost .. "|" .. t .. "|" .. costStr(gc) .. "|" .. costStr(fc) .. startColumn("UNIT", unit, unit.UnitType))
+            listed[unit.UnitType] = true
         end
     end
     for bldg in GameInfo.Buildings() do
         if not bldg.MustPurchase and bq:CanProduce(bldg.Hash, true) then
-            -- CanStartOperation catches pillaged-district prerequisites that CanProduce misses
-            local bldgCheck = {}
-            bldgCheck[CityOperationTypes.PARAM_BUILDING_TYPE] = bldg.Hash
-            local canStart = CityManager.CanStartOperation(pCity, CityOperationTypes.BUILD, bldgCheck, true)
-            if canStart then
-                local t = bq:GetTurnsLeft(bldg.Hash)
-                local gc = -1
-                if not bldg.IsWonder then
-                    gc = getGoldCost(bldg, false)
-                end
-                local adjCost = prodCost("GetBuildingCost", bldg)
-                local fc = -1
-                if not bldg.IsWonder then fc = getFaithCost("BUILDING", bldg) end
-                registerOutput("BUILDINGS:", bldg.BuildingType .. "|" .. adjCost .. "|" .. t .. "|" .. costStr(gc) .. "|" .. costStr(fc))
-                listed[bldg.BuildingType] = true
+            local t = bq:GetTurnsLeft(bldg.Hash)
+            local gc = -1
+            if not bldg.IsWonder then
+                gc = getGoldCost(bldg, false)
             end
+            local adjCost = prodCost("GetBuildingCost", bldg)
+            local fc = -1
+            if not bldg.IsWonder then fc = getFaithCost("BUILDING", bldg) end
+            registerOutput("BUILDINGS:", bldg.BuildingType .. "|" .. adjCost .. "|" .. t .. "|" .. costStr(gc) .. "|" .. costStr(fc) .. startColumn("BUILDING", bldg, bldg.BuildingType))
+            listed[bldg.BuildingType] = true
         end
     end
     for dist in GameInfo.Districts() do
-        if bq:CanProduce(dist.Hash, true) then
+        if not dist.InternalOnly and bq:CanProduce(dist.Hash, true) then
             local t = bq:GetTurnsLeft(dist.Hash)
             local adjCost = prodCost("GetDistrictCost", dist)
-            registerOutput("DISTRICTS:", dist.DistrictType .. "|" .. adjCost .. "|" .. t .. "|-|" .. costStr(getFaithCost("DISTRICT", dist)))
+            registerOutput("DISTRICTS:", dist.DistrictType .. "|" .. adjCost .. "|" .. t .. "|-|" .. costStr(getFaithCost("DISTRICT", dist)) .. startColumn("DISTRICT", dist, dist.DistrictType))
         end
     end
     for proj in GameInfo.Projects() do
         if bq:CanProduce(proj.Hash, true) then
             local t = bq:GetTurnsLeft(proj.Hash)
             local adjCost = prodCost("GetProjectCost", proj)
-            registerOutput("PROJECTS:", proj.ProjectType .. "|" .. adjCost .. "|" .. t .. "|" .. cleanText(proj.Name) .. "|" .. cleanText(proj.Description))
+            registerOutput("PROJECTS:", proj.ProjectType .. "|" .. adjCost .. "|" .. t .. "|" .. cleanText(proj.Name) .. "|" .. cleanText(proj.Description) .. startColumn("PROJECT", proj, proj.ProjectType))
         end
     end
     -- Items that can be bought with faith but are not in the tables above:
@@ -282,6 +279,9 @@ local function CityProductionOptions(cityId)
                 table.insert(parts, line)
             end
         end
+    end
+    if #startErrors > 0 then
+        table.insert(parts, "WARNING: the start check failed for " .. #startErrors .. " item(s), so they are listed without a CANNOT START verdict. First error: " .. startErrors[1])
     end
     if #faithErrors > 0 then
         table.insert(parts, "WARNING: faith cost lookup failed for " .. #faithErrors .. " item(s), their faith cost shows as '-'. First error: " .. faithErrors[1])

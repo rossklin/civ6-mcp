@@ -258,6 +258,20 @@ def lua_attack_rules() -> str:
     """
     return _LUA_OCCUPANCY_CLASS + "\n" + load_lua_template("attack_rules.lua")
 
+
+def lua_production_check() -> str:
+    """Lua snippet: the production start check shared by table and command.
+
+    ``production_check.lua`` defines ``mcpProductionStartCheck`` (whether a
+    city can start an item now, with the engine's reasons when it cannot),
+    ``mcpFailureReasons``, ``mcpTraderCap`` and ``mcpCleanText``. Builders
+    substitute it for a template's ``__LUA_PRODUCTION_CHECK__`` line, so the
+    production tables (``cities.lua``) and ``set_city_production``
+    (``produce_item.lua``) give the same verdict and reasons.
+    """
+    return load_lua_template("production_check.lua")
+
+
 def lua_user_notification() -> str:
     """Lua snippet defining ``mcpSendUserNotification(pid, marker, summary)``.
 

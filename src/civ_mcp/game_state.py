@@ -673,8 +673,17 @@ class GameState:
         lines = await self.conn.execute_write(lua)
         result = _action_result(lines)
 
-        # If CanStartOperation failed but CanProduce passed, verify via readback
+        # An item the shared start check refuses comes back as
+        # ERR:CANNOT_START with the game's reasons (see produce_item.lua)
+        # and is returned as is. MAYBE: the start check passed but the BUILD
+        # operation test failed for the given tile; the request was sent, so
+        # verify via readback.
         if any("MAYBE:" in l for l in lines):
+            op_reasons = ""
+            for ml in lines:
+                if "|REASONS:" in ml:
+                    op_reasons = ml.split("|REASONS:", 1)[1].split("|PILLAGED:", 1)[0]
+                    break
             try:
                 verify_lines = await self.conn.execute_read(
                     lq.build_verify_production(city_id, item_name)
@@ -708,6 +717,11 @@ class GameState:
                                 f" Hint: {bld_info} may require a completed"
                                 " district or prerequisite building."
                             )
+                    if op_reasons:
+                        return (
+                            f"Error: CANNOT_START|{item_name} cannot start: "
+                            f"{op_reasons}.{hint}"
+                        )
                     return f"Error: CANNOT_START|{item_name} cannot start.{hint}"
             except Exception:
                 log.warning("Production readback failed", exc_info=True)

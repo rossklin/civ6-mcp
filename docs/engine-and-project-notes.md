@@ -790,6 +790,29 @@ Verified from InGame at T85 on 2026-12-02. `Game.GetReligion():GetReligions()` r
 
 The shared helpers in `lua/religion_beliefs.lua` build the belief lines and the set of taken beliefs for both religion queries. Faith income per turn is `Players[p]:GetReligion():GetFaithYield()`.
 
+### Which production items can be started
+
+Read from the game's `ProductionPanel.lua` (`GetData`) and `AdjacencyBonusSupport.lua` on 2026-12-12, and verified live the same day (Maya, T85) through `get_full_game_state` and `set_city_production`. Reasons seen from the strict test:
+
+- A population 3 city with one district: "Requires Population of 4 or greater." on every district. The district under construction in another city and the districts of cities below their limit had no reason.
+- Horseman without horses: "Insufficient Resources. This unit requires 20 Horses in order to produce."
+- Trader with the route capacity full: "Your Civilization needs more Trade Route capacity." So the strict test does report this, and our own Trader count is only a fallback.
+- Wonder with no tile: "No suitable location to construct this." Wonders with only a purchasable tile got the `NEEDS TILE PURCHASE` note.
+- A district on an invalid tile (a mountain) passed the start check and failed `CanStartOperation` with the tile, with no reasons in its results; the queue stayed empty.
+
+- **Two tests.** `bq:CanProduce(hash, true)` is the exclusion test and decides whether the panel lists an item at all. `bq:CanProduce(hash, false, true)` is the strict test: it returns `canStart, results`, and an item that fails is greyed out with `results[CityCommandResults.FAILURE_REASONS]` in its tooltip. The exclusion test does not check the population limit on districts, so a city at its limit still passes it for every district. For a unit the panel passes `{UnitType = hash, MilitaryFormationType = ...}` instead of the hash.
+- **Districts.** The panel counts the tiles the district could go on: owned ones from `CityManager.GetOperationTargets(city, CityOperationTypes.BUILD, {PARAM_DISTRICT_TYPE})[CityOperationResults.PLOTS]`, plus tiles the city can buy (`CityManager.GetCommandTargets(city, CityCommandTypes.PURCHASE, ...)[CityCommandResults.PLOTS]`) that pass `plot:CanHaveDistrict(index, owner, cityId)`. With no tile at all the district is disabled unless it is already on the map. With a tile, a strict failure whose only reason is `LOC_DISTRICT_ZONE_NO_SUITABLE_LOCATION` is ignored, because the placement screen can buy the tile. The panel also skips `InternalOnly` districts.
+- **Wonders.** A strict failure with `results[CityOperationResults.NO_SUITABLE_LOCATION] == true` is ignored when a purchasable tile passes `plot:CanHaveWonder(index, owner, cityId)`.
+- **`CityManager.CanStartOperation(city, op, params, true)` returns `canStart, results`** as well (`StrategicView_MapPlacement.lua`).
+
+`production_check.lua` (`mcpProductionStartCheck`) implements this for the production tables in `cities.lua` and for `set_city_production` (`produce_item.lua`). The tables list every item that passes the exclusion test and add a last column, `CANNOT START: <reasons>` or `NEEDS TILE PURCHASE: ...`, when it cannot be started now. `set_city_production` refuses such an item with `ERR:CANNOT_START` and the same text, without sending the request. Differences from the panel:
+
+- The purchasable-tile count leaves out the panel's `IsShownIfPlotPurchaseable` filter, which only hides tiles without an adjacency bonus.
+- Units and plain buildings are also tested with `CanStartOperation(BUILD)`, which earlier code relied on for a building whose district is pillaged. Districts, wonders and projects are not, as the operation needs a tile for the first two.
+- A Trader beyond the trade route capacity is marked unstartable by our own count, as the engine accepts it and then silently drops it.
+
+Before this change the tables dropped units and buildings that failed `CanStartOperation` and did not test districts and projects at all.
+
 ### Faith purchase costs
 
 Read from the game's `ProductionPanel.lua` on 2026-12-01 (`ComposeUnitForPurchase`, `ComposeBldgForPurchase`, `ComposeDistrictForPurchase`). An item is offered for faith when its `PurchaseYield` is `YIELD_FAITH` or `city:GetGold():IsUnitFaithPurchaseEnabled(hash)` / `IsBuildingFaithPurchaseEnabled(hash)` is true, and `CityManager.CanStartCommand(city, CityCommandTypes.PURCHASE, true, params, false)` passes. The cost is `city:GetGold():GetPurchaseCost(yieldIndex, hash, formation)` for units and without the formation for buildings and districts. `cities.lua` follows this.

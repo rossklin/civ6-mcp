@@ -12,6 +12,8 @@ from civ_mcp.lua._helpers import (
     _lua_get_city,
     load_lua_template,
     lua_attack_rules,
+    lua_production_check,
+    lua_quote,
 )
 from civ_mcp.lua.models import CitySnapshot
 
@@ -34,6 +36,7 @@ def build_cities_query(only_city_ids: list[int] | None = None) -> str:
         id_filter = "{" + ",".join(f"[{int(i)}]=true" for i in only_city_ids) + "}"
     return (
         load_lua_template("cities.lua")
+        .replace("__LUA_PRODUCTION_CHECK__", lua_production_check())
         .replace("__ONLY_CITY_IDS__", id_filter)
         .replace("__MCP_SENTINEL_TAG__", SENTINEL)
     )
@@ -122,117 +125,45 @@ def build_produce_item(
 ) -> str:
     """Set production for a city via CityManager.RequestOperation (InGame context).
 
-    item_type is UNIT/BUILDING/DISTRICT, item_name is e.g. UNIT_WARRIOR.
-    Uses .Hash for item refs and VALUE_REPLACE_AT position 0 to replace current production.
-    For districts, pass target_x/target_y to specify placement tile.
+    item_type is UNIT/BUILDING/DISTRICT/PROJECT, item_name is e.g.
+    UNIT_WARRIOR. Districts and wonders need target_x/target_y for the
+    placement tile. The Lua lives in ``produce_item.lua`` (which documents
+    the result lines) and uses the shared start check
+    (``lua_production_check``) that the production tables use, so an item
+    the tables mark CANNOT START is refused here with the same reasons.
     """
     itype = item_type.upper()
-    table_name = _ITEM_TABLE_MAP.get(itype, "Units")
-    param_key = _ITEM_PARAM_MAP.get(itype, "PARAM_UNIT_TYPE")
+    table_name = _ITEM_TABLE_MAP.get(itype)
+    param_key = _ITEM_PARAM_MAP.get(itype)
+    if table_name is None or param_key is None:
+        return _bail(
+            "ERR:INVALID_TYPE|item_type must be UNIT, BUILDING, DISTRICT or PROJECT"
+        )
+    if (target_x is None) != (target_y is None):
+        return _bail("ERR:MISSING_COORDS|target_x and target_y must be given together")
     # Districts require placement coordinates
-    if itype == "DISTRICT" and (target_x is None or target_y is None):
-        return (
-            f'print("ERR:MISSING_COORDS|{item_name} is a district and requires '
-            f"target_x/target_y for placement. Use place_map_tack to compare "
-            f'tiles.")\n'
-            f'print("{SENTINEL}")'
+    if itype == "DISTRICT" and target_x is None:
+        return _bail_lua(
+            lua_quote(
+                f"ERR:MISSING_COORDS|{item_name} is a district and requires "
+                "target_x/target_y for placement. Use place_map_tack to compare "
+                "tiles."
+            )
         )
-    # Extra params for district placement
-    xy_params = ""
-    xy_check_params = ""
-    if target_x is not None and target_y is not None:
-        xy_params = f"tParams[CityOperationTypes.PARAM_X] = {target_x}\ntParams[CityOperationTypes.PARAM_Y] = {target_y}"
-        xy_check_params = f"tCheck[CityOperationTypes.PARAM_X] = {target_x}\ntCheck[CityOperationTypes.PARAM_Y] = {target_y}"
-    return f"""
-{_lua_get_city(city_id)}
-local item = GameInfo.{table_name}["{item_name}"]
-if item == nil then {_bail(f"ERR:ITEM_NOT_FOUND|{item_name}")} end
-local bq = pCity:GetBuildQueue()
-if not bq:CanProduce(item.Hash, true) then
-    -- Diagnose why production is blocked
-    local reason = ""
-    pcall(function()
-        if item.PrereqDistrict then
-            local hasDistrict = false
-            for _, d in pCity:GetDistricts():Members() do
-                local dInfo = GameInfo.Districts[d:GetType()]
-                if dInfo and dInfo.DistrictType == item.PrereqDistrict then hasDistrict = true; break end
-            end
-            if not hasDistrict then reason = " (requires " .. item.PrereqDistrict .. " district)" end
-        end
-        if reason == "" and item.PrereqBuildingType then
-            reason = " (requires " .. item.PrereqBuildingType .. ")"
-        end
-        if reason == "" then
-            -- Check if building is already built in this city
-            local buildings = pCity:GetBuildings()
-            if buildings and buildings:HasBuilding(item.Index) then
-                reason = " (already built)"
-            end
-        end
-    end)
-    {
-        _bail_lua(
-            f'"ERR:CANNOT_PRODUCE|{item_name} cannot be produced in this city" .. reason'
-        )
-    }
-end
-{
-        ""
-        if itype != "BUILDING" or (target_x is not None and target_y is not None)
-        else f'''if item.IsWonder then
-    {_bail(f"ERR:MISSING_COORDS|{item_name} is a wonder and requires target_x/target_y for placement. Use place_map_tack to check whether a tile is valid.")}
-end'''
-    }
--- Trader cap check: game silently rejects when count >= route capacity
-if "{item_name}" == "UNIT_TRADER" then
-    local pTrade = Players[me]:GetTrade()
-    local traderCount = 0
-    for _, u in Players[me]:GetUnits():Members() do
-        if GameInfo.Units[u:GetType()].UnitType == "UNIT_TRADER" then traderCount = traderCount + 1 end
-    end
-    local routeCap = pTrade:GetOutgoingRouteCapacity()
-    if traderCount >= routeCap then
-        print("ERR:TRADER_CAP|Cannot build Trader: you have " .. traderCount .. " Traders but only " .. routeCap .. " trade route capacity. Build Markets or Lighthouses to increase capacity.")
-        print("{SENTINEL}")
-        return
-    end
-end
-local tCheck = {{}}
-tCheck[CityOperationTypes.{param_key}] = item.Hash
-{xy_check_params}
-local canStart = CityManager.CanStartOperation(pCity, CityOperationTypes.BUILD, tCheck, true)
-local tParams = {{}}
-tParams[CityOperationTypes.{param_key}] = item.Hash
-{xy_params}
--- Always EXCLUSIVE: set_city_production's contract is "replace the current
--- build", not "queue alongside existing items". EXCLUSIVE clears the queue
--- and writes one item, avoiding silent no-ops that hit REPLACE_AT when the
--- queue is in a degenerate state.
-tParams[CityOperationTypes.PARAM_INSERT_MODE] = CityOperationTypes.VALUE_EXCLUSIVE
-CityManager.RequestOperation(pCity, CityOperationTypes.BUILD, tParams)
-if canStart then
-    local turnsLeft = bq:GetTurnsLeft(item.Hash)
-    print("OK:PRODUCING|{item_name}|" .. turnsLeft .. " turns")
-else
-    -- Check for pillaged districts to give actionable error
-    local pillaged = {{}}
-    for _, d in pCity:GetDistricts():Members() do
-        if d:IsPillaged() then
-            local dInfo = GameInfo.Districts[d:GetType()]
-            if dInfo then table.insert(pillaged, dInfo.DistrictType) end
-        end
-    end
-    if #pillaged > 0 then
-        print("MAYBE:PRODUCING|{
-        item_name
-    }|canStart=false|PILLAGED:" .. table.concat(pillaged, ","))
-    else
-        print("MAYBE:PRODUCING|{item_name}|canStart=false")
-    end
-end
-print("{SENTINEL}")
-"""
+    tx = "nil" if target_x is None else str(int(target_x))
+    ty = "nil" if target_y is None else str(int(target_y))
+    return (
+        load_lua_template("produce_item.lua")
+        .replace("__LUA_PRODUCTION_CHECK__", lua_production_check())
+        .replace("__CITY_ID__", str(int(city_id)))
+        .replace("__ITEM_KIND__", itype)
+        .replace("__ITEM_TABLE__", table_name)
+        .replace("__PARAM_KEY__", param_key)
+        .replace("__ITEM_NAME__", lua_quote(item_name))
+        .replace("__TARGET_X__", tx)
+        .replace("__TARGET_Y__", ty)
+        .replace("__MCP_SENTINEL_TAG__", SENTINEL)
+    )
 
 
 def build_verify_production(city_id: int, item_name: str) -> str:
