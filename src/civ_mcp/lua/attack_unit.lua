@@ -44,6 +44,11 @@
 --     encampment, ... - GameInfo HitPoints > 0) outranks the units on its
 --     tile: combat targets the district, its garrisoned units are not
 --     separately targetable and take no damage while its defenses stand.
+--   * Land and sea, for an attack that moves onto the tile (melee, capture,
+--     theological): a naval unit attacks onto land only against a city
+--     center; a land unit never attacks onto water, embarked units included
+--     (ERR:WRONG_DOMAIN). A unit target must also pass the engine's
+--     CanAttackTarget (ERR:NOT_ATTACKABLE). See moveAttackBlock.
 --   * Operation routing mirrors the game UI (Civ6Common.RequestMoveOperation
 --     and units.lua's listing gate): DOMAIN_AIR -> AIR_ATTACK; a unit that
 --     fires (ranged or bombard strength, so siege units too) ->
@@ -244,6 +249,22 @@ end
 -- MOVE_TO attack-move: melee, civilian capture, theological combat (all
 -- identical engine orders - a theological charge closes and strikes on
 -- arrival like a melee charge, and the winner advances onto the tile).
+--
+-- CanStartOperation(MOVE_TO) below is true for attacks the engine then
+-- drops without a word (a melee ship against a unit on land), so the shared
+-- rules refuse those first, as the listing does: the land and sea rules,
+-- and for a unit target the engine's CanAttackTarget with the combat type
+-- of the simulation (moveAttackBlock). A capture has no combat to simulate.
+do
+    local sim = nil
+    if not isCapture then sim = simulateAttack(unit, prof, tx, ty) end
+    local blockCode, blockMsg = moveAttackBlock(unit, prof, tile, tx, ty, sim)
+    if blockCode ~= nil then
+        print("ERR:" .. blockCode .. "|" .. blockMsg)
+        print("__MCP_SENTINEL_TAG__")
+        return
+    end
+end
 params[UnitOperationTypes.PARAM_MODIFIERS] = UnitOperationMoveModifiers.ATTACK
     + UnitOperationMoveModifiers.MOVE_IGNORE_UNEXPLORED_DESTINATION
 if not UnitManager.CanStartOperation(unit, UnitOperationTypes.MOVE_TO, nil, params) then

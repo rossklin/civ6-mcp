@@ -110,6 +110,33 @@ The Units and Foreign Units sections show `bombard:N` in place of `RS:N` for a u
 
 `attack_outcome_query.lua` runs in GameCore, where `IsUnitVisible` does not exist, and keeps its own tile scan.
 
+### Melee attacks across land and sea
+
+Added on 2026-12-12 after agents reported a melee ship listing units on land as targets; `attack_unit` then answered "Combat could not resolve". Live results are at the end of this section.
+
+- **`CanStartOperation(MOVE_TO)` with the `ATTACK` modifier does not validate an attack.** It was true for a melee ship against a unit on land, and the engine then dropped the order without a word. The game's UI does not rely on it either: `Civ6Common.lua` `RequestMoveOperation` sends the `MOVE_TO` unchecked.
+- **The UI filters targets in the combat preview** (`UnitPanel.lua` `ReadTargetData`): a unit defender is shown only when `CombatManager.CanAttackTarget(attackerComponentID, defenderComponentID, combatType)` is true, with the combat type of the `SimulateAttackInto` result. A district defender is shown without a check.
+- **The rules are ours**, in `moveAttackDomainBlock` and `moveAttackBlock` of `attack_rules.lua`. They apply to an attack that moves onto the tile (melee, capture, theological), not to a unit that fires:
+  - a naval unit attacks onto a land tile only against a city center: no encampment, no unit, no capture. On water it attacks anything, embarked land units included;
+  - a land unit never attacks onto water, not even against an embarked land unit;
+  - a religious attacker has no land and sea rule. Whether it can attack an embarked religious unit from land is left to `CanAttackTarget`, and is not known;
+  - an adjacent hostile unit target must pass `CanAttackTarget`.
+- A refused target is not listed, `attack_unit` answers `ERR:WRONG_DOMAIN` or `ERR:NOT_ATTACKABLE`, and `get_combat_estimate` gives the same error in place of an estimate.
+- A `MCP_TRACE|attack_rules|` line is written when `CanAttackTarget` allows what a rule refuses, and when it alone refuses. Read these lines after a naval war to correct the rules.
+
+Not handled: `UnitOperationTypes.COASTAL_RAID`, which the UI tries before `MOVE_TO` for the same click.
+
+Live-verified at T56 to T57 on 2026-12-12 (Sumeria at war with Russia), through `get_full_game_state`, `get_combat_estimate` and `attack_unit`:
+
+- **A Galley next to a Warrior on land and a Galley on water** lists only the Galley. `attack_unit` at the Warrior answered `WRONG_DOMAIN` and sent no order; so did the estimate.
+- **A Scout next to a Warrior on land and a Galley on water** lists only the Warrior. `attack_unit` and the estimate at the Galley answered `WRONG_DOMAIN`.
+- **A Galley attacks a city center across a cliff edge.** Tula was listed for a Galley on a water tile whose edge to the city is a cliff; the attack landed (city 200 -> 163, Galley 54 -> 27), as estimated (~34 and ~26).
+- **A land Apostle attacks an embarked Apostle.** It was listed as theological combat, as in the UI, so `CanAttackTarget` allows it. The attack landed (28 damage each); the defender's modifier reads "Adjusted base strength when embarked".
+
+- **A Galley attacks an embarked Warrior** (T58). The estimate was ~46 dealt and none taken, strength 26 vs 15, with "Adjusted base strength when embarked" on the defender. The attack dealt 37 and the Galley took 0: an embarked land unit does not strike back. The Units listing for this case was not read; the estimate and the command use the same rules.
+
+Not yet seen: a ship next to an encampment, and a `NOT_ATTACKABLE` refusal.
+
 Live-verified at T53 to T54 on 2026-12-09 (Sumeria at war with Russia), through `get_full_game_state` and `attack_unit`:
 
 - **Estimates were close.** A Warrior against a barbarian Warrior: estimated 31 dealt and 29 taken, the fight gave 24 and 27. An Apostle against a Russian Apostle at peace: 34 and 27 estimated, 28 and 31 in the fight. A Scout against the city centre of Tula (no walls): 28 and 32 estimated, 26 and 27 in the fight.

@@ -102,7 +102,13 @@ local function estimate()
         return
     end
 
-    local tok = attackTargetToken(unit, prof, tile, tx, ty)
+    local tok, blockCode, blockMsg = attackTargetToken(unit, prof, tile, tx, ty)
+    if tok == nil and blockCode ~= nil then
+        -- An attack this unit can never make (land and sea rules, or the
+        -- engine's CanAttackTarget): no estimate, the reason instead.
+        print("ERR:" .. blockCode .. "|" .. blockMsg)
+        return
+    end
     if tok == nil then
         -- Only a religious attacker gets no token (see attackTargetToken).
         print("ERR:NOT_THEOLOGICAL|The game does not resolve " .. aName .. " against " .. tile.target.type .. " at " .. where .. " as theological combat, so there is no estimate. Only religious units that can start theological combat (such as apostles) get one; the game may also have been busy.")

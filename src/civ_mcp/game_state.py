@@ -476,7 +476,26 @@ class GameState:
                 " do not want that."
             )
         else:
-            outcome_str = "Combat could not resolve, probably insufficient movement to reach the target."
+            # The order was accepted and nothing changed. The cause is not
+            # known here, so none is guessed (this used to say "probably
+            # insufficient movement", also for a unit next to its target).
+            where = ""
+            if outcome is not None and outcome.attacker_dist >= 0:
+                where = (
+                    f" Your unit is at ({outcome.attacker_x},{outcome.attacker_y}),"
+                    f" {outcome.attacker_dist} tile(s) from the target."
+                )
+            log.warning(
+                "attack_unit: order accepted but no combat seen, unit %s -> (%d,%d): %s",
+                unit_id, target_x, target_y, result,
+            )
+            outcome_str = (
+                "Combat could not resolve: the game accepted the order but no"
+                " damage landed on either side." + where + " The game may have"
+                " dropped the order (an attack it does not allow, or a popup),"
+                " or the result was not readable yet. Check the unit and the"
+                " target in the game state before attacking again."
+            )
         return result + "\n  Post-combat: " + outcome_str
 
     async def city_attack(

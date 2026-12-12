@@ -13,6 +13,12 @@
 --                                  the attacker engages
 --   simulateAttack(unit, profile, x, y)
 --                                  the engine's combat estimate
+--   moveAttackDomainBlock(profile, tile, x, y)
+--   moveAttackBlock(unit, profile, tile, x, y, sim)
+--                                  why an attack that moves onto the tile
+--                                  (melee, capture, theological) is not
+--                                  possible: land/sea rules and the engine's
+--                                  CanAttackTarget
 --   attackTargetToken(unit, profile, tile, x, y)
 --                                  the target with its estimate, as the
 --                                  token units.py parses
@@ -116,9 +122,10 @@ end
 --                  unit, hostile or not - for explaining a refusal.
 --   district       a hostile defensible district on the tile (city center,
 --                  encampment - GameInfo HitPoints > 0): {type, owner, city,
---                  hp, max, wHP, wMax, gHP, gMax}. hp/max is the defense
---                  layer that takes the damage: the walls (w) when it has
---                  any, else the district's own HP (g).
+--                  cityCenter, hp, max, wHP, wMax, gHP, gMax}. hp/max is
+--                  the defense layer that takes the damage: the walls (w)
+--                  when it has any, else the district's own HP (g).
+--                  cityCenter is the GameInfo.Districts CityCenter column.
 --   districtOwner  the owner of a foreign defensible district, hostile or
 --                  not.
 --   kind, target   what the attacker engages:
@@ -212,6 +219,7 @@ local function classifyAttackTile(me, tx, ty, aIsReligious, includePeaceful)
             local gHP = gMax - (dObj:GetDamage(DefenseTypes.DISTRICT_GARRISON) or 0)
             local d = {
                 type = dInfo.DistrictType, owner = dOwner, hostile = dHostile, city = "",
+                cityCenter = dInfo.CityCenter == true,
                 wHP = wHP, wMax = wMax, gHP = gHP, gMax = gMax,
                 hp = gHP, max = gMax,
             }
@@ -335,6 +343,93 @@ local function simulateAttack(unit, profile, tx, ty)
     return result
 end
 
+-- Land and sea rules for an attack that MOVES onto the tile: a melee attack,
+-- the capture or displacement of a civilian, theological combat. They do not
+-- apply to a unit that fires (RANGE_ATTACK has the engine's own check) or to
+-- an air unit. The game's UI has no such rules: it sends the MOVE_TO order
+-- unchecked and the engine drops one it cannot carry out, and
+-- CanStartOperation(MOVE_TO) is true for these orders too. So they are
+-- stated here (rules of the game, given by the project owner 2026-12-12):
+--   * a naval unit attacks onto a land tile only against a city center. No
+--     other district (an encampment), no unit on land, no capture there. On
+--     water it attacks whatever stands there, embarked land units included;
+--   * a land unit never attacks onto a water tile, not even against an
+--     embarked land unit. A religious attacker is left to the engine check
+--     of moveAttackBlock (an embarked religious unit may be attackable from
+--     land; not verified), and so is the capture of an unescorted civilian
+--     on water.
+-- `profile` is the attacker's attackProfile, `tile` the classifyAttackTile
+-- result. Returns nil when the rules allow the attack, else the reason as a
+-- sentence for the agent.
+local function moveAttackDomainBlock(profile, tile, tx, ty)
+    local domain = profile.entry and profile.entry.Domain or nil
+    local plot = Map.GetPlot(tx, ty)
+    if domain == nil or plot == nil then return nil end
+    local where = "(" .. tx .. "," .. ty .. ")"
+    local isWater = plot:IsWater()
+    if domain == "DOMAIN_SEA" and not isWater then
+        if tile.kind == "district" then
+            if tile.district.cityCenter then return nil end
+            return "A naval melee attack reaches a city center on land but no other district: "
+                .. tile.district.type .. " at " .. where .. " cannot be attacked by this unit. Use a ranged unit or a land unit."
+        end
+        return where .. " is a land tile. A naval unit cannot attack or capture a unit on land by moving onto it: on land it can only attack a city center. A ranged ship can fire at a land unit in its line of sight."
+    end
+    if domain == "DOMAIN_LAND" and isWater and not profile.isReligious and tile.kind ~= nil then
+        return where .. " is a water tile. A land unit cannot attack onto water, not even against an embarked land unit. Use a naval unit, or a ranged unit with line of sight."
+    end
+    return nil
+end
+
+-- Why `unit` cannot make an attack that moves onto the tile (see
+-- moveAttackDomainBlock for which attacks those are). Two checks:
+--   * the land and sea rules of moveAttackDomainBlock;
+--   * for a unit target next to the attacker, the engine's
+--     CombatManager.CanAttackTarget(attacker, defender, combatType) with the
+--     combat type of the simulation `sim` (simulateAttack; nil skips the
+--     check). It is the test the UI's combat preview shows a unit target by
+--     (UnitPanel.lua ReadTargetData); a district target has none there. Only
+--     asked for an adjacent target, since what it answers for a distant one
+--     (a charge) is not known, and only for a hostile one, since the combat
+--     estimate also looks at units we are at peace with.
+-- A trace line is written when the two disagree, and when the engine alone
+-- refuses, so that the rules can be corrected from a real game.
+-- Returns nil when the attack is possible, else two values: an error code
+-- (WRONG_DOMAIN or NOT_ATTACKABLE) and the reason as a sentence.
+local function moveAttackBlock(unit, profile, tile, tx, ty, sim)
+    if profile.isAir or profile.entry == nil then return nil end
+    local ruleMsg = moveAttackDomainBlock(profile, tile, tx, ty)
+    local aType = profile.entry.UnitType
+    local engineSays = nil
+    if tile.target ~= nil and tile.targetHostile ~= false
+        and sim ~= nil and sim.combatType ~= nil
+        and Map.GetPlotDistance(unit:GetX(), unit:GetY(), tx, ty) == 1 then
+        local ok, res = pcall(function()
+            return CombatManager.CanAttackTarget(unit:GetComponentID(), tile.target.unit:GetComponentID(), sim.combatType)
+        end)
+        if ok and (res == true or res == false) then
+            engineSays = res
+        else
+            attackRulesTrace("CanAttackTarget gave no answer for " .. aType .. " against " .. tile.target.type
+                .. " at " .. tx .. "," .. ty .. ": " .. tostring(res))
+        end
+    end
+    if ruleMsg ~= nil then
+        if engineSays == true then
+            attackRulesTrace("land/sea rule refuses " .. aType .. " against " .. tile.target.type
+                .. " at " .. tx .. "," .. ty .. " but CanAttackTarget allows it")
+        end
+        return "WRONG_DOMAIN", ruleMsg
+    end
+    if engineSays == false then
+        attackRulesTrace("CanAttackTarget refuses " .. aType .. " against " .. tile.target.type
+            .. " at " .. tx .. "," .. ty .. " (combat type " .. tostring(sim.combatType) .. "); the land/sea rules allow it")
+        return "NOT_ATTACKABLE", "The game does not let " .. aType .. " attack " .. tile.target.type
+            .. " at (" .. tx .. "," .. ty .. "): its combat preview shows no target for this pair of units."
+    end
+    return nil
+end
+
 -- The combat target on a classified tile (classifyAttackTile) with the
 -- engine's estimate for `unit`, as one token for units.py
 -- (_parse_attack_target):
@@ -361,6 +456,9 @@ end
 -- attacker whose fight the engine does not resolve as theological combat
 -- (a religious unit that cannot start it, or no estimate). For any other
 -- attacker a missing estimate gives a token with zeroed numbers.
+-- Also nil for an attacker that does not fire and cannot make the attack by
+-- moving onto the tile (moveAttackBlock); the error code and the reason
+-- then follow as a second and third value.
 local function attackTargetToken(unit, profile, tile, tx, ty)
     if tile.kind == nil then return nil end
     local isDistrict = tile.kind == "district"
@@ -372,6 +470,10 @@ local function attackTargetToken(unit, profile, tile, tx, ty)
     end
     local sim = simulateAttack(unit, profile, tx, ty)
     if profile.isReligious and not (sim ~= nil and sim.isTheological) then return nil end
+    if not profile.firesRanged then
+        local blockCode, blockMsg = moveAttackBlock(unit, profile, tile, tx, ty, sim)
+        if blockCode ~= nil then return nil, blockCode, blockMsg end
+    end
     local tok = name .. "@" .. tx .. "," .. ty .. "~hp:" .. hp
         .. "~dd:" .. (sim and sim.dd or 0)
         .. "~da:" .. (sim and sim.da or 0)

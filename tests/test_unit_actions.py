@@ -494,6 +494,57 @@ class TestBuildAttackUnit:
         assert "local bs = info and info.Bombard or 0" in foreign
         assert 'fireLabel = " bombard:"' in foreign
 
+    def test_melee_attacks_follow_land_and_sea_rules(self):
+        """CanStartOperation(MOVE_TO) is true for a melee ship against a unit
+        on land, and the engine then drops the order (reported by agents: the
+        target was listed and attack_unit said "Combat could not resolve").
+        The shared rules refuse it for the listing, the command and the
+        estimate: a ship attacks onto land only against a city center, a land
+        unit never attacks onto water, and a unit target must pass the
+        engine's CanAttackTarget (the test of the UI's combat preview)."""
+        from civ_mcp.lua._helpers import lua_attack_rules
+
+        rules = lua_attack_rules()
+        assert "local function moveAttackDomainBlock(profile, tile, tx, ty)" in rules
+        assert "local function moveAttackBlock(unit, profile, tile, tx, ty, sim)" in rules
+        assert 'if domain == "DOMAIN_SEA" and not isWater then' in rules
+        assert "if tile.district.cityCenter then return nil end" in rules
+        assert "cityCenter = dInfo.CityCenter == true," in rules
+        # A religious attacker is left to the engine, and so is a capture
+        assert (
+            'if domain == "DOMAIN_LAND" and isWater and not profile.isReligious'
+            " and tile.kind ~= nil then"
+        ) in rules
+        assert (
+            "CombatManager.CanAttackTarget(unit:GetComponentID(),"
+            " tile.target.unit:GetComponentID(), sim.combatType)"
+        ) in rules
+        # A unit that fires goes through RANGE_ATTACK and is not affected
+        assert (
+            "    if not profile.firesRanged then\n"
+            "        local blockCode, blockMsg = moveAttackBlock(unit, profile, tile, tx, ty, sim)\n"
+            "        if blockCode ~= nil then return nil, blockCode, blockMsg end\n"
+        ) in rules
+        # The listing: no capture by a ship on land either
+        assert "and moveAttackDomainBlock(prof, tile, tx, ty) == nil then" in (
+            lq.build_units_query()
+        )
+        # The command refuses before it orders the attack-move
+        lua = lq.build_attack_unit(7, 12, 4)
+        block = lua.index("moveAttackBlock(unit, prof, tile, tx, ty, sim)")
+        assert 'print("ERR:" .. blockCode .. "|" .. blockMsg)' in lua
+        assert block < lua.index(
+            "UnitManager.RequestOperation(unit, UnitOperationTypes.MOVE_TO, params)"
+        )
+        # ... and after the ranged branch, which it must not touch
+        assert block > lua.index(
+            "UnitManager.RequestOperation(unit, UnitOperationTypes.RANGE_ATTACK, params)"
+        )
+        # The estimate gives the reason in place of numbers
+        est = lq.build_combat_estimate_query(7, 12, 4)
+        assert "local tok, blockCode, blockMsg = attackTargetToken(unit, prof, tile, tx, ty)" in est
+        assert "if tok == nil and blockCode ~= nil then" in est
+
     def test_hostility_rule_allows_theological_combat_without_war(self):
         lua = lq.build_attack_unit(7, 12, 4)
         # Hostility = barbarian/free-city owner, OR at war, OR religious
@@ -811,6 +862,9 @@ class TestGameStateAttackUnit:
         result = asyncio.run(gs.attack_unit(7, 12, 4))
         assert "Combat could not resolve" in result
         assert "attack did NOT land" not in result
+        # No guess at the cause: the unit is next to its target
+        assert "insufficient movement" not in result
+        assert "Your unit is at (13,4), 1 tile(s) from the target." in result
 
     def test_city_capture_reported(self):
         conn = _StubConnection(

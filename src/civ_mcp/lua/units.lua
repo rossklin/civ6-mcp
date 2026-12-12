@@ -213,10 +213,16 @@ for i, u in Players[id]:GetUnits():Members() do
                                     -- the agent's choice). nil for a religious
                                     -- attacker whose fight the engine does not
                                     -- resolve as theological combat: that
-                                    -- target is not listed.
+                                    -- target is not listed. nil too for a
+                                    -- melee attack the land and sea rules or
+                                    -- the engine's CanAttackTarget rule out
+                                    -- (moveAttackBlock: a melee ship against
+                                    -- a unit on land, a land unit against a
+                                    -- unit on water).
                                     local tok = attackTargetToken(u, prof, tile, tx, ty)
                                     if tok ~= nil then table.insert(tgtList, tok) end
-                                elseif civ ~= nil and cs > 0 and d == 1 then
+                                elseif civ ~= nil and cs > 0 and d == 1
+                                    and moveAttackDomainBlock(prof, tile, tx, ty) == nil then
                                     -- Unescorted civilian adjacent to a melee-capable
                                     -- attacker: move onto the tile to capture it.
                                     -- No damage simulation - civilians aren't damage
@@ -224,6 +230,8 @@ for i, u in Players[id]:GetUnits():Members() do
                                     -- A civilian that retreats when captured (great
                                     -- people, ...) is not captured: it goes back to
                                     -- its owner's nearest city - kind:displace.
+                                    -- A ship does not capture on land
+                                    -- (moveAttackDomainBlock).
                                     local civKind = civRetreats and "displace" or "capture"
                                     table.insert(tgtList, civ .. "@" .. tx .. "," .. ty .. "~hp:" .. civHP .. "~kind:" .. civKind)
                                 end
