@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import logging
+
 from civ_mcp.lua._helpers import SENTINEL, load_lua_template
 from civ_mcp.lua.effects import clean_game_text
 from civ_mcp.lua.models import GameNotification
+
+log = logging.getLogger(__name__)
 
 
 def build_end_turn_blocking_query() -> str:
@@ -93,77 +97,57 @@ def parse_end_turn_probe(lines: list[str]) -> tuple[str, int | None]:
 
 
 def build_notifications_query() -> str:
-    """Query NotificationManager for active notifications (InGame context)."""
-    return """
-local me = Game.GetLocalPlayer()
-local nm = NotificationManager
-local list = nm.GetList(me)
-local total = 0
-local emitted = 0
-if list then
-    total = #list
-    for _, nID in ipairs(list) do
-        pcall(function()
-            local entry = nm.Find(me, nID)
-            if entry and not entry:IsDismissed() then
-                local typeName = entry:GetTypeName() or "UNKNOWN"
-                local msg = (entry:GetMessage() or ""):gsub("|", "/")
-                if typeName:find("WONDER") then
-                    pcall(function()
-                        local wx, wy = entry:GetLocation()
-                        if wx and wx >= 0 then
-                            local wPlot = Map.GetPlot(wx, wy)
-                            if wPlot then
-                                local wOwner = wPlot:GetOwner()
-                                if wOwner and wOwner >= 0 and PlayerConfigurations[wOwner] then
-                                    local civShort = Locale.Lookup(PlayerConfigurations[wOwner]:GetCivilizationShortDescription())
-                                    if civShort then msg = msg .. " [" .. civShort .. "]" end
-                                end
-                                local dt = wPlot:GetDistrictType()
-                                if dt and dt >= 0 and GameInfo.Districts[dt] then
-                                    local dName = Locale.Lookup(GameInfo.Districts[dt].Name)
-                                    if dName then msg = msg .. " (" .. dName .. ")" end
-                                end
-                            end
-                        end
-                    end)
-                end
-                local turn = entry:GetAddedTurn() or -1
-                local x, y = -1, -1
-                pcall(function() x, y = entry:GetLocation() end)
-                if x == nil then x = -1 end
-                if y == nil then y = -1 end
-                -- The longer text under the title, e.g. which wonder was
-                -- completed and by whom. Last field, so older parsers of
-                -- this line are unaffected.
-                local summary = ""
-                pcall(function()
-                    summary = (entry:GetSummary() or ""):gsub("|", "/"):gsub("%c+", " ")
-                end)
-                print("NOTIF|" .. typeName .. "|" .. msg .. "|" .. turn .. "|" .. x .. "," .. y .. "|" .. summary)
-                emitted = emitted + 1
-            end
-        end)
-    end
-end
-print("TOTAL|" .. total .. "|" .. emitted)
-print("{SENTINEL}")
-""".replace("{SENTINEL}", SENTINEL)
+    """Query NotificationManager for active notifications (InGame context).
+
+    See notifications_query.lua for the lines it prints.
+    """
+    return load_lua_template("notifications_query.lua").replace(
+        "__MCP_SENTINEL_TAG__", SENTINEL
+    )
 
 
 def parse_notifications_response(lines: list[str]) -> list[GameNotification]:
-    """Parse NOTIF| lines from build_notifications_query."""
+    """Parse NOTIF| lines from build_notifications_query.
+
+    A notification needs action when the engine gives it an end-turn blocking
+    type. That is the rule of the native UI: those notifications go on the
+    main action button and the others in the list on the right.
+    """
     notifs = []
     for line in lines:
+        if line.startswith("NOTIF_ERR|"):
+            log.warning("Notification could not be read: %s", line)
+            continue
         if not line.startswith("NOTIF|"):
             continue
         parts = line.split("|")
         if len(parts) < 5:
+            log.warning("Skipping malformed notification line: %s", line)
             continue
         x_str, y_str = parts[4].split(",")
         type_name = parts[1]
-        is_action = any(kw in type_name.upper() for kw in _ACTION_KEYWORDS)
+        blocking = parts[6] if len(parts) > 6 else ""
+        if blocking in ("", "ERR"):
+            log.warning(
+                "No end-turn blocking type for %s (%r); listing it as not "
+                "needing action",
+                type_name,
+                blocking,
+            )
+            blocking_type = None
+        elif blocking == "NONE":
+            blocking_type = None
+        else:
+            if blocking.startswith("UNKNOWN_"):
+                log.warning(
+                    "%s has an end-turn blocking type with no name: %s",
+                    type_name,
+                    blocking,
+                )
+            blocking_type = blocking
         hint = NOTIFICATION_TOOL_MAP.get(type_name)
+        if hint is None and blocking_type is not None:
+            hint = BLOCKING_TOOL_MAP.get(blocking_type)
         notifs.append(
             GameNotification(
                 type_name=type_name,
@@ -171,9 +155,10 @@ def parse_notifications_response(lines: list[str]) -> list[GameNotification]:
                 turn=int(parts[3]),
                 x=int(x_str),
                 y=int(y_str),
-                is_action_required=is_action,
+                is_action_required=blocking_type is not None,
                 resolution_hint=hint,
                 summary=clean_game_text(parts[5]) if len(parts) > 5 else "",
+                blocking_type=blocking_type,
             )
         )
     return notifs
@@ -198,21 +183,21 @@ def parse_end_turn_blocking(lines: list[str]) -> list[tuple[str, str]]:
 
 
 NOTIFICATION_TOOL_MAP: dict[str, str] = {
-    "NOTIFICATION_CHOOSE_TECH": "set_research(tech_name)",
-    "NOTIFICATION_CHOOSE_CIVIC": "set_civic(civic_name)",
-    "NOTIFICATION_CHOOSE_CITY_PRODUCTION": "set_city_production(city_id, item_type, item_name, target_x?, target_y?)",
-    "NOTIFICATION_FILL_CIVIC_SLOT": "set_policies(assignments)",
-    "NOTIFICATION_CONSIDER_GOVERNMENT_CHANGE": "change_government(government_type), then set_policies(assignments)",
-    "NOTIFICATION_CHOOSE_PANTHEON": "get_pantheon_beliefs() then choose_pantheon(belief_type=...)",
-    "NOTIFICATION_CHOOSE_RELIGION": "get_religion_beliefs() then found_religion(religion_type=..., follower_belief=..., founder_belief=...)",
-    "NOTIFICATION_CHOOSE_BELIEF": "get_religion_beliefs() then found_religion(religion_type=..., follower_belief=..., founder_belief=...)",
+    "NOTIFICATION_CHOOSE_TECH": "Use set_research(tech_name)",
+    "NOTIFICATION_CHOOSE_CIVIC": "Use set_civic(civic_name)",
+    "NOTIFICATION_CHOOSE_CITY_PRODUCTION": "Use set_city_production(city_id, item_type, item_name, target_x?, target_y?)",
+    "NOTIFICATION_FILL_CIVIC_SLOT": "Use set_policies(assignments)",
+    "NOTIFICATION_CONSIDER_GOVERNMENT_CHANGE": "Use change_government(government_type), then set_policies(assignments)",
+    "NOTIFICATION_CHOOSE_PANTHEON": "Use get_pantheon_beliefs() then choose_pantheon(belief_type=...)",
+    "NOTIFICATION_CHOOSE_RELIGION": "Use get_religion_beliefs() then found_religion(religion_type=..., follower_belief=..., founder_belief=...)",
+    "NOTIFICATION_CHOOSE_BELIEF": "Use get_religion_beliefs() then found_religion(religion_type=..., follower_belief=..., founder_belief=...)",
     "NOTIFICATION_DIPLOMACY_SESSION": "no action needed — resolved automatically at end_turn",
-    "NOTIFICATION_UNIT_PROMOTION_AVAILABLE": "unit_action(unit_id, UNITCOMMAND_PROMOTE, promotion_type=...)",
-    "NOTIFICATION_CLAIM_GREAT_PERSON": "recruit_great_person(individual_id=...) or patronize_great_person(individual_id=..., yield_type=...) or reject_great_person(individual_id=...)",
-    "NOTIFICATION_GIVE_INFLUENCE_TOKEN": "send_envoy(city_state_player_id=...) — ids are in the City-States section",
-    "NOTIFICATION_GOVERNOR_APPOINTMENT_AVAILABLE": "get_available_governors() then appoint_governor()",
-    "NOTIFICATION_GOVERNOR_PROMOTION_AVAILABLE": "get_available_governors() then promote_governor(governor_type, promotion_type)",
-    "NOTIFICATION_DEDICATION_AVAILABLE": "get_dedications() then choose_dedication(dedication_index=...)",
+    "NOTIFICATION_UNIT_PROMOTION_AVAILABLE": "Use unit_action(unit_id, UNITCOMMAND_PROMOTE, promotion_type=...)",
+    "NOTIFICATION_CLAIM_GREAT_PERSON": "Use recruit_great_person(individual_id=...) or patronize_great_person(individual_id=..., yield_type=...) or reject_great_person(individual_id=...)",
+    "NOTIFICATION_GIVE_INFLUENCE_TOKEN": "Use send_envoy(city_state_player_id=...) — ids are in the City-States section",
+    "NOTIFICATION_GOVERNOR_APPOINTMENT_AVAILABLE": "Use get_available_governors() then appoint_governor()",
+    "NOTIFICATION_GOVERNOR_PROMOTION_AVAILABLE": "Use get_available_governors() then promote_governor(governor_type, promotion_type)",
+    "NOTIFICATION_DEDICATION_AVAILABLE": "Use get_dedications() then choose_dedication(dedication_index=...)",
     "NOTIFICATION_WORLD_CONGRESS_BLOCKING": "no action possible: end_turn() closes the session",
     "NOTIFICATION_WORLD_CONGRESS_RESULTS": "no action needed: the outcome and every player's votes are in the World Congress section",
     "NOTIFICATION_WORLD_CONGRESS_SPECIAL_SESSION_BLOCKING": "no action possible: end_turn() closes the session",
@@ -220,23 +205,10 @@ NOTIFICATION_TOOL_MAP: dict[str, str] = {
 }
 
 
-_ACTION_KEYWORDS = (
-    "CHOOSE",
-    "FILL",
-    "CONSIDER",
-    "GOVERNOR",
-    "PANTHEON",
-    "PROMOTION",
-    "CLAIM",
-    "INFLUENCE_TOKEN",
-    "COMMEMORATION",
-    "WORLD_CONGRESS",
-    "ESCAPE",
-)
-
-
 BLOCKING_TOOL_MAP: dict[str, str] = {
     "ENDTURN_BLOCKING_GOVERNOR_APPOINTMENT": "Use get_available_governors() then appoint_governor(governor_type)",
+    "ENDTURN_BLOCKING_GOVERNOR_OPPORTUNITY": "Use get_available_governors() then appoint_governor(governor_type) or promote_governor(governor_type, promotion_type)",
+    "ENDTURN_BLOCKING_GOVERNOR_PROMOTION": "Use get_available_governors() then promote_governor(governor_type, promotion_type)",
     "ENDTURN_BLOCKING_UNIT_PROMOTION": "Available promotions are shown in the Units section — use unit_action(unit_id, UNITCOMMAND_PROMOTE, promotion_type=...)",
     "ENDTURN_BLOCKING_FILL_CIVIC_SLOT": "set_policies(assignments) — slots and cards are in the Policies section",
     "ENDTURN_BLOCKING_PRODUCTION": "Use set_city_production(city_id, item_type, item_name)",

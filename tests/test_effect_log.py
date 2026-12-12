@@ -172,15 +172,17 @@ def test_notifications_section_shows_the_summary_of_news_only():
     notifs = lq.parse_notifications_response(
         [
             "NOTIF|NOTIFICATION_WONDER_COMPLETED|Wonder Completed|86|-1,-1"
-            "|Trajan has finished building the world wonder Oracle.",
+            "|Trajan has finished building the world wonder Oracle.|NONE",
             "NOTIF|NOTIFICATION_CHOOSE_CIVIC|Choose a Civic|86|-1,-1"
-            "|Choose a new civic to begin developing.",
+            "|Choose a new civic to begin developing.|ENDTURN_BLOCKING_CIVIC",
             "NOTIF|NOTIFICATION_HOUSING_PREVENTING_GROWTH|Need More Housing|86|-1,-1"
-            "|Coba needs more [ICON_Housing] Housing to keep growing.",
+            "|Coba needs more [ICON_Housing] Housing to keep growing.|NONE",
             "NOTIF|NOTIFICATION_OLD_FORMAT|No summary field|86|3,4",
         ]
     )
     text = narrate_notifications(notifs)
+    assert "== Action Required (1) ==" in text
+    assert "  * Choose a Civic  -> Use set_civic(civic_name)" in text
     assert (
         "  - Wonder Completed: Trajan has finished building the world wonder Oracle."
         in text
@@ -188,6 +190,45 @@ def test_notifications_section_shows_the_summary_of_news_only():
     assert "  - Need More Housing: Coba needs more Housing to keep growing." in text
     assert "  - No summary field at (3,4)" in text
     assert "Choose a new civic to begin developing" not in text
+
+
+def test_action_required_follows_the_end_turn_blocking_type(caplog):
+    notifs = lq.parse_notifications_response(
+        [
+            # "GOVERNOR" in the type name is not what makes it an action.
+            "NOTIF|NOTIFICATION_GOVERNOR_ESTABLISHED|Governor established in Coba"
+            "|86|5,6|Magnus is now established in Coba.|NONE",
+            "NOTIF|NOTIFICATION_COMMAND_UNITS|Command Units|86|-1,-1"
+            "|A unit needs orders.|ENDTURN_BLOCKING_UNITS",
+            # No hint by type name: the hint of the blocking type is used.
+            "NOTIF|NOTIFICATION_CONSIDER_RAZE_CITY|Keep or raze|86|7,8"
+            "|Decide.|ENDTURN_BLOCKING_CONSIDER_RAZE_CITY",
+            "NOTIF|NOTIFICATION_NEW|New blocker|86|-1,-1|Text.|UNKNOWN_99",
+            "NOTIF|NOTIFICATION_BROKEN|Broken|86|-1,-1|Text.|ERR",
+            "NOTIF_ERR|12|attempt to call a nil value",
+        ]
+    )
+    by_type = {n.type_name: n for n in notifs}
+    assert len(notifs) == 5
+
+    governor = by_type["NOTIFICATION_GOVERNOR_ESTABLISHED"]
+    assert not governor.is_action_required and governor.blocking_type is None
+
+    units = by_type["NOTIFICATION_COMMAND_UNITS"]
+    assert units.is_action_required
+    assert units.blocking_type == "ENDTURN_BLOCKING_UNITS"
+
+    raze = by_type["NOTIFICATION_CONSIDER_RAZE_CITY"]
+    assert raze.is_action_required
+    assert raze.resolution_hint == lq.BLOCKING_TOOL_MAP[raze.blocking_type]
+
+    assert by_type["NOTIFICATION_NEW"].is_action_required
+    assert not by_type["NOTIFICATION_BROKEN"].is_action_required
+
+    warnings = "\n".join(r.getMessage() for r in caplog.records)
+    assert "UNKNOWN_99" in warnings
+    assert "NOTIFICATION_BROKEN" in warnings
+    assert "NOTIF_ERR|12" in warnings
 
 
 def test_parse_reports_a_missing_sequence_and_skips_bad_lines():

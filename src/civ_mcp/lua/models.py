@@ -477,6 +477,9 @@ class GameNotification:
     is_action_required: bool = False
     resolution_hint: str | None = None
     summary: str = ""  # the longer text under the title, markup removed
+    # ENDTURN_BLOCKING_... name when the notification blocks the end of the
+    # turn (is_action_required is then True), else None.
+    blocking_type: str | None = None
 
 
 @dataclass

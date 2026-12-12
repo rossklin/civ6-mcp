@@ -1375,7 +1375,7 @@ def narrate_notifications(notifs: list[lq.GameNotification]) -> str:
     if action_required:
         lines.append(f"== Action Required ({len(action_required)}) ==")
         for n in action_required:
-            hint = f"  -> Use: {n.resolution_hint}" if n.resolution_hint else ""
+            hint = f"  -> {n.resolution_hint}" if n.resolution_hint else ""
             loc = f" at ({n.x},{n.y})" if n.x >= 0 else ""
             lines.append(f"  * {n.message}{loc}{hint}")
 
