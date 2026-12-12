@@ -104,6 +104,10 @@ class GameState:
         )
         self._high_water_turn: int = 0  # highest turn seen (for regression detection)
         self._local_player_id: int = 0  # human player (always 0 in single-player)
+        # The civs played through this server (agents and the human). Set by
+        # whoever creates the seat; the diplomacy text hides the attitude of
+        # these civs (see build_diplomacy_overview_query).
+        self.managed_ids: tuple[int, ...] = ()
         self._last_game_over: lq.GameOverStatus | None = (
             None  # captured by execute_end_turn for server.py
         )
@@ -2109,11 +2113,8 @@ class GameState:
         # Append the diplomacy query output. Managed ids are baked into the
         # Lua as a lookup table: managed civs are effectively "us", so their
         # relationship state, modifiers and agendas are hidden.
-        managed_lua = "{" + ",".join(f"[{pid}]=true" for pid in managed_ids) + "}"
         lines: list[str] = await self.conn.execute_write(
-            load_lua_template("diplomacy.lua")
-            .replace("__MCP_MANAGED_IDS_TAG__", managed_lua)
-            .replace("__MCP_SENTINEL_TAG__", lq.SENTINEL)
+            lq.build_diplomacy_overview_query(managed_ids)
         )
         text = text + "\n\n## Known Civilizations\n" + "\n".join(lines)
 

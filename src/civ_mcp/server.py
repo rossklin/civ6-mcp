@@ -401,12 +401,15 @@ async def _open_app_context() -> AsyncIterator[AppContext]:
     # Human-vs-agent handoff: one server, one connection, several agent seats
     # alongside a human playing in the game UI.
     cfg = HANDOFF_CONFIG
+    gs.managed_ids = cfg.managed_ids
     seat_emitters: list[TelemetryEmitter] = []
 
     def _seat_factory(player_id: int) -> Seat:
         seat_emitter = _build_emitter(f"{emitter.run_id}_p{player_id}")
         seat_emitters.append(seat_emitter)
-        return seats_mod.build_seat(player_id, conn, seat_emitter)
+        seat = seats_mod.build_seat(player_id, conn, seat_emitter)
+        seat.game.managed_ids = cfg.managed_ids
+        return seat
 
     registry = SeatRegistry(
         default=Seat(

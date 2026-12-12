@@ -21,6 +21,8 @@
 --   UNIT_NEW|id|TYPE|x|y    one line per unit of ours that is new
 --   UNIT_LOST|id|TYPE|x|y   one line per unit of ours that is gone, with the
 --                           position the baseline had for it
+--   MET_NEW|pid|MAJOR       one line per player met since the baseline; MINOR
+--                           for a city-state
 -- Either VIS list may be empty ("VIS_NEW|"). Keying on the plot's visibility
 -- CHANGE means a foreign unit is reported once, when its plot comes into
 -- view, and not again while it stays in view.
@@ -80,7 +82,25 @@ for _, u in Players[me]:GetUnits():Members() do
     end
 end
 
-__civmcp_watch = { player = me, turn = turn, rev = rev, seen = seen, units = units }
+-- The players we have met, by id: "MAJOR" for a civilization, "MINOR" for a
+-- city-state. Barbarians and the Free Cities player (62) are left out. nil
+-- when the scan failed, so that a failure is never read as "met nobody".
+local met = {}
+local okMet, errMet = pcall(function()
+    local diplo = Players[me]:GetDiplomacy()
+    for pid = 0, 61 do
+        local p = Players[pid]
+        if pid ~= me and p and p:IsAlive() and not p:IsBarbarian() and diplo:HasMet(pid) then
+            met[pid] = p:IsMajor() and "MAJOR" or "MINOR"
+        end
+    end
+end)
+if not okMet then
+    met = nil
+    print("MCP_TRACE|world_watch|met scan failed: " .. tostring(errMet))
+end
+
+__civmcp_watch = { player = me, turn = turn, rev = rev, seen = seen, units = units, met = met }
 
 if not valid then
     print("WATCH_NONE")
@@ -89,6 +109,14 @@ if not valid then
 end
 print("VIS_NEW|" .. table.concat(newTiles, ";"))
 print("VIS_UNITS|" .. table.concat(unitTiles, ";"))
+-- A baseline written before this scan existed has no met table.
+if met and snap.met then
+    for pid, kind in pairs(met) do
+        if not snap.met[pid] then
+            print("MET_NEW|" .. pid .. "|" .. kind)
+        end
+    end
+end
 for id, u in pairs(units) do
     if not snap.units[id] then
         print("UNIT_NEW|" .. id .. "|" .. u.type .. "|" .. u.x .. "|" .. u.y)

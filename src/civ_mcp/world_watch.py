@@ -1,5 +1,6 @@
 """What a command batch changed in the world: tiles revealed, foreign units
-that came into view, units of ours that appeared or are gone.
+that came into view, civilizations and city-states met, units of ours that
+appeared or are gone.
 
 The game keeps a baseline of the seat's visibility and unit ids
 (``lua/world_watch.lua``) and diffs against it on every read, so the report
@@ -19,7 +20,7 @@ import logging
 from typing import Any
 
 from civ_mcp import lua as lq
-from civ_mcp.narrate import narrate_units
+from civ_mcp.narrate import city_state_lines, narrate_units
 
 log = logging.getLogger(__name__)
 
@@ -48,6 +49,8 @@ async def collect_world_changes(gs: Any) -> list[str] | None:
         return []
 
     text = await _describe_visibility(gs, changes)
+    text += await _describe_met_civs(gs, changes.met_civs)
+    text += await _describe_met_city_states(gs, changes.met_city_states)
     text += await _describe_new_units(gs, changes.new_units)
     text += format_lost_units(changes.lost_units)
     return text.strip("\n").split("\n") if text else []
@@ -109,6 +112,95 @@ def format_visibility(
     return block(f"Revealed {len(new_tiles)} new tile(s):", new_tiles) + block(
         "Foreign units now in view:", unit_tiles
     )
+
+
+async def _describe_met_civs(gs: Any, met: list[int]) -> str:
+    """The civilizations just met, each with the block the Known
+    Civilizations section of the full game state has for it, so the agent
+    has the player id and the possible diplomatic actions at once.
+    """
+    if not met:
+        return ""
+    lines: list[str] = []
+    missing = list(met)
+    for attempt in range(_DETAIL_ATTEMPTS):
+        if attempt:
+            await asyncio.sleep(_DETAIL_RETRY_SECONDS)
+        try:
+            lines = await gs.conn.execute_write(
+                lq.build_diplomacy_overview_query(
+                    getattr(gs, "managed_ids", ()), only_player_ids=met
+                )
+            )
+        except Exception:
+            log.warning("World watch: met civ details query failed", exc_info=True)
+            continue
+        body = "\n".join(lines)
+        # InGame can learn of the meeting a moment after GameCore; a civ it
+        # does not know as met yet has no block.
+        missing = [pid for pid in met if f"[player {pid}]" not in body]
+        if not missing:
+            break
+
+    text = ""
+    if len(missing) < len(met):
+        heading = (
+            "New civilization met:" if len(met) == 1 else "New civilizations met:"
+        )
+        text += "\n" + heading + "\n" + "\n".join(lines)
+    for pid in missing:
+        log.warning("World watch: no details for newly met civ, player %s", pid)
+        text += (
+            f"\nNew civilization met: [player {pid}] (details could not be read)"
+        )
+    return text
+
+
+async def _describe_met_city_states(gs: Any, met: list[int]) -> str:
+    """The city-states just met, as the City-States section lists them."""
+    if not met:
+        return ""
+    status = None
+    found: dict[int, lq.CityStateInfo] = {}
+    for attempt in range(_DETAIL_ATTEMPTS):
+        if attempt:
+            await asyncio.sleep(_DETAIL_RETRY_SECONDS)
+        try:
+            status = lq.parse_city_states_response(
+                await gs.conn.execute_write(
+                    lq.build_city_states_query(only_player_ids=met)
+                )
+            )
+        except Exception:
+            log.warning(
+                "World watch: met city-state details query failed", exc_info=True
+            )
+            continue
+        found = {cs.player_id: cs for cs in status.city_states}
+        if all(pid in found for pid in met):
+            break
+
+    lines: list[str] = []
+    if found and status is not None:
+        lines.append(
+            "New city-state met:" if len(met) == 1 else "New city-states met:"
+        )
+        for pid in met:
+            if pid in found:
+                lines.extend(city_state_lines(found[pid], status.tokens_available))
+        lines.append(
+            f"  Envoy tokens available: {status.tokens_available}"
+            " (send_envoy sends one)"
+        )
+    for pid in met:
+        if pid not in found:
+            log.warning(
+                "World watch: no details for newly met city-state, player %s", pid
+            )
+            lines.append(
+                f"New city-state met: [player {pid}] (details could not be read)"
+            )
+    return "\n" + "\n".join(lines)
 
 
 async def _describe_new_units(gs: Any, new: dict[int, tuple[str, int, int]]) -> str:

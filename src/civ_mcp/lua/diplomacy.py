@@ -239,6 +239,30 @@ print("{SENTINEL}")
 """
 
 
+def build_diplomacy_overview_query(
+    managed_ids: tuple[int, ...], only_player_ids: list[int] | None = None
+) -> str:
+    """The "Known Civilizations" text, printed by diplomacy.lua (InGame).
+
+    *managed_ids* are the civs played through this server: their attitude,
+    modifiers and agendas are hidden. With *only_player_ids* only the blocks
+    of those civs are printed, without the count line, and a listed civ we
+    have not met prints nothing (the world watch uses this for a civ that
+    was just met).
+    """
+
+    def lua_set(ids) -> str:
+        return "{" + ",".join(f"[{int(pid)}]=true" for pid in ids) + "}"
+
+    only = "nil" if only_player_ids is None else lua_set(only_player_ids)
+    return (
+        load_lua_template("diplomacy.lua")
+        .replace("__MCP_MANAGED_IDS_TAG__", lua_set(managed_ids))
+        .replace("__MCP_ONLY_IDS_TAG__", only)
+        .replace("__MCP_SENTINEL_TAG__", SENTINEL)
+    )
+
+
 def build_diplo_state_watch_query() -> str:
     """One line per met major civ: their diplomatic state toward the local
     player (InGame context — GetDiplomaticAI access).

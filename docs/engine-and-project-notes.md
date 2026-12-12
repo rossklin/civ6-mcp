@@ -286,7 +286,7 @@ A unit created by such a request (a recruited Great Person, a purchased unit, a 
 
 ### World watch: what a command batch changed
 
-`execute_commands` reports revealed tiles, foreign units that came into view, and units of ours gained or lost for the batch as a whole, whichever command caused them (a move, an envoy that makes us Suzerain, a tribal village, a purchase, a levy, a lost fight). No command looks for these itself.
+`execute_commands` reports revealed tiles, foreign units that came into view, civilizations and city-states met, and units of ours gained or lost for the batch as a whole, whichever command caused them (a move, an envoy that makes us Suzerain, a tribal village, a purchase, a levy, a lost fight). No command looks for these itself.
 
 - **One GameCore query does it.** `world_watch.lua` compares the local player's revealed/visible plots and unit ids with the baseline in the global `__civmcp_watch`, prints the differences and makes the current state the new baseline. `command_executor` runs it before the batch and again after the feedback settle wait (`world_watch.collect_world_changes`).
 - **The baseline lasts for the turn.** It is valid only for the same player and game turn, so the first read of a turn reports nothing and what happened during the turn rollover is left to the turn report. A change that lands after a batch has returned (a unit arriving late, an auto-explore move still under way) is reported by the next batch under "Since your last command".
@@ -303,6 +303,24 @@ A unit created by such a request (a recruited Great Person, a purchased unit, a 
   - A Builder's last charge (`UNITOPERATION_REMOVE_FEATURE`) listed it under "Units no longer on the map".
   - The first batch of each turn reported no world changes, as intended.
 - A lost fight, a captured civilian and a unit granted by a tribal village are not yet seen live.
+
+#### Civilizations and city-states met
+
+Added 2026-12-12. The baseline also holds the players we have met (`GetDiplomacy():HasMet`, read in GameCore), and the watch prints `MET_NEW|pid|MAJOR` or `MINOR` for one that is new. The report then describes it, so the agent has the player id without fetching the full state:
+
+- **A civilization** gets the block the Known Civilizations section has for it, under "New civilization met:". It comes from `diplomacy.lua` limited to those ids (`build_diplomacy_overview_query(managed_ids, only_player_ids=...)`), so it has `[player N]` and the "Can:" line. `GameState.managed_ids` (set in `server.py`) hides the attitude of a managed civ, as in the full state.
+- **A city-state** gets its lines of the City-States section, under "New city-state met:", from `city_states.lua` limited to those ids.
+- When the details cannot be read, a short line still gives the player id.
+- Barbarians and the Free Cities player (62) are never reported.
+
+Live-verified at T97 on 2026-12-12 (Rome), through `execute_commands`:
+
+- **`HasMet` is fresh in GameCore.** A Scout stepped next to Brazil's border; the read after the batch reported the meeting, and the InGame details query had the block on its first attempt.
+- **The block is complete on the turn of meeting**, except that the capital was not revealed yet: "Cities: 1 (all in fog)". The seven tiles around Rio de Janeiro were revealed a moment later and came under "Since your last command" in the next batch.
+- **Diplomacy works on the same turn.** Meeting a new civ triggers a leader session. `send_diplomatic_action` with `DIPLOMATIC_DELEGATION` to the id from the block generated `NO_ANSWER` when sent while that session was still open. The cleanup then removed the session. Sending a delegation on the same turn after the session was closed worked. 
+- The game's own notification ("You have met a new civilization") arrived under the command that caused the meeting, in the same batch.
+
+Not yet seen live: a city-state met (this game has none), two players met in one batch, a managed civ met, and the fallback line. The turn rollover report still prints its own "MET" note for the same meeting (`end_turn._auto_clear_diplomacy`).
 
 ## Which context has fresh state
 

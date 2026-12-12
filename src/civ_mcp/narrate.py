@@ -779,6 +779,27 @@ def narrate_deal_options(opts: lq.DealOptions) -> str:
         )
     return "\n".join(lines)
 
+def city_state_lines(cs: lq.CityStateInfo, tokens_available: int) -> list[str]:
+    """The lines of one city-state, as the City-States section lists it."""
+    suz = f" (Suzerain: {cs.suzerain_name})" if cs.suzerain_id >= 0 else ""
+    can = " [can send]" if cs.can_send_envoy and tokens_available > 0 else ""
+    war = " [AT WAR with us]" if cs.at_war else ""
+    levy = ""
+    if cs.levy_turns_left >= 0:
+        levy = f" [military levied, {cs.levy_turns_left} turns left]"
+    elif cs.can_levy:
+        levy = f" [can levy military: {cs.levy_cost} gold]"
+    lines = [
+        f"  {cs.name} ({cs.city_state_type}) — {cs.envoys_sent} envoys{suz}{can}{war}{levy} [player {cs.player_id}]"
+    ]
+    if cs.other_envoys is not None:
+        others = ", ".join(f"{name} {n}" for name, n in cs.other_envoys) or "none"
+        lines.append(f"    Other civs' envoys: {others}")
+    if cs.suzerain_bonus:
+        lines.append(f"    Suzerain bonus: {cs.suzerain_bonus}")
+    return lines
+
+
 def narrate_city_states(status: lq.EnvoyStatus) -> str:
     lines = [f"Envoy tokens available: {status.tokens_available}"]
     if not status.city_states:
@@ -786,29 +807,7 @@ def narrate_city_states(status: lq.EnvoyStatus) -> str:
     else:
         lines.append(f"\n{len(status.city_states)} known city-states:")
         for cs in status.city_states:
-            suz = f" (Suzerain: {cs.suzerain_name})" if cs.suzerain_id >= 0 else ""
-            can = (
-                " [can send]"
-                if cs.can_send_envoy and status.tokens_available > 0
-                else ""
-            )
-            war = " [AT WAR with us]" if cs.at_war else ""
-            levy = ""
-            if cs.levy_turns_left >= 0:
-                levy = f" [military levied, {cs.levy_turns_left} turns left]"
-            elif cs.can_levy:
-                levy = f" [can levy military: {cs.levy_cost} gold]"
-            lines.append(
-                f"  {cs.name} ({cs.city_state_type}) — {cs.envoys_sent} envoys{suz}{can}{war}{levy} [player {cs.player_id}]"
-            )
-            if cs.other_envoys is not None:
-                others = (
-                    ", ".join(f"{name} {n}" for name, n in cs.other_envoys)
-                    or "none"
-                )
-                lines.append(f"    Other civs' envoys: {others}")
-            if cs.suzerain_bonus:
-                lines.append(f"    Suzerain bonus: {cs.suzerain_bonus}")
+            lines.extend(city_state_lines(cs, status.tokens_available))
     if status.tokens_available > 0:
         lines.append("\nUse send_envoy to send an envoy.")
     if any(cs.can_levy for cs in status.city_states):

@@ -5,7 +5,12 @@
 -- civs are effectively "us", so their relationship state, modifiers and
 -- agendas are hidden. __MCP_SENTINEL_TAG__ is replaced with the response
 -- sentinel (see _helpers.SENTINEL).
+-- __MCP_ONLY_IDS_TAG__ is nil for the whole overview, or a Lua table of
+-- player ids ({[3]=true}): then only the blocks of those civs are printed,
+-- without the count line, and a listed civ we have not met prints nothing.
+-- Built by build_diplomacy_overview_query in lua/diplomacy.py.
 local managed = __MCP_MANAGED_IDS_TAG__
+local onlyIds = __MCP_ONLY_IDS_TAG__
 local me = Game.GetLocalPlayer()
 local pDiplo = Players[me]:GetDiplomacy()
 local pVis = PlayersVisibility[me]
@@ -180,10 +185,12 @@ end
 local blocks = {}
 local nCivs = 0
 for i = 0, 62 do
-    if i ~= me and Players[i] and Players[i]:IsAlive() and Players[i]:IsMajor() then
+    if i ~= me and Players[i] and Players[i]:IsAlive() and Players[i]:IsMajor() and (onlyIds == nil or onlyIds[i]) then
         nCivs = nCivs + 1
         if not pDiplo:HasMet(i) then
-            blocks[i] = {"  Unmet Civilization (Unknown Leader) — not met"}
+            if onlyIds == nil then
+                blocks[i] = {"  Unmet Civilization (Unknown Leader) — not met"}
+            end
         else
             local cfg = PlayerConfigurations[i]
             local civName = Locale.Lookup(cfg:GetCivilizationShortDescription()):gsub("|", "/")
@@ -583,10 +590,10 @@ for i = 0, 62 do
     end
 end
 
-if nCivs == 0 then
+if nCivs == 0 and onlyIds == nil then
     emit("No known civilizations.")
 else
-    emit(nCivs .. " civilizations:")
+    if onlyIds == nil then emit(nCivs .. " civilizations:") end
     for i = 0, 62 do
         if blocks[i] then
             for _, l in ipairs(blocks[i]) do emit(l) end

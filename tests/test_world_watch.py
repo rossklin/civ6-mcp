@@ -257,6 +257,98 @@ def test_lost_units_are_listed():
     ]
 
 
+# --- civilizations and city-states met --------------------------------------
+
+_BRAZIL_BLOCK = [
+    "  Brazil (Pedro II)  — NEUTRAL (+2) [player 3]",
+    "    Can: Diplomatic Delegation, Declare Friendship",
+]
+# CS|pid|name|type|envoys|suzId|suzName|canSend|atWar|canLevy|levyCost|levyLeft|bonus|others
+_KABUL = "CS|7|Kabul|Militaristic|0|-1|None|1|0|0|-1|-1|Double XP.|Cree:2"
+
+
+def test_parse_met_players():
+    changes = lq.parse_world_watch(
+        _NO_CHANGE
+        + ["MET_NEW|7|MINOR", "MET_NEW|3|MAJOR", "MET_NEW|x|MAJOR", "MET_NEW|9|ODD"]
+    )
+    assert changes.met_civs == [3]
+    assert changes.met_city_states == [7]
+
+
+def test_watch_query_diffs_the_met_players():
+    q = lq.build_world_watch_query()
+    assert "MET_NEW|" in q
+    assert "met = met" in q
+
+
+def test_overview_query_can_be_limited_to_some_civs():
+    whole = lq.build_diplomacy_overview_query((0, 2))
+    assert "__MCP" not in whole
+    assert "local managed = {[0]=true,[2]=true}" in whole
+    assert "local onlyIds = nil" in whole
+    some = lq.build_diplomacy_overview_query((), only_player_ids=[3])
+    assert "local managed = {}" in some
+    assert "local onlyIds = {[3]=true}" in some
+
+
+def test_city_states_query_can_be_limited():
+    whole = lq.build_city_states_query()
+    assert "__MCP" not in whole
+    assert "local ONLY_IDS = nil" in whole
+    assert "local ONLY_IDS = {[7]=true}" in lq.build_city_states_query([7])
+
+
+def test_met_civ_is_described_like_the_known_civilizations_section():
+    gs = _Game(write_lines=[_BRAZIL_BLOCK], read_lines=[_NO_CHANGE + ["MET_NEW|3|MAJOR"]])
+    gs.managed_ids = (0, 2)
+    assert _collect(gs) == ["New civilization met:"] + _BRAZIL_BLOCK
+    assert "local onlyIds = {[3]=true}" in gs.conn.writes[0]
+    assert "local managed = {[0]=true,[2]=true}" in gs.conn.writes[0]
+
+
+def test_met_civ_details_are_retried_when_ingame_lags():
+    gs = _Game(
+        write_lines=[[], _BRAZIL_BLOCK], read_lines=[_NO_CHANGE + ["MET_NEW|3|MAJOR"]]
+    )
+    assert _collect(gs) == ["New civilization met:"] + _BRAZIL_BLOCK
+
+
+def test_met_civ_without_details_still_gives_the_player_id():
+    gs = _Game(
+        write_lines=[RuntimeError("boom"), []],
+        read_lines=[_NO_CHANGE + ["MET_NEW|3|MAJOR"]],
+    )
+    assert _collect(gs) == [
+        "New civilization met: [player 3] (details could not be read)"
+    ]
+
+
+def test_met_city_state_is_described_like_the_city_states_section():
+    gs = _Game(
+        write_lines=[["TOKENS|2", _KABUL]],
+        read_lines=[_NO_CHANGE + ["MET_NEW|7|MINOR"]],
+    )
+    assert _collect(gs) == [
+        "New city-state met:",
+        "  Kabul (Militaristic) — 0 envoys [can send] [player 7]",
+        "    Other civs' envoys: Cree 2",
+        "    Suzerain bonus: Double XP.",
+        "  Envoy tokens available: 2 (send_envoy sends one)",
+    ]
+    assert "local ONLY_IDS = {[7]=true}" in gs.conn.writes[0]
+
+
+def test_met_city_state_without_details_still_gives_the_player_id():
+    gs = _Game(
+        write_lines=[["TOKENS|2"], ["TOKENS|2"]],
+        read_lines=[_NO_CHANGE + ["MET_NEW|7|MINOR"]],
+    )
+    assert _collect(gs) == [
+        "New city-state met: [player 7] (details could not be read)"
+    ]
+
+
 # --- execute_commands ------------------------------------------------------
 # The stub's execute_write raises for the feedback log (no reply queued is an
 # IndexError), so these batches run with the world watch alone.

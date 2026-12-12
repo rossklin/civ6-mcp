@@ -1163,6 +1163,9 @@ class WorldChanges:
     unit_tiles: list[tuple[int, int]] = field(default_factory=list)
     new_units: dict[int, tuple[str, int, int]] = field(default_factory=dict)
     lost_units: dict[int, tuple[str, int, int]] = field(default_factory=dict)
+    # Player ids met since the baseline: civilizations and city-states.
+    met_civs: list[int] = field(default_factory=list)
+    met_city_states: list[int] = field(default_factory=list)
 
 
 def build_world_watch_query() -> str:
@@ -1179,7 +1182,7 @@ def build_world_watch_query() -> str:
 
 
 def parse_world_watch(lines: list[str]) -> WorldChanges:
-    """Parse the WATCH_NONE / VIS_* / UNIT_* lines of the world watch."""
+    """Parse the WATCH_NONE / VIS_* / UNIT_* / MET_NEW lines of the world watch."""
 
     def coords(data: str) -> list[tuple[int, int]]:
         out: list[tuple[int, int]] = []
@@ -1209,6 +1212,21 @@ def parse_world_watch(lines: list[str]) -> WorldChanges:
                 target[int(parts[1])] = unit
             except (ValueError, IndexError):
                 log.warning("parse_world_watch: malformed line: %s", line)
+        elif line.startswith("MET_NEW|"):
+            parts = line.split("|")
+            try:
+                pid, kind = int(parts[1]), parts[2]
+            except (ValueError, IndexError):
+                log.warning("parse_world_watch: malformed line: %s", line)
+                continue
+            if kind == "MAJOR":
+                changes.met_civs.append(pid)
+            elif kind == "MINOR":
+                changes.met_city_states.append(pid)
+            else:
+                log.warning("parse_world_watch: unknown player kind: %s", line)
+    changes.met_civs.sort()
+    changes.met_city_states.sort()
     return changes
 
 

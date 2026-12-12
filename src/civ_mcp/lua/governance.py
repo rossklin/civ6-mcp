@@ -186,105 +186,22 @@ print("{SENTINEL}")
 """
 
 
-def build_city_states_query() -> str:
-    """List known city-states with envoy info (InGame context)."""
-    return """
-local me = Game.GetLocalPlayer()
-local pInfluence = Players[me]:GetInfluence()
-local pDiplo = Players[me]:GetDiplomacy()
-print("TOKENS|" .. pInfluence:GetTokensToGive())
-local csTypeMap = {}
-csTypeMap["LEADER_MINOR_CIV_SCIENTIFIC"] = "Scientific"
-csTypeMap["LEADER_MINOR_CIV_CULTURAL"] = "Cultural"
-csTypeMap["LEADER_MINOR_CIV_MILITARISTIC"] = "Militaristic"
-csTypeMap["LEADER_MINOR_CIV_RELIGIOUS"] = "Religious"
-csTypeMap["LEADER_MINOR_CIV_TRADE"] = "Trade"
-csTypeMap["LEADER_MINOR_CIV_INDUSTRIAL"] = "Industrial"
-for i = 0, 61 do
-    if Players[i] and Players[i]:IsAlive() and Players[i]:IsMajor() == false and Players[i]:IsBarbarian() == false and pDiplo:HasMet(i) then
-        local cfg = PlayerConfigurations[i]
-        local name = Locale.Lookup(cfg:GetPlayerName())
-        local leaderType = cfg:GetLeaderTypeName() or ""
-        local csType = "Unknown"
-        local leader = GameInfo.Leaders[leaderType]
-        if leader and leader.InheritFrom then
-            csType = csTypeMap[leader.InheritFrom] or leader.InheritFrom
-        end
-        local csInfluence = Players[i]:GetInfluence()
-        local envoys = csInfluence:GetTokensReceived(me)
-        local suzID = csInfluence:GetSuzerain() or -1
-        local suzName = "None"
-        if suzID >= 0 and suzID ~= 63 then
-            local sCfg = PlayerConfigurations[suzID]
-            if sCfg then suzName = Locale.Lookup(sCfg:GetCivilizationShortDescription()) end
-        end
-        local canSend = pInfluence:CanGiveTokensToPlayer(i) and "1" or "0"
-        -- War and levy state, as the game's CityStates.lua reads them.
-        -- levyLeft is the turns left on a running levy, -1 when none runs.
-        local atWar, canLevy, levyCost, levyLeft = "0", "0", -1, -1
-        local okLevy, errLevy = pcall(function()
-            atWar = pDiplo:IsAtWarWith(i) and "1" or "0"
-            canLevy = pInfluence:CanLevyMilitary(i) and "1" or "0"
-            levyCost = pInfluence:GetLevyMilitaryCost(i)
-            local counter = csInfluence:GetLevyTurnCounter()
-            if counter ~= nil and counter >= 0 then
-                levyLeft = csInfluence:GetLevyTurnLimit() - counter
-            end
-        end)
-        if not okLevy then print("WARN|levy lookup failed for player " .. i .. ": " .. tostring(errLevy):gsub("|", "/")) end
-        -- The unique bonus its suzerain gets, as the game's CityStates.lua
-        -- (GetSuzerainBonusText) reads it: the Description of every trait
-        -- of the city-state's leader. Markup and line breaks are removed.
-        local suzBonus = ""
-        local okBonus, errBonus = pcall(function()
-            local texts = {}
-            for lt in GameInfo.LeaderTraits() do
-                if lt.LeaderType == leaderType then
-                    local trait = GameInfo.Traits[lt.TraitType]
-                    if trait and trait.Description ~= nil then
-                        local t = Locale.Lookup(trait.Description)
-                        -- The game's texts spell the icon tag both [ICON_x] and [Icon_x].
-                        t = t:gsub("%[NEWLINE%]", " "):gsub("%[[Ii][Cc][Oo][Nn]_[%w_]+%]%s*", ""):gsub("%[COLOR[^%]]*%]", ""):gsub("%[ENDCOLOR%]", ""):gsub("|", "/"):gsub("%s+", " ")
-                        if t ~= "" then texts[#texts + 1] = t end
-                    end
-                end
-            end
-            suzBonus = table.concat(texts, " ")
-        end)
-        if not okBonus then print("WARN|suzerain bonus lookup failed for player " .. i .. ": " .. tostring(errBonus):gsub("|", "/")) end
-        -- Envoys of the other major civs, as the game's CityStates.lua
-        -- collects them (GetTokensReceived for every alive major). A civ we
-        -- have not met is listed without its name, like the game's "Unknown".
-        -- Emitted as "name:count;name:count", most envoys first.
-        local others = ""
-        local okOthers, errOthers = pcall(function()
-            local rows = {}
-            for _, pid in ipairs(PlayerManager.GetAliveMajorIDs()) do
-                if pid ~= me then
-                    local n = csInfluence:GetTokensReceived(pid)
-                    if n and n > 0 then
-                        local who = "an unmet civ"
-                        if pDiplo:HasMet(pid) then
-                            who = Locale.Lookup(PlayerConfigurations[pid]:GetCivilizationShortDescription()):gsub("[|:;]", "/")
-                        end
-                        rows[#rows + 1] = {who = who, n = n}
-                    end
-                end
-            end
-            table.sort(rows, function(a, b) return a.n > b.n end)
-            local parts = {}
-            for _, r in ipairs(rows) do parts[#parts + 1] = r.who .. ":" .. r.n end
-            others = table.concat(parts, ";")
-        end)
-        if not okOthers then
-            others = "?"
-            print("WARN|other civs' envoys lookup failed for player " .. i .. ": " .. tostring(errOthers):gsub("|", "/"))
-        end
-        print("CS|" .. i .. "|" .. name:gsub("|","/") .. "|" .. csType .. "|" .. envoys .. "|" .. suzID .. "|" .. suzName:gsub("|","/") .. "|" .. canSend .. "|" .. atWar .. "|" .. canLevy .. "|" .. levyCost .. "|" .. levyLeft .. "|" .. suzBonus .. "|" .. others)
-    end
-end
-print("{SENTINEL}")
-""".replace("{SENTINEL}", SENTINEL)
+def build_city_states_query(only_player_ids: list[int] | None = None) -> str:
+    """List known city-states with envoy info (InGame context).
+
+    The Lua is in city_states.lua. With *only_player_ids* only those
+    city-states are listed (the world watch uses this for one just met).
+    """
+    only = (
+        "nil"
+        if only_player_ids is None
+        else "{" + ",".join(f"[{int(pid)}]=true" for pid in only_player_ids) + "}"
+    )
+    return (
+        load_lua_template("city_states.lua")
+        .replace("__MCP_ONLY_IDS_TAG__", only)
+        .replace("__MCP_SENTINEL_TAG__", SENTINEL)
+    )
 
 
 CITY_STATE_OPS = ("KIND", "LEVY", "WAR", "PEACE")
