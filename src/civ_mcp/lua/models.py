@@ -439,9 +439,16 @@ class CitySnapshot:
     population: int
     currently_building: str
     food_surplus: float = 0.0
+    # -1 when the city is not growing; turns_to_starve is -1 when it is not
+    # starving. Both are -1 for a stagnant city.
     turns_to_grow: int = 0
     loyalty: float = 100.0
     loyalty_per_turn: float = 0.0
+    turns_to_starve: int = -1
+    # Multiplier housing applies to the food surplus: 1.0 with room to grow,
+    # lower near the cap (x0.25 seen live at population equal to housing).
+    housing_multiplier: float = 1.0
+    occupied: bool = False
 
 
 @dataclass

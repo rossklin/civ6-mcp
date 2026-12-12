@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from civ_mcp.lua._helpers import (
     _ITEM_PARAM_MAP,
     _ITEM_TABLE_MAP,
@@ -16,6 +18,8 @@ from civ_mcp.lua._helpers import (
     lua_quote,
 )
 from civ_mcp.lua.models import CitySnapshot
+
+log = logging.getLogger(__name__)
 
 
 def build_cities_query(only_city_ids: list[int] | None = None) -> str:
@@ -342,17 +346,19 @@ def parse_city_snapshot_response(lines: list[str]) -> list[CitySnapshot]:
     Line format (see cities_snapshot.lua, which _take_snapshot in
     game_state.py loads via load_lua_template)::
 
-        CITY|<id>|<name>|<population>|<producing>|<food_surplus>|<turns_to_grow>|<loyalty>|<loyalty_per_turn>
+        CITY|<id>|<name>|<population>|<producing>|<food_surplus>|<turns_to_grow>|<loyalty>|<loyalty_per_turn>|<turns_to_starve>|<housing_multiplier>|<occupied>
 
     ``<producing>`` is a UNIT_/BUILDING_/DISTRICT_/PROJECT_ type name or
-    ``nothing``. Unrelated lines (unsolicited tuner prints) are skipped.
+    ``nothing``. Unrelated lines (unsolicited tuner prints) are skipped; a
+    ``CITY|`` line with too few fields is skipped with a warning.
     """
     cities: list[CitySnapshot] = []
     for line in lines:
         if not line.startswith("CITY|"):
             continue
         parts = line.split("|")
-        if len(parts) < 9:
+        if len(parts) < 12:
+            log.warning("Skipping malformed city snapshot line: %r", line)
             continue
         cities.append(
             CitySnapshot(
@@ -364,6 +370,9 @@ def parse_city_snapshot_response(lines: list[str]) -> list[CitySnapshot]:
                 turns_to_grow=_int(parts[6]),
                 loyalty=float(parts[7]),
                 loyalty_per_turn=float(parts[8]),
+                turns_to_starve=_int(parts[9]),
+                housing_multiplier=float(parts[10]),
+                occupied=parts[11] == "1",
             )
         )
     return cities

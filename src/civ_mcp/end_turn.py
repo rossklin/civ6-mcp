@@ -12,6 +12,8 @@ from civ_mcp.effect_feed import collect_effects
 from civ_mcp.game_lifecycle import cleanup_old_autosaves, save_game
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from civ_mcp.game_state import GameState
     from civ_mcp.seats import Seat
 
@@ -739,6 +741,59 @@ async def _check_empire_warnings(
             log.warning("Rival snapshot for warnings failed", exc_info=True)
 
     return events, game_score
+
+
+def _growth_alerts(cities: Iterable[lq.CitySnapshot]) -> list[lq.TurnEvent]:
+    """Growth alerts for the post-turn report.
+
+    The engine reports -1 for turns to growth when a city is not growing and
+    -1 for turns to starvation when it is not starving; both are -1 for a
+    stagnant city, which can still show a positive raw food surplus (see the
+    growth note in docs/engine-and-project-notes.md).
+    """
+    events: list[lq.TurnEvent] = []
+    for cs in cities:
+        if cs.turns_to_starve != -1 or cs.food_surplus < 0:
+            when = (
+                f"loses a citizen in {cs.turns_to_starve} turns"
+                if cs.turns_to_starve != -1
+                else "will lose population"
+            )
+            events.append(
+                lq.TurnEvent(
+                    priority=1,
+                    category="city",
+                    message=f"STARVING: {cs.name} ({cs.food_surplus:+.1f} food/t) — {when}!",
+                )
+            )
+        elif cs.occupied:
+            # An occupied city cannot grow until it is ceded or the war
+            # ends; repeating that every turn is not actionable.
+            continue
+        elif cs.turns_to_grow == -1:
+            if cs.food_surplus > 0:
+                reason = (
+                    f"{cs.food_surplus:+.1f} food/t but housing multiplier "
+                    f"x{cs.housing_multiplier:.2f} — needs housing"
+                )
+            else:
+                reason = "0 food surplus — needs farm, granary, or trade route"
+            events.append(
+                lq.TurnEvent(
+                    priority=2,
+                    category="city",
+                    message=f"STAGNANT: {cs.name} ({reason})",
+                )
+            )
+        elif cs.turns_to_grow > 15:
+            events.append(
+                lq.TurnEvent(
+                    priority=3,
+                    category="city",
+                    message=f"SLOW GROWTH: {cs.name} ({cs.turns_to_grow}t to next pop, {cs.food_surplus:+.1f}/t)",
+                )
+            )
+    return events
 
 
 def _check_save_scumming(gs: GameState) -> tuple[list[lq.TurnEvent], bool]:
@@ -2088,31 +2143,7 @@ async def build_post_turn_report(
 
     # Growth alerts from post-turn city state
     if snap_after:
-        for cs in snap_after.cities.values():
-            if cs.food_surplus < 0:
-                events.append(
-                    lq.TurnEvent(
-                        priority=1,
-                        category="city",
-                        message=f"STARVING: {cs.name} ({cs.food_surplus:+.1f} food/t) — will lose population!",
-                    )
-                )
-            elif cs.food_surplus == 0 and cs.turns_to_grow <= 0:
-                events.append(
-                    lq.TurnEvent(
-                        priority=2,
-                        category="city",
-                        message=f"STAGNANT: {cs.name} (0 food surplus) — needs farm, granary, or trade route",
-                    )
-                )
-            elif cs.turns_to_grow > 15:
-                events.append(
-                    lq.TurnEvent(
-                        priority=3,
-                        category="city",
-                        message=f"SLOW GROWTH: {cs.name} ({cs.turns_to_grow}t to next pop, {cs.food_surplus:+.1f}/t)",
-                    )
-                )
+        events.extend(_growth_alerts(snap_after.cities.values()))
 
     # Empire-wide warnings (scoreboard, idle trade, loyalty, military, gold)
     game_score = None

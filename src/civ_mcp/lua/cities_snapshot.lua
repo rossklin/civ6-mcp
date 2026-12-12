@@ -7,10 +7,13 @@
 -- distance matrix) for the agent.
 --
 -- Line format (one per city):
---   CITY|<id>|<name>|<population>|<producing>|<food_surplus>|<turns_to_grow>|<loyalty>|<loyalty_per_turn>
+--   CITY|<id>|<name>|<population>|<producing>|<food_surplus>|<turns_to_grow>|<loyalty>|<loyalty_per_turn>|<turns_to_starve>|<housing_multiplier>|<occupied>
 --
 -- <producing> is the UNIT_/BUILDING_/DISTRICT_/PROJECT_ type name, or
 -- "nothing" when the build queue is empty or holds a ghost entry.
+-- <turns_to_grow> and <turns_to_starve> are -1 when they do not apply; both
+-- are -1 for a stagnant city (see the growth note in
+-- docs/engine-and-project-notes.md). <occupied> is 1 or 0.
 
 local me = Game.GetLocalPlayer()
 local hashName = {}
@@ -43,6 +46,6 @@ for i, c in Players[me]:GetCities():Members() do
         loy = cult:GetLoyalty()
         loyPT = cult:GetLoyaltyPerTurn()
     end
-    print("CITY|" .. c:GetID() .. "|" .. nm .. "|" .. c:GetPopulation() .. "|" .. producing .. "|" .. string.format("%.1f", g:GetFoodSurplus()) .. "|" .. g:GetTurnsUntilGrowth() .. "|" .. string.format("%.1f", loy) .. "|" .. string.format("%.1f", loyPT))
+    print("CITY|" .. c:GetID() .. "|" .. nm .. "|" .. c:GetPopulation() .. "|" .. producing .. "|" .. string.format("%.1f", g:GetFoodSurplus()) .. "|" .. g:GetTurnsUntilGrowth() .. "|" .. string.format("%.1f", loy) .. "|" .. string.format("%.1f", loyPT) .. "|" .. g:GetTurnsUntilStarvation() .. "|" .. string.format("%.2f", g:GetHousingGrowthModifier()) .. "|" .. (c:IsOccupied() and 1 or 0))
 end
 print("__MCP_SENTINEL_TAG__")

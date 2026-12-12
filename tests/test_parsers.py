@@ -417,7 +417,7 @@ class TestParseEndTurnBlocking:
 
 class TestParseCitySnapshot:
     def test_producing_city(self):
-        line = "CITY|0|Athens|7|UNIT_SETTLER|3.2|12|100.0|0.5"
+        line = "CITY|0|Athens|7|UNIT_SETTLER|3.2|12|100.0|0.5|-1|1.00|0"
         cities = parse_city_snapshot_response([line])
         assert len(cities) == 1
         c = cities[0]
@@ -429,22 +429,35 @@ class TestParseCitySnapshot:
         assert c.turns_to_grow == 12
         assert c.loyalty == pytest.approx(100.0)
         assert c.loyalty_per_turn == pytest.approx(0.5)
+        assert c.turns_to_starve == -1
+        assert c.housing_multiplier == pytest.approx(1.0)
+        assert c.occupied is False
 
     def test_idle_city(self):
-        # "nothing" producing, negative turns-to-grow (not growing), loyalty pressure
-        line = "CITY|1|Corinth|4|nothing|1.0|-1|73.5|-2.0"
+        # "nothing" producing, stagnant (neither growing nor starving) at
+        # the housing cap, loyalty pressure
+        line = "CITY|1|Corinth|4|nothing|1.0|-1|73.5|-2.0|-1|0.00|0"
         cities = parse_city_snapshot_response([line])
         c = cities[0]
         assert c.currently_building == "nothing"
         assert c.turns_to_grow == -1
+        assert c.turns_to_starve == -1
+        assert c.housing_multiplier == pytest.approx(0.0)
         assert c.loyalty_per_turn == pytest.approx(-2.0)
+
+    def test_starving_occupied_city(self):
+        line = "CITY|4|Argos|5|nothing|-2.0|-1|50.0|-1.0|3|1.00|1"
+        c = parse_city_snapshot_response([line])[0]
+        assert c.turns_to_starve == 3
+        assert c.occupied is True
 
     def test_float_formatted_ints(self):
         # Lua may print integers as floats ("7.0"); _int() normalizes both.
-        line = "CITY|2|Thebes|9.0|BUILDING_GRANARY|2.5|8.0|95.0|-0.3"
+        line = "CITY|2|Thebes|9.0|BUILDING_GRANARY|2.5|8.0|95.0|-0.3|-1.0|0.50|0"
         cities = parse_city_snapshot_response([line])
         assert cities[0].population == 9
         assert cities[0].turns_to_grow == 8
+        assert cities[0].turns_to_starve == -1
 
     def test_non_city_lines_skipped(self):
         lines = ["FORMATION|9|1|SETTLER", "some unsolicited tuner print"]
@@ -452,6 +465,60 @@ class TestParseCitySnapshot:
 
     def test_malformed_line_skipped(self):
         assert parse_city_snapshot_response(["CITY|3|Sparta"]) == []
+
+    def test_line_without_growth_fields_skipped(self):
+        # The pre-starvation format (9 fields) is no longer accepted.
+        line = "CITY|0|Athens|7|UNIT_SETTLER|3.2|12|100.0|0.5"
+        assert parse_city_snapshot_response([line]) == []
+
+
+class TestGrowthAlerts:
+    @staticmethod
+    def _alerts(**kwargs):
+        from civ_mcp import lua as lq
+        from civ_mcp.end_turn import _growth_alerts
+
+        city = lq.CitySnapshot(
+            city_id=1, name="Sippar", population=6,
+            currently_building="nothing", **kwargs,
+        )
+        return [e.message for e in _growth_alerts([city])]
+
+    def test_growing_city_is_silent(self):
+        assert self._alerts(food_surplus=3.0, turns_to_grow=5) == []
+
+    def test_positive_surplus_without_growth_is_stagnant(self):
+        # The case an agent reported: +1.0 food/t and -1 turns to grow.
+        msgs = self._alerts(
+            food_surplus=1.0, turns_to_grow=-1, housing_multiplier=0.0
+        )
+        assert len(msgs) == 1
+        assert msgs[0].startswith("STAGNANT: Sippar")
+        assert "x0.00" in msgs[0] and "needs housing" in msgs[0]
+
+    def test_zero_surplus_is_stagnant(self):
+        msgs = self._alerts(food_surplus=0.0, turns_to_grow=-1)
+        assert len(msgs) == 1
+        assert "0 food surplus" in msgs[0]
+
+    def test_starving_names_the_turns(self):
+        msgs = self._alerts(food_surplus=-2.0, turns_to_grow=-1, turns_to_starve=3)
+        assert len(msgs) == 1
+        assert msgs[0].startswith("STARVING: Sippar")
+        assert "in 3 turns" in msgs[0]
+
+    def test_occupied_city_without_growth_is_silent(self):
+        assert self._alerts(food_surplus=1.0, turns_to_grow=-1, occupied=True) == []
+
+    def test_occupied_city_still_reports_starvation(self):
+        msgs = self._alerts(
+            food_surplus=-1.0, turns_to_grow=-1, turns_to_starve=4, occupied=True
+        )
+        assert len(msgs) == 1 and msgs[0].startswith("STARVING")
+
+    def test_slow_growth(self):
+        msgs = self._alerts(food_surplus=0.5, turns_to_grow=20)
+        assert len(msgs) == 1 and msgs[0].startswith("SLOW GROWTH")
 
     def test_empty_lines(self):
         assert parse_city_snapshot_response([]) == []

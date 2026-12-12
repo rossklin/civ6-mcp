@@ -406,7 +406,24 @@ local function describeCity(c, nm)
 
     local baseInfo = string.format("%s (pop %d) at (%d,%d)", nm, c:GetPopulation(), c:GetX(), c:GetY())
     local yields = string.format("Food %.1f Prod  %.1f Gold %.1f Sci %.1f Cul %.1f Faith %.1f", c:GetYield(0), c:GetYield(1), c:GetYield(2), c:GetYield(3), c:GetYield(4), c:GetYield(5))
-    local growth = string.format("Housing %.1f Amenities %.0f (needs %.0f, net %+.0f) | Growth: %.1f food/t, %d turns to grow", g:GetHousing(), amHave, amNeed, amHave - amNeed, g:GetFoodSurplus(), g:GetTurnsUntilGrowth())
+    -- Growth status as the game's city panel derives it (CitySupport.lua):
+    -- GetTurnsUntilGrowth() and GetTurnsUntilStarvation() each return -1
+    -- when they do not apply, and both can be -1 at once (stagnant). The
+    -- food surplus is the raw value; the housing multiplier scales it and
+    -- can zero the growth of a city with a positive surplus.
+    local turnsGrow = g:GetTurnsUntilGrowth()
+    local turnsStarve = g:GetTurnsUntilStarvation()
+    local growthStatus
+    if c:IsOccupied() then
+        growthStatus = "no growth (occupied)"
+    elseif turnsGrow ~= -1 then
+        growthStatus = string.format("%d turns to grow", turnsGrow)
+    elseif turnsStarve ~= -1 then
+        growthStatus = string.format("STARVING, loses pop in %d turns", turnsStarve)
+    else
+        growthStatus = "no growth (stagnant)"
+    end
+    local growth = string.format("Housing %.1f Amenities %.0f (needs %.0f, net %+.0f) | Growth: %+.1f food/t (housing multiplier x%.2f), %s", g:GetHousing(), amHave, amNeed, amHave - amNeed, g:GetFoodSurplus(), g:GetHousingGrowthModifier(), growthStatus)
     local producingStr = string.format("building: %s (%d turns left)", producing, turnsLeft)
     local defense = string.format("HP:%d/%d Wall:%d/%d Def:%d Gar:%s", garHP, garMax, wallHP, wallMax, defStr, garrisonUnit)
     local loyalty = string.format("Loyalty:%.1f/%.1f (%+.1f/turn)", loy, loyMax, loyPT)
