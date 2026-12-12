@@ -175,6 +175,7 @@ Game state:
 Promotions:
 - A unit usually can't be promoted on the turn it earns the promotion because it needs movement points, and a unit that has just fought has none left.
 - The promotion options are not shown in the command output when a unit earns a promotion in the middle of your turn. They are listed in the Units section of `get_full_game_state`.
+- A unit will not show promotion options if it is mid command, for example [FORTIFYING]. When UNITCOMMAND_CANCEL is available, you will have to call that first, then get the game state again to see promotion options. 
 
 Command output:
 - `game:` lines come from the game asynchronously, so one can end up under a later command of the batch than the one that caused it. Use the coordinates and unit names in the line to tell what it belongs to, not its position in the output.
