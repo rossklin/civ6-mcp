@@ -15,6 +15,7 @@ from civ_mcp.lua.units import (
     parse_units_response,
 )
 from civ_mcp.lua.notifications import parse_end_turn_blocking
+from civ_mcp.narrate import narrate_units
 
 
 # ---------------------------------------------------------------------------
@@ -153,6 +154,30 @@ class TestParseUnits:
         assert u.build_charges == 3
         assert "IMPROVEMENT_FARM" in u.valid_improvements
         assert "IMPROVEMENT_MINE" in u.valid_improvements
+
+    def test_upgrade_possible_with_resource_cost(self):
+        line = "4|Warrior|UNIT_WARRIOR|10,24|2/2|100/100|20|0|0||0|1|UNIT_SWORDSMAN|110~RESOURCE_IRON~20||"
+        u = parse_units_response([line])[0]
+        assert u.can_upgrade is True
+        assert u.upgrade_target == "UNIT_SWORDSMAN"
+        assert u.upgrade_cost == 110
+        assert u.upgrade_resource == "RESOURCE_IRON"
+        assert u.upgrade_resource_cost == 20
+        assert "**CAN UPGRADE to UNIT_SWORDSMAN (110g + 20 IRON)**" in narrate_units([u])
+
+    def test_upgrade_not_yet_possible_still_shows_cost(self):
+        line = "5|Slinger|UNIT_SLINGER|10,24|2/2|100/100|5|15|0||0|0|UNIT_ARCHER|60||"
+        u = parse_units_response([line])[0]
+        assert u.can_upgrade is False
+        assert u.upgrade_cost == 60
+        assert u.upgrade_resource == ""
+        text = narrate_units([u])
+        assert "[upgrade to UNIT_ARCHER costs 60g]" in text
+        assert "CAN UPGRADE" not in text
+
+    def test_no_upgrade_shows_no_flag(self):
+        text = narrate_units(parse_units_response([self.WARRIOR]))
+        assert "upgrade" not in text.lower()
 
     def test_multiple_units(self):
         units = parse_units_response([self.WARRIOR, self.BUILDER])

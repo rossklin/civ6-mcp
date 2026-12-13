@@ -351,9 +351,15 @@ class UnitInfo:
     level: int | None = None
     experience: int | None = None
     experience_for_next_level: int | None = None
+    # Upgrade: upgrade_target is set whenever the game lists the upgrade for
+    # the unit ("" for none), can_upgrade says whether it can be done right
+    # now. Costs are after modifiers; upgrade_resource is a RESOURCE_ type
+    # ("" when the upgrade takes no strategic resource).
     can_upgrade: bool = False
     upgrade_target: str = ""
     upgrade_cost: int = 0
+    upgrade_resource: str = ""
+    upgrade_resource_cost: int = 0
     valid_improvements: list[str] = field(default_factory=list)
     available_actions: list[UnitActionInfo] = field(default_factory=list)
     religion: str = ""

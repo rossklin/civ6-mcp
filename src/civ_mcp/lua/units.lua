@@ -293,20 +293,50 @@ for i, u in Players[id]:GetUnits():Members() do
             print("MCP_TRACE|units|experience lookup failed for unit " .. uid .. ": " .. tostring(errOwn):gsub("|", "/"))
         end
         -- Upgrade info (InGame only: CanStartCommand)
+        -- Reported whenever the UI would show the upgrade button, greyed or
+        -- not (loose check), like UnitPanel.lua: canUp says whether it can
+        -- start right now (strict check), upName is the target and upCost
+        -- is "gold" or "gold~RESOURCE_TYPE~amount". Both costs are the
+        -- engine's own figures (the ones in the button's tooltip), so they
+        -- are after modifiers.
         local canUp, upName, upCost = "0", "", "0"
-        local ok1, _ = pcall(function()
-            if UnitManager.CanStartCommand(u, UnitCommandTypes.UPGRADE, nil, true) then
-                canUp = "1"
-                local c2 = u:GetUpgradeCost()
-                if c2 then upCost = tostring(c2) end
-                if entry and entry.UpgradeUnitCollection then
-                    for _, row in ipairs(entry.UpgradeUnitCollection) do
-                        if row.UpgradeUnit then upName = row.UpgradeUnit end
-                        break
+        local okUp, errUp = pcall(function()
+            if not UnitManager.CanStartCommand(u, UnitCommandTypes.UPGRADE, true) then return end
+            local bNow, tRes = UnitManager.CanStartCommand(u, UnitCommandTypes.UPGRADE, false, true)
+            if bNow then canUp = "1" end
+            local tgt = tRes ~= nil and tRes[UnitCommandResults.UNIT_TYPE] or nil
+            local tInfo = tgt ~= nil and GameInfo.Units[tgt] or nil
+            if tInfo ~= nil then
+                upName = tInfo.UnitType
+            elseif entry and entry.UpgradeUnitCollection then
+                -- The strict check named no target: fall back to the
+                -- database row (which does not know unique replacements)
+                for _, row in ipairs(entry.UpgradeUnitCollection) do
+                    if row.UpgradeUnit then upName = row.UpgradeUnit end
+                    break
+                end
+            end
+            if upName == "" then
+                print("MCP_TRACE|units|upgrade listed for unit " .. uid .. " but no target found")
+            end
+            local c2 = u:GetUpgradeCost()
+            if c2 then upCost = tostring(math.floor(c2)) end
+            -- Resource cost exists with Gathering Storm only
+            if GameInfo.Units_XP2 ~= nil then
+                local res, amt = u:GetUpgradeResourceCost()
+                if res ~= nil and res >= 0 and amt ~= nil and amt > 0 then
+                    local rInfo = GameInfo.Resources[res]
+                    if rInfo ~= nil then
+                        upCost = upCost .. "~" .. rInfo.ResourceType .. "~" .. math.floor(amt)
+                    else
+                        print("MCP_TRACE|units|no Resources row for upgrade resource " .. tostring(res))
                     end
                 end
             end
         end)
+        if not okUp then
+            print("MCP_TRACE|units|upgrade lookup failed for unit " .. uid .. ": " .. tostring(errUp):gsub("|", "/"))
+        end
         -- Builder improvement advisor (InGame only: CanStartOperation)
         local validImps = ""
         if ut == "UNIT_BUILDER" and u:GetMovesRemaining() > 0 then

@@ -406,8 +406,17 @@ def narrate_units(
             )
         promo_flag = " **CAN PROMOTE**" if u.available_promotions else ""
         upgrade_flag = ""
-        if u.can_upgrade:
-            upgrade_flag = f" **CAN UPGRADE to {u.upgrade_target} ({u.upgrade_cost}g)**"
+        if u.can_upgrade or u.upgrade_target:
+            # The full cost is shown here only, also for an upgrade that is
+            # not possible yet (the reason is on the "not yet possible" line)
+            cost = f"{u.upgrade_cost}g"
+            if u.upgrade_resource:
+                res = u.upgrade_resource.replace("RESOURCE_", "")
+                cost += f" + {u.upgrade_resource_cost} {res}"
+            if u.can_upgrade:
+                upgrade_flag = f" **CAN UPGRADE to {u.upgrade_target} ({cost})**"
+            else:
+                upgrade_flag = f" [upgrade to {u.upgrade_target} costs {cost}]"
         moves_disp = (
             f"{int(u.moves_remaining)}/{int(u.max_moves)}"
             if u.moves_remaining == int(u.moves_remaining)

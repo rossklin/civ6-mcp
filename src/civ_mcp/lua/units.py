@@ -818,7 +818,19 @@ def parse_units_response(lines: list[str]) -> list[UnitInfo]:
         promotions = _parse_promotions(parts[20] if len(parts) > 20 else "")
         can_upgrade = parts[11] == "1" if len(parts) > 11 else False
         upgrade_target = parts[12] if len(parts) > 12 else ""
-        upgrade_cost = int(parts[13]) if len(parts) > 13 and parts[13].isdigit() else 0
+        # parts[13]: "gold" or "gold~RESOURCE_TYPE~amount"
+        upgrade_cost = 0
+        upgrade_resource = ""
+        upgrade_resource_cost = 0
+        if len(parts) > 13 and parts[13]:
+            cost_parts = parts[13].split("~")
+            try:
+                upgrade_cost = int(cost_parts[0])
+                if len(cost_parts) >= 3:
+                    upgrade_resource_cost = int(cost_parts[2])
+                    upgrade_resource = cost_parts[1]
+            except ValueError:
+                log.warning("bad upgrade cost for unit %s: %r", parts[0], parts[13])
         valid_imps_raw = parts[14] if len(parts) > 14 else ""
         valid_imps = (
             [v for v in valid_imps_raw.split(";") if v] if valid_imps_raw else []
@@ -912,6 +924,8 @@ def parse_units_response(lines: list[str]) -> list[UnitInfo]:
                 can_upgrade=can_upgrade,
                 upgrade_target=upgrade_target,
                 upgrade_cost=upgrade_cost,
+                upgrade_resource=upgrade_resource,
+                upgrade_resource_cost=upgrade_resource_cost,
                 valid_improvements=valid_imps,
                 available_actions=actions.get(int(parts[0]), []),
                 religion=religion,

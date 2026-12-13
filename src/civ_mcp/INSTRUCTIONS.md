@@ -205,7 +205,6 @@ Other:
 - The overview rounds figures up which in rare cases means it looks like you can afford a purchase but you can't.
 - If your civilian unit is captured, this will be reported as a kill, but you can see the unit listed under the foreign civ that captured it.
 - If you batch attacks against a unit, all attack outcomes will report the same pre-HP, so later attacks in the batch will appear to deal much more damage than they did.
-- Upgrade cost is missing.
 - City loyalty info has no detail.
 - `move_unit` doesn't report movement points left afterwards.
 - Great person activation requirement not visible until after recruiting.

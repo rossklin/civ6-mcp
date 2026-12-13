@@ -241,6 +241,17 @@ Verified at T57 on 2026-12-06 (Sumeria), from InGame. Used by `units.lua` and `f
 - Religious units earn no experience, so the Units section shows level and XP only for units with combat or ranged strength.
 - The call works on foreign units too (a Russian Apostle, Scouts and an Archer each reported one promotion). The game itself shows only the count for them, as the number on the unit's flag (`UnitFlagManager.lua`, `UpdatePromotions`), so the Foreign Units section shows `promotions:N` and not which ones.
 
+### Unit upgrade target and cost
+
+Verified at T115 on 2026-12-13 (Maya and Rome), from InGame. Used by `units.lua` for the upgrade flag on the unit's line.
+
+- The loose check `UnitManager.CanStartCommand(unit, UnitCommandTypes.UPGRADE, true)` is true while the upgrade cannot start: Warriors without iron or without gold passed it. It was false for units whose upgrade tech is not researched (Hul'che without Machinery, Galleys, a Scout).
+- The strict check `CanStartCommand(unit, UPGRADE, false, true)` names the target in `tRes[UnitCommandResults.UNIT_TYPE]` even when it fails, and the target is the civ's own replacement: a Roman Warrior got `UNIT_ROMAN_LEGION`, a Mayan one `UNIT_MAN_AT_ARMS` (it skips the Swordsman once Apprenticeship is known). `GameInfo.Units[...].UpgradeUnitCollection` knows neither.
+- `unit:GetUpgradeCost()` (gold) and `unit:GetUpgradeResourceCost()` (resource index, amount; Gathering Storm only) answer for a unit that cannot upgrade now: 250 gold + 20 iron to Man-at-Arms, 150 gold + 10 iron to Legion. The Legion figures match an upgrade paid in an earlier game turn.
+- Once Rome held 278 gold and 20 iron (T116), the strict check passed for all three Warriors with the same target and costs. Each unit is checked on its own: all three were startable although the gold covered one upgrade.
+- The failure reasons name one blocker only. Rome had neither the gold nor the iron and got only "Not enough Gold in treasury".
+- Not verified: that both costs follow modifiers (Professional Army, Magnus's Black Marketeer). They are the calls the button's tooltip uses (`UnitPanel.lua`, `UnitPanel_Expansion2.lua`).
+
 ### A unit's standing order: activity, operation and fortify turns
 
 Verified at T32 on 2026-12-07 (Zulu), by giving each order through `unit_action` and reading both contexts. Used by `units.lua`, `unit_operation_bridge.lua` and `narrate._standing_order_tag`.
