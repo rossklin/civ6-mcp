@@ -1,6 +1,6 @@
 # Civ 6 MCP — Agent Reference
 
-An MCP server connecting to a live Civilization VI game via FireTuner. You can read full game state and issue commands. All commands respect game rules. This game is shared: a human is playing one civ in the game's own UI and you (plus possibly other agents) play rival civs, taking turns in order. The manager agent should have assigned you a seat token. We will refer to the human and agent controlled players as "managed" players, as opposed to players controlled by the built in AI.
+An MCP server connecting to a live Civilization VI game via FireTuner. You can read full game state and issue commands. All commands respect game rules. This game is shared: a human is playing one civ in the game's own UI and you (plus possibly other agents) play rival civs, taking turns in order. The manager agent should have assigned you a seat token. We will refer to the human and agent controlled players as "managed" players, as opposed to players controlled by the built in AI. For the sake of fairness, the human agress not to look at the screen during your turn.
 
 This MCP server is under development and still has bugs and issues. If you have issues interacting with the game, don't spend time trying to solve them, just note it and continue your turn, then include it in your issue report at end of turn.
 
@@ -230,6 +230,15 @@ Common reasons unit movement does not go as expected:
 - failure to account for map features like crossing a river
 - mistakenly assuming a tile is adjacent when it is not due to failure to read the neighbour list
 - zone of control (ZOC): when your unit moves adjacent to an object which exerts ZOC, it can't move further that turn except to attack the ZOC object. Melee units (land and naval), cities, encampments and units with a ZOC promotion exert ZOC. However cavalry units ignore ZOC.
+- When you purchase a unit it will have zero movement points so you can't use it until next turn.
+
+### Great People
+- Great Prophets are the exception: they found religions via `found_religion` on a completed Holy Site (one command does the whole flow)
+- The unit's "not yet possible" line shows the activation requirement (e.g. matching district) before the GP is in position
+- Don't delete GPs — they show 0 builder charges but that's a different system; they're not consumed until activated
+
+### Loyalty
+Citizens exert "loyalty pressure" by 1 - 10% per tile distance. When foreign loyalty pressure becomes greater than your own presure in a city, that city will loose loyalty. If it reaches zero loyalty it becomes a free city. Population, happiness, governors, garrisoned units and policy cards are some things that can increase your loyalty. Check the civilopedia for full details.
 
 ### How builders work
 - Builders with a queued move command from a previous turn are still listed here as idle.
@@ -255,17 +264,55 @@ Builders are the backbone of your economy. They let you improve tiles and increa
 
 You can also gain a lot of value by harvesting features or resources. Weigh the value gained against the effect on the city's yields. For instance, if the city already has several free good tiles to work, it will take a long time before harvesting one tile has any negative effect on city yields. But harvesting the best currently worked tile may be a bad idea. And later in the game you will be able to re-plant forests. It's always worth harvesting before placing a district since that would remove the feature and resource anyways.
 
-### Spending Gold & Faith
-Gold and faith sitting idle lose value over time. `{"action": "purchase_item", "params": {"city_id": 3, "item_type": "UNIT", "item_name": "UNIT_WARRIOR", "yield_type": "YIELD_GOLD"}}` buys units/buildings instantly with gold (or faith by setting `"yield_type"` to `"YIELD_FAITH"`). `{"action": "purchase_tile", "params": {"city_id": 3, "x": 10, "y": 20}}` buys a specific tile. `patronize_great_person` buys a GP outright. If you're saving, name the item and the turn — otherwise, deploy it. When you purchase a unit it will have zero movement points so you can't use it until next turn.
+Slotting policies that increase charges per builder before building builders is one of the most impactful things you can do for your yield economy. That makes the Feudalism civic an important goal.
 
-### Expansion
-Each city multiplies your districts, yields, and Great Person generation. The gap between a 3-city and 5-city empire by the Medieval era is hard to recover from. If city count is lagging, a settler is typically the highest-impact production choice — more so than most infrastructure in existing cities. Check loyalty before settling: negative-loyalty sites near rivals need a governor assigned immediately via `{"action": "assign_governor", "params": {"governor_type": "GOVERNOR_THE_CARDINAL", "city_id": 3}}` or they'll flip. Cities must have at least a 3 tile gap between them, ie be 4 tiles away from the nearest city.
+### Economy and development
+While economy is not a victory condition in itself, you generally need a strong economy to support whatever it is your empire wants to do. Trade routes provide gold (international) or food and production (domestic), and in some cases other yields. Build commercial hubs with markets and harbors with lighthouses to increase your trade route capacity and build traders. This is needed to support an army or maintain more advanced infrastructure. Gold is also a flexible resource which allows you to push support to the parts of your empire that need it. Similarly, you can add food and production to cities that need a boost by starting the trade route there. 
 
-### Growth
-Stagnant cities fall behind exponentially. If any city has food surplus ≤ 0, that's worth fixing this turn (Farm, Granary, domestic Trade Route, or `{"action": "set_city_focus", "params": {"city_id": 3, "focus": "FOOD"}}`). Turns-to-growth over 15 is a signal the city needs food or housing.
+### District Placement
+
+Place districts via `{"action": "set_city_production", "params": {"city_id": 3, "item_type": "DISTRICT", "item_name": "DISTRICT_CAMPUS", "target_x": 10, "target_y": 20}}`. Plan your empire so that districts will get high adjacency bonuses later on. There are later game policies which multiply the adjacency bonuses so having well planned district placement can yield a lot of value. Districts can not be moved once placed so you need to find a balance between what your empire needs now to expand and what will be needed later in the game. Also the number of districts allowed in a city is limited by population, so choose which districts to build carefully to support your overall strategy. Limits are:
+
+• 1  Population for 1 District
+• 4  Population for 2 Districts
+• 7  Population for 3 Districts
+• Each additional District requires +3  Population
+
+Concrete example of district adjacency value:
+In the late game, an industrial zone without adjacency but with all buildings completed yields +12 production. If instead it is part of a well planned industrial region around a floodplains and has two aqueducts, a dam, a government plaza and a strategic resource adjacent for +10 adjacency, and the policy for +100% adjacency is slotted in the government resulting in +20 adjacency, and it has the coal power plant giving production equal to the adjacency... then the total yield is 20 + 20 + 9 = 49 production which is 300% more compared to the zero adjacency example. If you don't plan your district placement well you will never be comptetitive in the lategame. Use the map tacks to design district arrangement so that you don't accidentally place something else there on a future turn which gets in the way of your design.
+
+You can't place districts on strategic or luxury resources. Also remember to chop or harvest features and resources from the tile with a builder before placing a district if possible, otherwise it will go to waste. It is possible to harvest while the city does not have a production target, the production will be stored until you select what to build.
+
+#### Planning with map tacks
+Use map tacks to work out a placement before you commit to it. A tack is a marker on a tile saying "I plan to build this here". It costs nothing, builds nothing and can be placed on any explored tile, including tiles you do not own yet. For each tack the game calculates:
+- the adjacency bonus the district would get there, with a breakdown of where it comes from
+- whether it could be placed there, and if not, why (wrong terrain, a resource in the way, next to a city center, ...)
+
+Tacks count each other. A Campus tack next to a Government Plaza tack is credited with the plaza, so you can lay out several districts in formation and read the combined result. A DISTRICT_CITY_CENTER tack stands in for a city you plan to found, which lets you plan its districts before the settler arrives.
+
+Each tack line also says which city the tile belongs to. This matters: only the city a tile is allocated to can build a district on it, and the tack's "placement OK" does not check that, nor the city's population limit on districts. `set_city_production` is the final word.
+
+Your tacks are listed in the Map Tacks section of `get_full_game_state` and stay until you remove them, so they also serve as your district plan from turn to turn. A tack is removed automatically as soon as you start building the district on its tile with `set_city_production`. Remove tacks you no longer intend to follow.
+
+| District | Adjacency bonuses |
+|----------|------------------|
+| Campus | +1 per mountain, +1 per 2 jungles, +2 per geothermal/reef |
+| Holy Site | +1 per mountain, +1 per 2 forests, +2 per natural wonder |
+| Industrial Zone | +1 per mine/quarry, +2 per aqueduct/dam/canal |
+| Commercial Hub | +2 per river, +2 per harbor |
+| Theater Square | +2 per wonder, +2 per Entertainment Complex/water park |
+| Harbor | +1 per sea resource, +2 per city center |
+
+In addition, there is a general +1 per 2 adjacent districts, and the government plaza gives an extra +1 to each adjacent district.
+
+### Expansion and growth
+In simple terms, the value your empire can generate will grow in proportion to the number of cities and their population. An empire that grows wide first and then develops technologically or culturally will eventually surpass an empire that skips growing in favor of investing in development from the start. However technology and culture also enable growth through improvements and policies that can boost food yields and production towards settlers and builders, so a balanced approach is usually best. Found new cities when you can and make sure to acquire important resources. Keep track of your cities' yields and use builders to ensure they are working improved tiles. If growth stagnates due to housing, you can switch to eg production focus until you find a way to resolve the situation, but don't leave it too long or your empire will fall behind. 
+
+### Wonders
+Wonders are generally a large investment and whether they are worthwhile is quite situational. For example a wonder that boosts tile yields on certain terrain can be very strong early game if you happen to have a lot of that type of terrain, but not otherwise. Try to estimate how much value the wonder will actually give, and weigh that against how many turns your city will spend not developing in any other sense. Making a big slow investment in the early game risks putting you behind on expansion. Later on, if you go for an industrial build, you can use great engineers to complete wonders.
 
 ### Exploration
-You can't settle what you can't see, and you can't counter threats you don't know exist. One or even several scouts sent out to explore is one of the best investments in the early game. There is an auto-explore action (`{"action": "unit_action", "params": {"unit_id": 0, "unit_action": "UNITOPERATION_AUTOMATE_EXPLORE"}}`), however it does not explore very intelligently so it should probably only be used if you are short on time.
+You can't settle what you can't see, and you can't counter threats you don't know exist. One or even several scouts sent out to explore is one of the best investments in the early game. If you are adjacent to the coast, building some ships can help you more quickly discover new lands and meet other players to trade with. There is an auto-explore action (`{"action": "unit_action", "params": {"unit_id": 0, "unit_action": "UNITOPERATION_AUTOMATE_EXPLORE"}}`), however it does not explore very intelligently so it should probably only be used if you are short on time.
 
 ### Diplomacy
 When there are only two managed players, cooperating with the other managed player is probably not going to help you win the game. Assume they are your enemy and focus on building relations with the built in AI players to gain advantage from trade deals.
@@ -338,8 +385,7 @@ General overview of what you need for each victory type:
 - **Religious**: Requires a founded religion (Great Prophet pool fills early). Missionaries spread; Apostles fight theological combat (killing = 250 pressure in 10-tile radius). Buy religious units only from cities where your religion is majority.
 - **Diplomatic**: 20 DVP. World Congress resolutions, scored competitions, wonders. Favor from government tier, alliances, suzerainties. You cannot vote in the congress yourself, which makes this the hardest victory to steer.
 
-But it is generally not a good idea to focus to strongly on the victory condition in the early game. Building up your empire and economy is
-what will support getting to the victory condition in the late game.
+But it is generally not a good idea to focus to strongly on the victory condition in the early game. Building up your empire and economy is what will support getting to the victory condition in the late game.
 
 ## Civ unique abilities
 Each leader and civilization has unique abilities. Consider yours and your opponents, they will effect how you should play the game.
@@ -362,7 +408,7 @@ Do not use `WebFetch` or web search to look up rules. It would cause a blocking 
 
 ## Combat Quick Reference
 
-- Ranged attack requires one movement point. Melee attack requires enough movement points to enter the defender's tile.
+- Ranged attack requires one movement point. Melee attack requires enough movement points to enter the defender's tile, and will move your melee unit onto that tile if you kill the enemy unit.
 - Attacking consumes all remaining movement.
 - Attacking a target that is too far away will cause your unit to move towards it, expending all movement without completing the attack.
 - Ranged attacks don't take damage; melee attacks do
@@ -398,7 +444,7 @@ Military Engineers (requires Encampment + Armory): `{"action": "unit_action", "p
 | `skip_remaining_units` | Skip all units with remaining moves (useful after diplomacy) |
 | `{"action": "unit_action", "params": {"unit_id": 0, "unit_action": "UNITCOMMAND_UPGRADE"}}` | Upgrade to next type (requires tech + resources + gold) |
 
-Different unit actions require different numbers of movement points, so an action can be unavailable for a unit that still has some movement left. For example a ranged attack needs 1 point, a melee attack needs the cost of entering the target tile, pillaging needs 3 points, and promoting or upgrading needs the unit to have movement left. Taking an action with a unit other than movement generally consumes all movement points.
+Different unit actions require different numbers of movement points, so an action can be unavailable for a unit that still has some movement left. For example a ranged attack, promoting or upgrading works with any movement left above zero, a melee attack needs the cost of entering the target tile and pillaging needs 3 points. Taking an action with a unit other than movement generally consumes all movement points.
 
 ## End Turn Blockers
 
@@ -418,7 +464,6 @@ The blockers and how to resolve them:
 - **Envoys**: tokens available — `send_envoy`
 - **Dedication**: new era — `get_dedications` → `choose_dedication`
 - **City Capture**: conquered or disloyal city — `{"action": "resolve_city_capture", "params": {"action": "keep"}}` (the `"action"` param is one of "keep"/"reject"/"raze"/"liberate_founder"/"liberate_previous")
-- Move responses show the **target tile**, not arrival position (async pathfinding)
 
 Note that if any production, research or similar has 1 turn left, that is not a blocker. It will simply complete next turn.
 
@@ -452,72 +497,9 @@ Other actions toward a city-state, all taking its player id from the City-States
 - Declare war: `{"action": "send_diplomatic_action", "params": {"other_player_id": 5, "action": "DECLARE_SURPRISE_WAR"}}`. A surprise war is the only kind of war against a city-state, and the other diplomatic actions (delegation, friendship, denounce, ...) do not exist for city-states. Declaring war removes all the envoys you have sent to that city-state.
 - Make peace: `{"action": "propose_peace", "params": {"other_player_id": 5}}`. It takes effect at once; it is refused for some turns after war is declared.
 
-## Production & Research
-
-**Wonders:** high-production cities can slot these between infrastructure.
-
-**Research:** try to research techs and civics in such an order that you make optimal use of eurekas and inspirations.
-
-**Tiles:** the game state shows purchasable tiles by city. `{"action": "purchase_tile", "params": {"city_id": 3, "x": 10, "y": 20}}` — buy border tiles with gold for strategic resources or district placement.
-
-## District Placement
-
-Place districts via `{"action": "set_city_production", "params": {"city_id": 3, "item_type": "DISTRICT", "item_name": "DISTRICT_CAMPUS", "target_x": 10, "target_y": 20}}`. Plan your empire so that districts will get high adjacency bonuses later on. There are later game policies which multiply the adjacency bonuses so having well planned district placement can yield a lot of value. Districts can not be moved once placed so you need to find a balance between what your empire needs now to expand and what will be needed later in the game. Also the number of districts allowed in a city is limited by population, so choose which districts to build carefully to support your overall strategy. Limits are:
-
-• 1  Population for 1 District
-• 4  Population for 2 Districts
-• 7  Population for 3 Districts
-• Each additional District requires +3  Population
-
-Concrete example of district adjacency value:
-In the late game, an industrial zone without adjacency but with all buildings completed yields +12 production. If instead it is part of a well planned industrial region around a floodplains and has two aqueducts, a dam, a government plaza and a strategic resource adjacent for +10 adjacency, and the policy for +100% adjacency is slotted in the government resulting in +20 adjacency, and it has the coal power plant giving production equal to the adjacency... then the total yield is 20 + 20 + 9 = 49 production which is 300% more compared to the zero adjacency example. If you don't plan your district placement well you will never be comptetitive in the lategame. Take note in your long term plans of tiles that should be reserved for districts in the future so you don't place something else there.
-
-You can't place districts on strategic or luxury resources. Also remember to chop or harvest features and resources from the tile with a builder before placing a district if possible, otherwise it will go to waste. It is possible to harvest while the city does not have a production target, the production will be stored until you select what to build.
-
-### Planning with map tacks
-Use map tacks to work out a placement before you commit to it. A tack is a marker on a tile saying "I plan to build this here". It costs nothing, builds nothing and can be placed on any explored tile, including tiles you do not own yet. For each tack the game calculates:
-- the adjacency bonus the district would get there, with a breakdown of where it comes from
-- whether it could be placed there, and if not, why (wrong terrain, a resource in the way, next to a city center, ...)
-
-Tacks count each other. A Campus tack next to a Government Plaza tack is credited with the plaza, so you can lay out several districts in formation and read the combined result. A DISTRICT_CITY_CENTER tack stands in for a city you plan to found, which lets you plan its districts before the settler arrives.
-
-Each tack line also says which city the tile belongs to. This matters: only the city a tile is allocated to can build a district on it, and the tack's "placement OK" does not check that, nor the city's population limit on districts. `set_city_production` is the final word.
-
-Your tacks are listed in the Map Tacks section of `get_full_game_state` and stay until you remove them, so they also serve as your district plan from turn to turn. A tack is removed automatically as soon as you start building the district on its tile with `set_city_production`. Remove tacks you no longer intend to follow.
-
-| District | Adjacency bonuses |
-|----------|------------------|
-| Campus | +1 per mountain, +1 per 2 jungles, +2 per geothermal/reef |
-| Holy Site | +1 per mountain, +1 per 2 forests, +2 per natural wonder |
-| Industrial Zone | +1 per mine/quarry, +2 per aqueduct/dam/canal |
-| Commercial Hub | +2 per river, +2 per harbor |
-| Theater Square | +2 per wonder, +2 per Entertainment Complex/water park |
-| Harbor | +1 per sea resource, +2 per city center |
-
-In addition, there is a general +1 per 2 adjacent districts, and the government plaza gives an extra +1 to each adjacent district.
-
-## Trade Routes
-
-- `get_trade_destinations(unit_id)` → available destinations
-- `{"action": "make_trade_route", "params": {"unit_id": 0, "target_x": 10, "target_y": 20}}` → start route
-- Domestic routes: food + production to new cities. International: gold.
-- Capacity: 1 from Foreign Trade civic, +1 per Market/Lighthouse
-- Idle routes are free yields going uncollected
-
-## Great People
-
-- `{"action": "recruit_great_person", "params": {"individual_id": 0}}` — recruit with accumulated GP points (check `[CAN RECRUIT]`)
-- `{"action": "patronize_great_person", "params": {"individual_id": 0, "yield_type": "YIELD_GOLD"}}` — buy instantly with gold or faith
-- `{"action": "reject_great_person", "params": {"individual_id": 0}}` — pass, advance to next candidate in that class
-- Rivals will recruit what you pass on — recruiting quickly tends to be worth it
-- Once recruited, move the GP to its matching completed district; activate with `{"action": "unit_action", "params": {"unit_id": 0, "unit_action": "UNITCOMMAND_ACTIVATE_GREAT_PERSON"}}`
-- Great Prophets are the exception: they found religions via `found_religion` on a completed Holy Site (one command does the whole flow)
-- The unit's "not yet possible" line shows the activation requirement (e.g. matching district) before the GP is in position
-- Don't delete GPs — they show 0 builder charges but that's a different system; they're not consumed until activated
-
 ## World Congress
 
-You cannot vote in the World Congress. For technical reasons it was not possible to implement a tool for it: the game only lets one player vote in a session, and that is the human. Your civ's votes are cast by the game's built-in AI, which may spend your diplomatic favor on them. Favor spent on a vote that loses is refunded.
+You cannot vote in the World Congress. For technical reasons it was not possible to implement a tool for it: the game only lets one player vote in a session, and that is the human. Your civ's votes are cast by the game's built-in AI, which may spend your diplomatic favor on them. Favor spent on a vote that loses is refunded. For the sake of fairness, the human agrees to always just cast one vote on the first available option in the congress.
 
 What you can do is plan around it:
 - The World Congress section of `get_full_game_state` says how many turns are left until the next session, and announces the turn at whose end it is held. The resolutions are not known before the session.
