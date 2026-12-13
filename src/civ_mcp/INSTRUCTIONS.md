@@ -213,7 +213,7 @@ Other:
 ### What to do when you don't understand how something works
 Searching the civilopedia takes less than 0.1 seconds. Reading the rules explains the rules. Rather than repeated trial and error on some command where you don't fully understand the mechanisms, take the time to read the civilopedia. You have time for this. It is invaluable for anything that is not explained in sufficient detail in this reference or the tool output. 
 
-## Strategic Patterns
+## Game mechanics
 
 ### Moving units
 Moving into a tile costs movement points depending on the terrain and features. Hills cost 2 movement, forests/jungles cost 2, and they stack (forest-hills = 3+). A unit which hasn't moved yet can always move into an adjacent tile regardless of cost, but once it has moved it can't enter an adjacent tile unless it has sufficient points left. Map tiles show movement cost (`[mv:2]`, `[mv:3]`) and road presence — route units along roads when possible. Attacking causes a unit to loose all movement points. After killing an enemy, a melee unit will occupy the dead enemy's tile, while a ranged unit will stay on it's original location.
@@ -231,14 +231,29 @@ Common reasons unit movement does not go as expected:
 - mistakenly assuming a tile is adjacent when it is not due to failure to read the neighbour list
 - zone of control (ZOC): when your unit moves adjacent to an object which exerts ZOC, it can't move further that turn except to attack the ZOC object. Melee units (land and naval), cities, encampments and units with a ZOC promotion exert ZOC. However cavalry units ignore ZOC.
 
+### How builders work
+- Builders with a queued move command from a previous turn are still listed here as idle.
+- Using the last charge consumes the builder: the unit is removed from the game.
+
+### War Declaration
+After declaring war, you can immediately attack enemy units and cities, capture enemy civilians and condemn enemy religious units as heretics. You can call get_full_game_state again to see available war actions for your units.
+
+#### Combat strength and bonuses
+Combat strength (cs) follows an exponential rule based on the strength difference, with a uniform random factor applied:
+
+Damage = 30 * exp(0.04 * delta) * runif(0.8, 1.2)
+
+Roughly, +18 cs means double damage, -18 cs means half damage, and +30 cs gives you a 50% chance of killing the enemy unit in one shot. Worth noting is that due to the exponential nature of cs, the military strength statistic is difficult to read, since it is just the sum of the other player's cs. This does not give a just representation of the fact that one unit at cs 60 can kill multiple units at cs 30 with ease. 
+
+#### Cities under siege
+A city is considered under siege when all surrounding tiles (land and water) are either occupied by an enemy military unit or adjacent to an enemy military unit that exerts Zone of Control. Rivers block Zone of Control. A city under siege will not heal.
+
+## Strategic Patterns
+
 ### Builder Management
-Idle builders are wasted production. The builder tasks section shows the game engine's top recommendations for builder actions around each city. These are naive recommendations and you need to make your own judgement. Note also that builders with a queued move command from a previous turn are still listed here.
+Builders are the backbone of your economy. They let you improve tiles and increase the yields from your citizens. The builder tasks section shows the game engine's top recommendations for builder actions around each city. These recommendations are naive and you need to make your own judgement. Before building an improvement, consider whether it actually improves the yields of the city. For instance if your city is currently working a grassland hill with forest (2 food, 2 production), building a farm on a plains would create a 2 food 1 production tile which would not be worthwhile for the city to work.
 
-Using the last charge consumes the builder: the unit is removed from the game.
-
-Before building an improvement, consider whether it actually improves the yields of the city. For instance if your city is currently working a grassland hill with forest (2 food, 2 production), building a farm on a plains would create a 2 food 1 production tile which would not be worthwhile for the city to work.
-
-You can also gain a lot of value by harvesting features or resources. Weight the value gained against the effect on the city's yields. For instance, if the city already has several free good tiles to work, it will take a long time before harvesting one tile has any negative effect on city yields. But harvesting the best currently worked tile may be a bad idea. And later in the game you will be able to re-plant forests. It's always worth harvesting before placing a district since that would remove the feature and resource anyways.
+You can also gain a lot of value by harvesting features or resources. Weigh the value gained against the effect on the city's yields. For instance, if the city already has several free good tiles to work, it will take a long time before harvesting one tile has any negative effect on city yields. But harvesting the best currently worked tile may be a bad idea. And later in the game you will be able to re-plant forests. It's always worth harvesting before placing a district since that would remove the feature and resource anyways.
 
 ### Spending Gold & Faith
 Gold and faith sitting idle lose value over time. `{"action": "purchase_item", "params": {"city_id": 3, "item_type": "UNIT", "item_name": "UNIT_WARRIOR", "yield_type": "YIELD_GOLD"}}` buys units/buildings instantly with gold (or faith by setting `"yield_type"` to `"YIELD_FAITH"`). `{"action": "purchase_tile", "params": {"city_id": 3, "x": 10, "y": 20}}` buys a specific tile. `patronize_great_person` buys a GP outright. If you're saving, name the item and the turn — otherwise, deploy it. When you purchase a unit it will have zero movement points so you can't use it until next turn.
@@ -253,21 +268,57 @@ Stagnant cities fall behind exponentially. If any city has food surplus ≤ 0, t
 You can't settle what you can't see, and you can't counter threats you don't know exist. One or even several scouts sent out to explore is one of the best investments in the early game. There is an auto-explore action (`{"action": "unit_action", "params": {"unit_id": 0, "unit_action": "UNITOPERATION_AUTOMATE_EXPLORE"}}`), however it does not explore very intelligently so it should probably only be used if you are short on time.
 
 ### Diplomacy
-Diplomatic and trade actions are issued through `execute_commands`; see the Diplomacy reference section for the full action list. In shared (handoff) games, proposals to managed civs are routed through a mailbox so the built-in AI does not auto-answer them. You can also use the send_message command to strategize, cooperate with or manipulate your opponents.
+When there are only two managed players, cooperating with the other managed player is probably not going to help you win the game. Assume they are your enemy and focus on building relations with the built in AI players to gain advantage from trade deals.
+
+When there are more than two managed players, cooperating can be a big advantage. The players who cooperate will probably win out over those who don't by supporting each other with trade deals, getting bonuses from alliances and sharing yields from trade routes and religions. Use your communication skills to convince other players that working with you is in their favor, and if possible get them to join in plans that support your long term strategy.
 
 ### Favor resource
-Diplomacy generates yield: each alliance +1 favor/turn per alliance level, each suzerainty +1 favor/turn. Government tier also gives favor. This compounds. Friendships don't give favor directly but enable alliances (which do). Delegations (25g) are cheap on first meeting. Friendships open up when a civ is Friendly. Alliances require friendship (30+ turns) and Diplomatic Service civic. Embassies are also available once Diplomatic Service is researched.
+Diplomacy generates yield: each alliance +1 favor/turn per alliance level, each suzerainty +1 favor/turn. Government tier also gives favor. This compounds. Friendships don't give favor directly but enable alliances (which do). Delegations (25g) are cheap on first meeting. Friendships open up when a civ is Friendly. Alliances require friendship and Diplomatic Service civic. Embassies are also available once Diplomatic Service is researched.
 
 You cannot spend favor on World Congress votes yourself (see "World Congress"), so favor that is accumulating is better deployed in trade or alliance building.
 
-### War Declaration
-After declaring war, you can immediately attack enemy units and cities, capture enemy civilians and condemn enemy religious units as heretics. You can call get_full_game_state again to see available war actions for your units.
-
 ### Wartime
-Cities with walls can fire at enemies via `{"action": "city_attack", "params": {"city_id": 3, "target_x": 10, "target_y": 20}}` (range 2). You must build the walls in the city center (or research the steel technology). An encampment fires the same way with `"district_x"` and `"district_y"` added (its tile). The "City and District Strikes" section of the game state lists what can fire this turn and at which military units, with a damage estimate. Cities that fall are expensive to recover — when you capture a city, `{"action": "resolve_city_capture", "params": {"action": "keep"}}` (the `"action"` param is one of "keep", "reject", "raze", "liberate_founder", "liberate_previous") resolves the decision. If your military strength is significantly below an enemy's and you're not making progress, `{"action": "propose_peace", "params": {"other_player_id": 1}}` — available after a 10-turn cooldown — is usually better than a war of attrition while the rest of the map moves on.
+War can have a major impact on the game. A successful attack on a neighbouring civilization can double the size of your empire, and conversely sitting unprepared when your neighbour attacks you can effectively end the game for you. At the same time, getting stuck in a stalemate war can leave both you and the opponent wasting resources and falling behind the rest of the world in development. Planning ahead is key for war in this game - a well prepared attack or defence is much more likely to be successful.
 
-### Military Readiness
-Keep an eye on opponents' military strength. A neighbor at 2x+ your strength who isn't a friend or ally is a risk worth taking seriously. Make sure you have a plan to handle if your opponent becomes aggressive. Units become progressively weaker relative to rivals if not upgraded (Slinger→Archer with Archery, Warrior→Swordsman with Iron Working) — use `{"action": "unit_action", "params": {"unit_id": 0, "unit_action": "UNITCOMMAND_UPGRADE"}}`.
+#### Increasing the combat strength of your units
+It will be much easier to win the war if your units are stronger than your opponent's. Generally you can gain combat strength in a couple different ways:
+- Be an era ahead on tech and upgrade your units: +10 ish
+- Have a great general: +5
+- Have a military alliance and joint war: +5
+- Policy Wars of Religion: +4
+- Have intel on your opponents movements: +3 per level higher (spy on listening post, printing tech, trade post)
+- Government Oligarchy: +4
+- Government Fascism: +5
+- Combine units to corps/fleets: +10
+- Combine units to armys/armadas: +17
+- Spread a religion with the Crusade belief (if attacking): +10
+- Have the Defender of the Faith belief (if defending): +5
+- Governor Victor promoted (if defending): +5
+Letting your units fight to gain experience and promote can add additional bonuses, usually conditional. There are also several policy cards and civilizations that have unique bonuses that give combat strength. In total, if you prepare well for the war while your opponent does not, you may well end up having your units kill theirs in one or two hits, while themselves only taking 10-20 damage.
+
+#### Preparing for war
+These are the things you should prepare before a war:
+- Set up your economy so that you don't go broke when your army grows.
+- Build encampments if you intend to recruit a great general.
+- Acquire the strategic resources needed for the units you plan to fight with.
+- Gain production bonuses by plugging in the appropriate policy card and sending envoys to military city states.
+- Produce units of the right number and promotion classes. 
+- A classic trick is to avoid completing the final tech, mass build units of an earlier era cheaply, complete the tech, and then plug in the Professional Army policy to upgrade them at a discount.
+- Prepare combat strength bonuses.
+- Handle diplomacy: which city-states and other players can you get to support you over your opponent? If your opponent unexpectedly finds themselves at war with more than one player, that can change the outcome drastically.
+- Plan for war wariness, reduced yields due to unhappiness and loyalty pressure on captured cities.
+- Select a government and policy cards that will help you with the war effort.
+
+If you are planning an attack, scout the land and your opponents defences and make a plan for how to move your units in position to attack and get the target city under siege. Consider how to approach defensive terrain bottlenecks and how to move your units to make use of flanking and support bonus. This will also inform what promotion class of unit you actually need to pull off a successful attack.
+
+If you are planning to defend, identify defensible points on the map. Place encampments and build walls to defend key areas. Place governor Victor in the key defensive city to boost district defence strength. If possible, upgrade ranged units, as the city ranged strike will have the same strength as your strongest ranged unit. Try to block your opponent from moving past your line to surround your units, hit your ranged defenders or get into your lands to pillage.
+
+#### War tactics
+- Move your units so that you are fighting while surrounding the opponent. This will give you both flanking and support bonus, and fighting many vs one unit means the opponent looses a unit while you are left with injured units that can heal back up.
+- Increase the movement of your units using policy cards, great generals and supply convoys.
+- Increase the range of your siege units using observation balloons so you can fire from outside city strike range.
+- Make use of terrain bottlenecks like mountain passes and defensive bonuses like rivers and hills.
+- Use light cavalry to pillage behind enemy lines to support your war economy while damaging your opponent's.
 
 ### Barbarian Camps
 Camps upgrade with the era — an Ancient-era camp spawns Warriors; the same camp in the Medieval era spawns Man-at-Arms. Clearing a camp within a few turns of finding it is almost always easier than fighting the units it produces over many turns.
