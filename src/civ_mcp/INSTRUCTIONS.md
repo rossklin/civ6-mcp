@@ -257,6 +257,13 @@ Roughly, +18 cs means double damage, -18 cs means half damage, and +30 cs gives 
 #### Cities under siege
 A city is considered under siege when all surrounding tiles (land and water) are either occupied by an enemy military unit or adjacent to an enemy military unit that exerts Zone of Control. Rivers block Zone of Control. A city under siege will not heal.
 
+### Religion
+To found a religion: build a Holy Site → earn a Great Prophet → `get_religion_beliefs()` to see available beliefs → `{"action": "found_religion", "params": {"religion_type": "RELIGION_...", "follower_belief": "BELIEF_...", "founder_belief": "BELIEF_..."}}`. The Great Prophet pool fills early (roughly half the major civs).
+
+Religious units bought from a city carry that city's majority religion — buy them from cities where your own religion is majority, not a converted city.
+
+Trade routes spread the origin city's religion to the destination — worth factoring into routing decisions if conversion pressure is a concern.
+
 ## Strategic Patterns
 
 ### Builder Management
@@ -353,6 +360,7 @@ These are the things you should prepare before a war:
 - A classic trick is to avoid completing the final tech, mass build units of an earlier era cheaply, complete the tech, and then plug in the Professional Army policy to upgrade them at a discount.
 - Prepare combat strength bonuses.
 - Handle diplomacy: which city-states and other players can you get to support you over your opponent? If your opponent unexpectedly finds themselves at war with more than one player, that can change the outcome drastically.
+- Verify peace locking. A player cannot declare war after declaring friendship or entering an alliance with the target. Also, a player cannot declare war on another player with whom they have joined the same emergency. Use or avoid this as needed for your strategy.
 - Plan for war wariness, reduced yields due to unhappiness and loyalty pressure on captured cities.
 - Select a government and policy cards that will help you with the war effort.
 
@@ -371,11 +379,7 @@ If you are planning to defend, identify defensible points on the map. Place enca
 Camps upgrade with the era — an Ancient-era camp spawns Warriors; the same camp in the Medieval era spawns Man-at-Arms. Clearing a camp within a few turns of finding it is almost always easier than fighting the units it produces over many turns.
 
 ### Religion
-Religious victory is the easiest win condition to miss because it produces no notifications and unfolds slowly. If a rival religion reaches majority in most civs, the window for a response narrows quickly. Religious units bought from a city carry **that city's majority religion** — buy them from cities where your own religion is majority, not a converted city.
-
-To found a religion: build a Holy Site → earn a Great Prophet → `get_religion_beliefs()` to see available beliefs → `{"action": "found_religion", "params": {"religion_type": "RELIGION_...", "follower_belief": "BELIEF_...", "founder_belief": "BELIEF_..."}}`. The Great Prophet pool fills early (roughly half the major civs).
-
-Trade routes spread the origin city's religion to the destination — worth factoring into routing decisions if conversion pressure is a concern.
+Winning a religious victory is hard because a managed player will generally be smart enough to declare war on you and condemn your missionaries as heretics before you have time to convert their cities. Religion can still be very worthwhile for other bonuses it provides. Beliefs can provide bonus yields, amenities and combat bonuses. There are also several other effects in the game such as governors, policies and city-states that can allow you to purchase non-religious items using faith as a currency. In the early game, if you choose a monumentality golden age, you can purchase builders and settlers with faith, which can give a huge boost to growing your empire. And in the late game, you can purchase naturalists and rock bands with faith, which can be pivotal for winning a culture victory. Founding your own religion is not necessary to have a strong faith economy, but it gives you more control and some additional bonus for the founder belief.
 
 ### Victory Path Viability
 General overview of what you need for each victory type:
@@ -475,19 +479,18 @@ silently declined/dismissed when your turn ends; war declarations against
 you cannot be declined and are reported in your turn rollover report. There is no
 tool for replying to an AI leader dialogue — do not look for one.
 
+**Responding to proposals from managed players:** they will send the proposal on their turn, and you will see it in the mailbox on your turn. Use the appropriate respond_* action to respond.
+
 **Proactive:**
-- `{"action": "send_diplomatic_action", "params": {"other_player_id": 1, "action": "DIPLOMATIC_DELEGATION"}}` — the `"action"` param: DIPLOMATIC_DELEGATION (25g, worth sending on first meeting), DECLARE_FRIENDSHIP (requires Friendly status), RESIDENT_EMBASSY (requires Diplomatic Service), plus DENOUNCE and the war declarations. For the three response-able actions (delegation/embassy/friendship) targeting a managed civ, the proposal is filed in the DIPLOMACY MAILBOX instead of the engine — the target answers on its own turn and, if it accepts, the agreement takes effect immediately at that moment. One-way actions (DENOUNCE, war) go straight to the engine; response-able actions to unmanaged (built-in AI) civs are answered by that AI immediately, with the outcome reported in the command output.
-- `{"action": "form_alliance", "params": {"other_player_id": 1, "alliance_type": "MILITARY"}}` — alliance_type: MILITARY/RESEARCH/CULTURAL/ECONOMIC/RELIGIOUS; requires declared friendship + Diplomatic Service civic. Targeting a managed civ routes through the deal mailbox after an eligibility check.
-- `{"action": "propose_trade", "params": {"other_player_id": 1, "offer_gold": 100, ...}}` — add FLAT trade params: offer_gold, offer_gold_per_turn, offer_resources (comma-separated RESOURCE_TYPE names), offer_favor, offer_open_borders, plus the request_* equivalents; joint_war_target (player ID) for a joint war. Targeting a managed civ routes through the deal mailbox. Note that there is no way to maintain a deal past it's time limit, it has to expire and then be restarted. This can have odd technical effects for example if you requested open borders in order to move troops through another player's territory, they will be teleported to the border when the deal runs out. 
-- `{"action": "propose_peace", "params": {"other_player_id": 1}}` — white peace; eligibility (at war, past cooldown) is checked first. Targeting a managed civ routes through the deal mailbox.
-- `{"action": "respond_to_trade", "params": {"other_player_id": 1, "accept": true}}` — accept/reject an incoming mailbox deal from a managed civ (see DEAL MAILBOX in get_full_game_state).
-- `{"action": "respond_to_diplo_action", "params": {"other_player_id": 1, "accept": true}}` — accept/reject an incoming DIPLOMACY MAILBOX proposal (friendship/delegation/embassy) from a managed civ. Accepting executes the agreement immediately, on your turn.
-- Check the diplomacy section of `get_full_game_state` for defensive pacts before declaring war.
-- Leader agendas appear in the diplomacy section of `get_full_game_state` — historical agendas are always visible; random agendas require Secret diplomatic visibility (spy in their capital or alliance). Use agendas to predict AI behavior and avoid relationship penalties.
+- Delegations and embassies mainly serve to improve relations and gain the favor yield.
+- Alliances create a defensive pact, and add yield of the corresponding type to trade routes. Military alliance gives +5 combat strength against units in common wars, Cultural alliance removes loyalty pressure and Religious alliance removes religious pressure. When the alliance levels up you get shared vision, and declaring war on a player at any point after having a level two alliance triggers a betrayal emergency. 
+- Trade proposals can be mutually beneficial. Note that there is no way to maintain a deal past it's time limit, it has to expire and then be restarted. This can have odd technical effects for example if you requested open borders in order to move troops through another player's territory, they will be teleported to the border when the deal runs out. 
+- Declaring war and making peace can be some of the most impactful decisions in the game. Use the appropriate casus belli if available to reduce grievances against you. Check the diplomacy section of `get_full_game_state` for alliances your target has before declaring war.
+- Leader agendas for built in AI players appear in the diplomacy section of `get_full_game_state` — historical agendas are always visible; random agendas require Secret diplomatic visibility (spy in their capital or alliance). Use agendas to predict AI behavior and avoid relationship penalties.
 
-**Espionage:** `{"action": "unit_action", "params": {"unit_id": 0, "unit_action": "UNITOPERATION_SPY_TRAVEL_NEW_CITY", "target_x": 10, "target_y": 20}}` to a city first, then `{"action": "unit_action", "params": {"unit_id": 0, "unit_action": "UNITOPERATION_SPY_<OP>", "target_x": 10, "target_y": 20}}` to run operations. OP: COUNTERSPY | GAIN_SOURCES | SIPHON_FUNDS | STEAL_TECH_BOOST | SABOTAGE_PRODUCTION | GREAT_WORK_HEIST | RECRUIT_PARTISANS | NEUTRALIZE_GOVERNOR | FABRICATE_SCANDAL. Offensive missions only work after the spy arrives.
+**Espionage:** Spies can influence several aspects of the game. They can throw a wrench in the weel of the opponent's plan by sabotaging key infrastructure just when they need it. They can also steal gold, great works and technologies, or stage a coup in a city-state. Generally you will need to do less impactful low risk missions first to gain levels on your spies, so that they have a greater chance of successfully stopping your opponents' victory in the late game.
 
-**City-states:** `{"action": "send_envoy", "params": {"city_state_player_id": 5}}`. Types: Scientific/Industrial/Trade/Cultural/Religious/Militaristic. Whichever player has the most envoys (minimum 3) becomes the suzerain and will get that city-state's unique bonus and earn +1 favor/turn. All players with envoys gain a bonus yield of the city-state's associated resource (yields for gold are double):
+**City-states:** Types: Scientific/Industrial/Trade/Cultural/Religious/Militaristic. Whichever player has the most envoys (minimum 3) becomes the suzerain and will get that city-state's unique bonus and earn +1 favor/turn. All players with envoys gain a bonus yield of the city-state's associated resource (yields for gold are double):
 1 envoy => +1 yield per corresponding level 1 building (eg library for science)
 3 envoys => +2 yield per corresponding level 2 building (eg university for science)
 6 envoys => +3 yield per corresponding level 3 building (eg research lab for science)
@@ -499,7 +502,7 @@ Other actions toward a city-state, all taking its player id from the City-States
 
 ## World Congress
 
-You cannot vote in the World Congress. For technical reasons it was not possible to implement a tool for it: the game only lets one player vote in a session, and that is the human. Your civ's votes are cast by the game's built-in AI, which may spend your diplomatic favor on them. Favor spent on a vote that loses is refunded. For the sake of fairness, the human agrees to always just cast one vote on the first available option in the congress.
+You cannot vote in the World Congress. For technical reasons it was not possible to implement a tool for it: the game only lets one player vote in a session, and that is the human. Your civ's votes are cast by the game's built-in AI, which may spend your diplomatic favor on them. This includes voting on events and emergencies. Favor spent on a vote that loses is refunded. For the sake of fairness, the human agrees to always just cast one vote on the first available option in the congress.
 
 What you can do is plan around it:
 - The World Congress section of `get_full_game_state` says how many turns are left until the next session, and announces the turn at whose end it is held. The resolutions are not known before the session.
