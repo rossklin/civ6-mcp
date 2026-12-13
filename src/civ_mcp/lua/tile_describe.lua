@@ -95,6 +95,21 @@ local function citySettleCondition(x, y)
     return true
 end
 
+-- Loyalty warnings of the settler lens: plot index -> the number on the
+-- flag the lens draws there (SettlerInfluenceIconManager.lua,
+-- RealizeInfluenceTiles). The call has no player argument and answers for
+-- the local player. It is absent without the loyalty rules (base game).
+local loyaltyWarn = {}
+if Map.GetContinentPlotsLoyalty ~= nil then
+    local okLoy, loyOrErr = pcall(function() return Map.GetContinentPlotsLoyalty() end)
+    if okLoy and type(loyOrErr) == "table" then
+        loyaltyWarn = loyOrErr
+    else
+        print("MCP_TRACE|tile_describe|Map.GetContinentPlotsLoyalty failed: "
+            .. (tostring(loyOrErr):gsub("|", "/")))
+    end
+end
+
 local function describeTile(plot)
     local plotIdx = plot:GetIndex()
     if not vis:IsRevealed(plotIdx) then return nil end
@@ -151,7 +166,13 @@ local function describeTile(plot)
             end
         end
         if routeType >= 0 then moveCost = 1 end
-        if citySettleCondition(x, y) then canSettleTag = "[VSL]" end
+        if citySettleCondition(x, y) then
+            canSettleTag = "[VSL]"
+            local loy = loyaltyWarn[plotIdx]
+            if loy ~= nil then
+                canSettleTag = canSettleTag .. "[loyalty:" .. tostring(loy) .. "]"
+            end
+        end
     end
 
     -- Build the space-joined descriptor parts

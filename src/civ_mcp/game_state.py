@@ -2135,12 +2135,15 @@ class GameState:
         text = text + "\n\n## Research & Civics\n" + "\n".join(lines)
 
         # Append the map query output
-        lines: list[str] = await self.conn.execute_write(lq.build_map_query())
+        lines: list[str] = lq.drop_tile_trace_lines(
+            await self.conn.execute_write(lq.build_map_query())
+        )
         text = text + """
 
 ## Map
 The map consists of hexagonal tiles so each tile has six neighbours.
 If the tile is a valid settle location it is marked [VSL].
+A [VSL] tile with [loyalty:-N] has the settler lens's loyalty warning: nearby cities would apply -N loyalty per turn to a city founded there, before a governor, garrison or other bonuses of the new city. A [VSL] tile without it has no such warning.
 Note: neighbours with "RC" have a river crossing.
 Note: neighbours with "cliffs" have a cliff crossing, which is impassable.
 

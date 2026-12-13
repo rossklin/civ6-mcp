@@ -337,6 +337,20 @@ Live-verified at T97 on 2026-12-12 (Rome), through `execute_commands`:
 
 Not yet seen live: a city-state met (this game has none), two players met in one batch, a managed civ met, and the fallback line. The turn rollover report still prints its "MET" note for a meeting that happens while the seat is off the clock (`end_turn._auto_clear_diplomacy`).
 
+### Loyalty warnings of the settler lens
+
+Verified at T116 to T117 on 2026-12-13 (Rome and Maya), through `get_full_game_state`. Used by `tile_describe.lua` for the `[loyalty:-N]` tag after `[VSL]`.
+
+- `Map.GetContinentPlotsLoyalty()` (InGame) returns a table from plot index to the number on the flag the settler lens draws (`SettlerInfluenceIconManager.lua`, `RealizeInfluenceTiles`). It takes no player argument and answers for the local player.
+- **Only tiles with a warning are in the table.** For Maya (4 cities, 25 population) two of the roughly 30 settleable tiles in view had an entry, both next to Rome and Cree at -16. For Rome on the turn before, every settleable tile had one, nearly all at -20; four tiles far from any city had -18, -17, -17 and -10. The project owner's explanation: Rome was in a Dark Age and Cree in a Golden Age.
+- **The values depend on the player.** The tile (9,19) was -20 for Rome and -16 for Maya.
+- **-20 is the lowest value seen**, which matches the game's cap on pressure per turn.
+- **Tiles in the fog and tiles we cannot settle have entries too**: snow at the far end of the map was tagged for Rome. The server shows the tag only on `[VSL]` tiles.
+- **The number is the pressure of nearby cities only.** The flag's tooltip (`LOC_SETTLER_LOYALTY_WARNING_TOOLTIP`) reads "The influence of nearby cities would apply N Loyalty per turn to a new city settled here." A new city's own bonuses are not in it.
+- On failure of the call the describer prints `MCP_TRACE|tile_describe|...`, which `map.drop_tile_trace_lines` logs and removes from the map text. Without the loyalty rules the function is expected to be nil and the tag is left out; neither case is seen live.
+
+Not verified: that the numbers equal the flags in the lens tile by tile (the project owner compared the overall picture, not single values), and how the value relates to the loyalty a founded city then shows.
+
 ## Which context has fresh state
 
 The two Lua contexts update at different times for different subsystems, and the direction is opposite for combat and diplomacy.

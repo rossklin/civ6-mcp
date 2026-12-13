@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from civ_mcp.lua._helpers import (
     _LUA_RES_VISIBLE,
     SENTINEL,
@@ -26,6 +28,8 @@ from civ_mcp.lua.models import (
     StrategicMapData,
     UnclaimedResource,
 )
+
+log = logging.getLogger(__name__)
 
 def _settle_output(limit: int) -> str:
     return f"""
@@ -700,10 +704,24 @@ def build_describe_tiles_query(tiles: list[tuple[int, int]]) -> str:
     )
 
 
+def drop_tile_trace_lines(lines: list[str]) -> list[str]:
+    """Log the tile describer's ``MCP_TRACE|`` lines and return the rest.
+
+    tile_describe.lua prints one when a read fails; it is not a tile line.
+    """
+    kept: list[str] = []
+    for line in lines:
+        if line.startswith("MCP_TRACE|"):
+            log.warning("tile describer: %s", line[len("MCP_TRACE|") :])
+        else:
+            kept.append(line)
+    return kept
+
+
 def parse_described_tiles(lines: list[str]) -> dict[tuple[int, int], str]:
     """Parse ``TILE|x,y|<line>`` output into {(x, y): line}."""
     out: dict[tuple[int, int], str] = {}
-    for line in lines:
+    for line in drop_tile_trace_lines(lines):
         if not line.startswith("TILE|"):
             continue
         parts = line.split("|", 2)
