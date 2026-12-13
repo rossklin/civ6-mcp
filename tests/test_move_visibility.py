@@ -84,13 +84,33 @@ class TestMoveUnit:
         assert result == "MOVING_TO|6,5|from:5,5|now_at:6,5|(moved dx:+1 dy:+0)"
         assert len(gs.conn.reads) == 1  # the position only
 
+    def test_move_reports_moves_left(self):
+        gs = _gs(
+            write_lines=[["OK:MOVING_TO|7,5|from:5,5"]],
+            read_lines=[["POS|6|5|0.5"]],
+        )
+        result = asyncio.run(gs.move_unit(7, 7, 5))
+        assert result == (
+            "MOVING_TO|7,5|from:5,5|now_at:6,5|(moved dx:+1 dy:+0)"
+            "|STOPPED_MID_PATH (moves exhausted)|moves_left:0.5"
+        )
+
+    def test_unreadable_moves_left_is_left_out(self):
+        gs = _gs(
+            write_lines=[["OK:MOVING_TO|6,5|from:5,5"]],
+            read_lines=[["POS|6|5|?|attempt to call a nil value"]],
+        )
+        result = asyncio.run(gs.move_unit(7, 6, 5))
+        assert result == "MOVING_TO|6,5|from:5,5|now_at:6,5|(moved dx:+1 dy:+0)"
+
     def test_blocked_move_is_reported(self):
         gs = _gs(
             write_lines=[["OK:MOVING_TO|6,5|from:5,5"]],
-            read_lines=[["POS|5|5", "DIAG|MOUNTAIN|impassable mountain"]],
+            read_lines=[["POS|5|5|2", "DIAG|MOUNTAIN|impassable mountain"]],
         )
         result = asyncio.run(gs.move_unit(7, 6, 5))
         assert "|now_at:5,5|BLOCKED" in result
+        assert result.endswith("|moves_left:2")
 
 
 class TestMovingUnitAction:

@@ -229,7 +229,8 @@ def build_unit_position_query(
     move_target_x: int | None = None,
     move_target_y: int | None = None,
 ) -> str:
-    """GameCore: read a unit's current position.
+    """GameCore: read a unit's current position and movement points left
+    (``POS|x|y|moves``).
 
     When *move_target_x/y* are provided, also diagnoses why a blocked move
     failed (water, mountain, foreign border) so the caller doesn't need a
@@ -284,7 +285,12 @@ end)
     return f"""
 local me = Game.GetLocalPlayer()
 local u = Players[me]:GetUnits():FindID({unit_id})
-if u and u:GetID() == {unit_id} then print("POS|" .. u:GetX() .. "|" .. u:GetY()) else print("POS|GONE") end
+if u and u:GetID() == {unit_id} then
+    -- 4th field: movement points left, "?" plus the error if the read fails
+    local okMv, mv = pcall(function() return u:GetMovesRemaining() end)
+    local mvField = okMv and tostring(mv) or ("?|" .. tostring(mv):gsub("|", "/"))
+    print("POS|" .. u:GetX() .. "|" .. u:GetY() .. "|" .. mvField)
+else print("POS|GONE") end
 {diag_block}print("{SENTINEL}")
 """
 

@@ -180,6 +180,7 @@ Command output:
 - `game:` lines come from the game asynchronously, so one can end up under a later command of the batch than the one that caused it. Use the coordinates and unit names in the line to tell what it belongs to, not its position in the output.
 - A notification can be out of date within a batch. For example "Choose a Technology" can appear after `found_city` although `set_research` is in the same batch. If the command that resolves it reports success, ignore the notification.
 - `STOPPED_MID_PATH (moves exhausted)` means the unit ran out of movement points before it reached the target. This can happen even if the unit has movement points left, if the points are not sufficient to enter the next tile, or the tile is blocked.
+- `moves_left:N` at the end of a move's output is the unit's movement points after the move.
 - The attacker's position is not reported after a melee kill, because the attacker always moves to the target's tile.
 - A formation move reports the position of one unit only. All units of a formation are by definition on the same tile.
 - `skip_remaining_units` reports how many units it fortified and skipped, not which ones.
@@ -206,7 +207,6 @@ Other:
 - If your civilian unit is captured, this will be reported as a kill, but you can see the unit listed under the foreign civ that captured it.
 - If you batch attacks against a unit, all attack outcomes will report the same pre-HP, so later attacks in the batch will appear to deal much more damage than they did.
 - City loyalty info has no detail.
-- `move_unit` doesn't report movement points left afterwards.
 - Great person activation requirement not visible until after recruiting.
 
 ### What to do when you don't understand how something works

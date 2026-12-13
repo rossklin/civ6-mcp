@@ -282,6 +282,14 @@ class GameState:
                                     )
                                     if (now_x, now_y) != (tx, ty):
                                         result += f"|STOPPED_MID_PATH (moves exhausted)"
+                        try:
+                            moves_left = float(parts[3])
+                            result += f"|moves_left:{moves_left:g}"
+                        except (IndexError, ValueError):
+                            log.warning(
+                                "move_unit: no movement points in position reply %r",
+                                line,
+                            )
                         break
             except Exception:
                 log.warning("Post-move position read failed", exc_info=True)
