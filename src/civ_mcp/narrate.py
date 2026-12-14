@@ -937,28 +937,6 @@ def narrate_purchasable_tiles(tiles: list[lq.PurchasableTile]) -> str:
     return "\n".join(lines)
 
 
-def narrate_great_people(gp: list[lq.GreatPersonInfo]) -> str:
-    if not gp:
-        return "No Great People in timeline."
-    lines = [f"{len(gp)} Great People:"]
-    for g in gp:
-        progress = f"{g.player_points}/{g.cost}"
-        recruit_tag = " [CAN RECRUIT]" if g.can_recruit else ""
-        entry = f"  {g.class_name}: {g.individual_name} ({g.era_name}) — {g.claimant} — your points: {progress}{recruit_tag}"
-        if g.ability:
-            entry += f"\n    Ability: {g.ability}"
-        # Show patronize costs (skip INT_MAX values which mean unavailable)
-        costs = []
-        if 0 < g.gold_cost < 2_000_000_000:
-            costs.append(f"{g.gold_cost}g")
-        if 0 < g.faith_cost < 2_000_000_000:
-            costs.append(f"{g.faith_cost}f")
-        if costs:
-            entry += f"\n    Patronize: {' / '.join(costs)}"
-        entry += f"\n    (individual_id: {g.individual_id})"
-        lines.append(entry)
-    return "\n".join(lines)
-
 def narrate_religion_status(rs: lq.ReligionStatus) -> str:
     if not rs.cities and not rs.summary and not rs.religions and not rs.warnings:
         return "No religion data available."

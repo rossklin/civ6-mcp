@@ -1,167 +1,36 @@
-"""Great People domain — Lua builders and parsers."""
+"""Great People domain — Lua builders."""
 
 from __future__ import annotations
 
-from civ_mcp.lua._helpers import SENTINEL, _bail, _bail_lua, _int, _lua_get_unit
-from civ_mcp.lua.models import GPAdvisorCity, GPAdvisorResult, GreatPersonInfo
+import logging
+
+from civ_mcp.lua._helpers import SENTINEL, _bail_lua, load_lua_template
+
+log = logging.getLogger(__name__)
 
 
 def build_great_people_query() -> str:
-    """Get available Great People and recruitment progress (InGame context)."""
-    return f"""
-local me = Game.GetLocalPlayer()
-local gp = Game.GetGreatPeople()
-if gp == nil then {_bail("ERR:NO_GP_SYSTEM|Great People system not available")} end
-local timeline = gp:GetTimeline()
-if timeline == nil then {_bail("ERR:NO_TIMELINE|No great people timeline")} end
-local function getAbility(ind)
-    if ind.ActionEffectTextOverride and ind.ActionEffectTextOverride ~= "" then
-        local ok, t = pcall(Locale.Lookup, ind.ActionEffectTextOverride)
-        if ok and t and t ~= "" and t ~= ind.ActionEffectTextOverride then return t end
-    end
-    local locKey = "LOC_GREATPERSON_" .. string.gsub(ind.GreatPersonIndividualType, "GREAT_PERSON_INDIVIDUAL_", "") .. "_ACTIVE"
-    local ok2, t2 = pcall(Locale.Lookup, locKey)
-    if ok2 and t2 and t2 ~= locKey and t2 ~= "" then return t2 end
-    local parts = {{}}
-    for mod in GameInfo.GreatPersonIndividualActionModifiers() do
-        if mod.GreatPersonIndividualType == ind.GreatPersonIndividualType then
-            local mrow = GameInfo.Modifiers[mod.ModifierId]
-            if mrow then
-                local args = {{}}
-                for arg in GameInfo.ModifierArguments() do
-                    if arg.ModifierId == mod.ModifierId then args[arg.Name] = arg.Value end
-                end
-                local amt = args["Amount"] or ""
-                local yt = args["YieldType"] and string.gsub(args["YieldType"], "YIELD_", "") or ""
-                local mt = mrow.ModifierType
-                local matched = false
-                if string.find(mt, "ADJACENT") and string.find(mt, "YIELD") and amt ~= "" then
-                    local feat = args["FeatureType"] and string.gsub(args["FeatureType"], "FEATURE_", "") or "feature"
-                    table.insert(parts, "+" .. amt .. " " .. yt .. " per adjacent " .. feat .. " tile")
-                    matched = true
-                elseif string.find(mt, "GRANT_YIELD") and amt ~= "" then
-                    table.insert(parts, "+" .. amt .. " " .. yt)
-                    matched = true
-                elseif string.find(mt, "GRANT_PRODUCTION") and amt ~= "" then
-                    table.insert(parts, "+" .. amt .. " production toward current build")
-                    matched = true
-                elseif string.find(mt, "GRANT_INFLUENCE") and amt ~= "" then
-                    table.insert(parts, "+" .. amt .. " envoy tokens")
-                    matched = true
-                elseif string.find(mt, "GRANT_UNIT") then
-                    local ut = args["UnitType"] or ""
-                    if ut ~= "" then
-                        local uRow = GameInfo.Units[ut]
-                        table.insert(parts, "free " .. (uRow and Locale.Lookup(uRow.Name) or ut:gsub("UNIT_", "")))
-                    else
-                        table.insert(parts, "free military unit")
-                    end
-                    matched = true
-                elseif string.find(mt, "RANDOM_TECHNOLOGY_BOOST") then
-                    local era = args["StartEraType"] or args["EraType"] or ""
-                    era = era:gsub("ERA_", "")
-                    if era ~= "" then
-                        table.insert(parts, (amt ~= "" and amt or "1") .. " random eurekas from " .. era .. " era onward")
-                    else
-                        table.insert(parts, (amt ~= "" and amt or "1") .. " random eurekas")
-                    end
-                    matched = true
-                elseif string.find(mt, "GRANT_TECH") then
-                    table.insert(parts, "free tech boost")
-                    matched = true
-                elseif string.find(mt, "GOVERNOR") then
-                    table.insert(parts, "+" .. (amt ~= "" and amt or "1") .. " governor title(s)")
-                    matched = true
-                elseif string.find(mt, "GREAT_WORK") or string.find(mt, "CREATE_GREAT_WORK") then
-                    local gwType = args["GreatWorkType"] or ""
-                    if gwType ~= "" then
-                        table.insert(parts, "creates " .. gwType:gsub("GREATWORK_", ""))
-                    else
-                        table.insert(parts, "creates great work")
-                    end
-                    matched = true
-                elseif string.find(mt, "GRANT_RESOURCE") then
-                    local resType = args["ResourceType"] or ""
-                    table.insert(parts, "+" .. (amt ~= "" and amt or "1") .. " " .. resType:gsub("RESOURCE_", ""))
-                    matched = true
-                elseif string.find(mt, "ADJUST_SCIENCE") and amt ~= "" then
-                    table.insert(parts, "+" .. amt .. " science to adjacent tiles")
-                    matched = true
-                elseif string.find(mt, "ADJUST_CULTURE") and amt ~= "" then
-                    table.insert(parts, "+" .. amt .. " culture to adjacent tiles")
-                    matched = true
-                elseif string.find(mt, "TOURISM") and amt ~= "" then
-                    table.insert(parts, "+" .. amt .. " tourism")
-                    matched = true
-                elseif string.find(mt, "ADJUST_POPULATION") and amt ~= "" then
-                    table.insert(parts, "+" .. amt .. " population in city")
-                    matched = true
-                end
-                if not matched then
-                    local desc = mt:gsub("MODIFIER_PLAYER_", ""):gsub("MODIFIER_", "")
-                    if amt ~= "" then desc = desc .. " (amount=" .. amt .. ")" end
-                    table.insert(parts, desc)
-                end
-            end
-        end
-    end
-    for mod in GameInfo.GreatPersonIndividualBirthModifiers() do
-        if mod.GreatPersonIndividualType == ind.GreatPersonIndividualType then
-            local mrow = GameInfo.Modifiers[mod.ModifierId]
-            if mrow then
-                local mt = mrow.ModifierType
-                if string.find(mt, "COMBAT_STRENGTH") then table.insert(parts, "combat bonus to nearby units (passive)")
-                elseif string.find(mt, "MOVEMENT") then table.insert(parts, "movement bonus to nearby units (passive)")
-                else
-                    table.insert(parts, mt:gsub("MODIFIER_", "") .. " (passive)")
-                end
-            end
-        end
-    end
-    if ind.GreatWorkCollection and type(ind.GreatWorkCollection) == "table" then
-        local n = 0
-        for _ in pairs(ind.GreatWorkCollection) do n = n + 1 end
-        if n > 0 then table.insert(parts, "creates " .. n .. " Great Works") end
-    end
-    if #parts > 0 then return table.concat(parts, ", ") end
-    return ""
-end
-for _, entry in ipairs(timeline) do
-    if entry.Class ~= nil and entry.Individual ~= nil then
-    local classInfo = GameInfo.GreatPersonClasses[entry.Class]
-    local indivInfo = GameInfo.GreatPersonIndividuals[entry.Individual]
-    if classInfo and indivInfo then
-        local className = Locale.Lookup(classInfo.Name)
-        local indivName = Locale.Lookup(indivInfo.Name)
-        local eraInfo = GameInfo.Eras[entry.Era]
-        local eraName = eraInfo and Locale.Lookup(eraInfo.Name) or "Unknown"
-        local claimant = "Unclaimed"
-        if entry.Claimant and entry.Claimant >= 0 then
-            local cfg = PlayerConfigurations[entry.Claimant]
-            if cfg then claimant = Locale.Lookup(cfg:GetCivilizationShortDescription()) end
-        end
-        local myPoints = 0
-        local threshold = entry.Cost or 0
-        local pGP = Players[me]:GetGreatPeoplePoints()
-        if pGP then
-            myPoints = pGP:GetPointsTotal(entry.Class)
-        end
-        local ability = getAbility(indivInfo)
-        local goldCost = 0
-        local faithCost = 0
-        local canRecruit = false
-        pcall(function()
-            goldCost = gp:GetPatronizeCost(me, entry.Individual, 2)
-            faithCost = gp:GetPatronizeCost(me, entry.Individual, 5)
-            canRecruit = gp:CanRecruitPerson(me, entry.Individual)
-        end)
-        local costStr = "gold:" .. goldCost .. ",faith:" .. faithCost .. ",recruit:" .. tostring(canRecruit)
-        print("GP|" .. className .. "|" .. indivName .. "|" .. eraName .. "|" .. threshold .. "|" .. claimant .. "|" .. myPoints .. "|" .. ability .. "|" .. costStr .. "|" .. entry.Individual)
-    end
-    end
-end
-print("{SENTINEL}")
-"""
+    """Great People timeline as ready-to-show text (InGame context).
+
+    The template (great_people.lua) prints the final text directly: every
+    person in the timeline with claimant, our points, the ability texts of
+    the game's Great People screen (active effect, where it can be used,
+    passive effect, earn conditions), patronize costs and individual_id.
+    That is the Great People section of get_full_game_state. Its
+    ``MCP_TRACE|`` lines are removed by :func:`great_people_text`.
+    """
+    return load_lua_template("great_people.lua").replace("__MCP_SENTINEL_TAG__", SENTINEL)
+
+
+def great_people_text(lines: list[str]) -> str:
+    """Log the query's ``MCP_TRACE|`` lines and return the rest as text."""
+    kept: list[str] = []
+    for line in lines:
+        if line.startswith("MCP_TRACE|"):
+            log.warning("great people query: %s", line[len("MCP_TRACE|") :])
+        else:
+            kept.append(line)
+    return "\n".join(kept)
 
 
 def build_recruit_great_person(individual_id: int) -> str:
@@ -229,44 +98,3 @@ local name = ind and Locale.Lookup(ind.Name) or "unknown"
 print("OK:REJECTED|" .. name .. "|faith_cost:" .. cost)
 print("{SENTINEL}")
 """
-
-
-def parse_great_people_response(lines: list[str]) -> list[GreatPersonInfo]:
-    """Parse GP| lines from build_great_people_query."""
-    results: list[GreatPersonInfo] = []
-    for line in lines:
-        if line.startswith("GP|"):
-            parts = line.split("|")
-            if len(parts) >= 7:
-                ability = parts[7] if len(parts) >= 8 else ""
-                gold_cost = 0
-                faith_cost = 0
-                can_recruit = False
-                individual_id = 0
-                if len(parts) >= 10:
-                    cost_str = parts[8]  # "gold:X,faith:Y,recruit:true/false"
-                    for kv in cost_str.split(","):
-                        k, _, v = kv.partition(":")
-                        if k == "gold":
-                            gold_cost = _int(v) if v else 0
-                        elif k == "faith":
-                            faith_cost = _int(v) if v else 0
-                        elif k == "recruit":
-                            can_recruit = v == "true"
-                    individual_id = _int(parts[9])
-                results.append(
-                    GreatPersonInfo(
-                        class_name=parts[1],
-                        individual_name=parts[2],
-                        era_name=parts[3],
-                        cost=_int(parts[4]),
-                        claimant=parts[5],
-                        player_points=_int(parts[6]),
-                        ability=ability,
-                        gold_cost=gold_cost,
-                        faith_cost=faith_cost,
-                        can_recruit=can_recruit,
-                        individual_id=individual_id,
-                    )
-                )
-    return results

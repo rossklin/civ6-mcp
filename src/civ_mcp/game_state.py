@@ -2118,6 +2118,10 @@ class GameState:
         lines: list[str] = await self.conn.execute_write(lq.build_policies_query())
         text = text + "\n\n## Policies\n" + "\n".join(lines)
 
+        # Append the Great People timeline, rendered by great_people.lua
+        lines = await self.conn.execute_write(lq.build_great_people_query())
+        text = text + "\n\n## Great People\n" + lq.great_people_text(lines)
+
         # Append the diplomacy query output. Managed ids are baked into the
         # Lua as a lookup table: managed civs are effectively "us", so their
         # relationship state, modifiers and agendas are hidden.

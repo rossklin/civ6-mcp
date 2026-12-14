@@ -85,7 +85,7 @@ from civ_mcp.lua.great_people import (  # noqa: F401
     build_patronize_great_person,
     build_recruit_great_person,
     build_reject_great_person,
-    parse_great_people_response,
+    great_people_text,
 )
 from civ_mcp.lua.governance import (  # noqa: F401
     build_appoint_governor,
@@ -159,7 +159,6 @@ from civ_mcp.lua.models import (  # noqa: F401
     GameOverview,
     GPAdvisorCity,
     GPAdvisorResult,
-    GreatPersonInfo,
     GameEffect,
     OwnershipDelta,
     OwnedResource,

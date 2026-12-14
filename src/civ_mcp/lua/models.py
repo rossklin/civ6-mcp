@@ -944,23 +944,6 @@ class OwnershipDelta:
 
 
 @dataclass
-class GreatPersonInfo:
-    """Info about an available or claimed Great Person."""
-
-    class_name: str  # e.g. "Great Scientist"
-    individual_name: str  # e.g. "Hypatia"
-    era_name: str
-    cost: int  # great person points needed to recruit
-    claimant: str  # civ name or "Unclaimed"
-    player_points: int  # our points toward this class
-    ability: str = ""  # activation/passive ability description
-    gold_cost: int = 0  # gold patronize cost
-    faith_cost: int = 0  # faith patronize cost
-    can_recruit: bool = False  # have enough GP points
-    individual_id: int = 0  # GameInfo index for recruit/patronize actions
-
-
-@dataclass
 class GPAdvisorCity:
     """A candidate city for Great Person activation."""
 
@@ -1261,7 +1244,6 @@ class FullGameState:
 
     # Planning
     builder_tasks: Any = None  # tuple[list[BuilderTask], list[BuilderInfo]]
-    great_people: list[GreatPersonInfo] = field(default_factory=list)
 
     # World Congress & Notifications
     world_congress: WorldCongressStatus | None = None

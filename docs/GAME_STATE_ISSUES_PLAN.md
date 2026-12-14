@@ -140,12 +140,14 @@ Wak Kab'nal" when Coba is about 4 away. Same query as (a), the `NEARBY|`
 line at about line 579: it appears to report the first city in range, not
 the closest.
 
-**c. Great People ability text.** Some abilities print raw modifier ids:
+**c. Great People ability text.** Fixed on 2026-12-14: the section now shows
+the timeline's own texts (see "Great People ability text comes with the
+timeline" in `docs/engine-and-project-notes.md`). Original report: some
+abilities print raw modifier ids:
 `UNIT_GRANT_PLOT, +60 GOLD` and
 `SINGLE_CITY_GRANT_BUILDING_IN_CITY_IGNORE, CITIES_ADJUST_BUILDING_YIELD_CHANGE (amount=1)`.
-The text is assembled by `getAbility` in `src/civ_mcp/lua/great_people.py`
-from modifier rows. Check what the game's Great People screen shows for the
-same individuals; it likely has a localized description to use instead.
+The text was assembled by `getAbility` in `src/civ_mcp/lua/great_people.py`
+from modifier rows.
 
 **d. Diary note markers.** Appended notes show doubled and off-by-one turn
 markers, for example `[Turn 85] [Turn 84] T84: ...` for a note written at

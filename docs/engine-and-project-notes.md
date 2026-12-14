@@ -351,6 +351,17 @@ Verified at T116 to T117 on 2026-12-13 (Rome and Maya), through `get_full_game_s
 
 Not verified: that the numbers equal the flags in the lens tile by tile (the project owner compared the overall picture, not single values), and how the value relates to the loyalty a founded city then shows.
 
+### Great People ability text comes with the timeline
+
+Read from the game's `GreatPeoplePopup.lua` (`GetData`, `ViewCurrent`) on 2026-12-14. Used by `lua/great_people.lua`, the Great People section of `get_full_game_state`.
+
+- Each entry of `Game.GetGreatPeople():GetTimeline()` carries finished text: `ActionNameText`, `ActionUsageText` (where the ability can be used, such as "Must be on a completed Holy Site"), `ActionEffectText`, `PassiveNameText` and `PassiveEffectText`. The popup shows them without `Locale.Lookup`.
+- Charges come from `GameInfo.GreatPersonIndividuals[id].ActionCharges`, the extra earn conditions from `GetGreatPeople():GetEarnConditionsText(player, id)`.
+- The section used to build the text from `GreatPersonIndividualActionModifiers` rows and printed raw modifier types (`PLAYER_UNITS_GRANT_ABILITY`, `DISTRICT_ADJUST_YIELD_BASED_ON_ADJACENCY_BONUS`) for any it did not know, and never showed where the ability can be used.
+- A person with no action and no passive text gets an `MCP_TRACE` line, logged as a warning.
+
+Live-verified at T122 on 2026-12-14 (Maya), through `get_full_game_state`: all eight people in the timeline, none recruited, had their action texts. Hildegard of Bingen read "Gain 100 Faith. This Holy Site district's Faith adjacency bonus provides Science as well." with "Requires: Activate at a Holy Site district." Sun Tzu and Artemisia had their passive text, and Artemisia the earn condition for a Great Admiral (a coastal city center or a Harbor); she had no patronize cost. No trace line was printed. The action names are generic ("Activated Effect", "Retire") and the passive name is always "Passive Effect". The template therefore leaves out a name equal to the text of `LOC_GREATPERSON_ACTION_NAME_DEFAULT` or `LOC_GREATPERSON_PASSIVE_NAME_DEFAULT` (`GreatPeople_Text.xml`) and keeps "Retire" (`LOC_GREATPERSON_ACTION_NAME_RETIRE`), which says the unit is used up. Seen live on the same turn: "Active, 1 charge:" for Hildegard, "Active (Retire):" for Sun Tzu and "Passive:" for both Great General and Admiral; "Create Great Work" also stays.
+
 ## Which context has fresh state
 
 The two Lua contexts update at different times for different subsystems, and the direction is opposite for combat and diplomacy.

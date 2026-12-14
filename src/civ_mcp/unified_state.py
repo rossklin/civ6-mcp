@@ -46,7 +46,6 @@ _SECTIONS: list[tuple[str, str, bool]] = [
     ("pantheon_status", "pantheon_status", True),
     ("city_states", "city_states", True),
     ("builder_tasks", "builder_tasks", True),
-    ("great_people", "great_people", True),
     ("world_congress", "world_congress", True),
     ("notifications", "notifications", True),
 ]

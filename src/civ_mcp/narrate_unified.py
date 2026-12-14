@@ -92,9 +92,8 @@ def narrate_full_state(
         parts.append(nr.narrate_city_states(state.city_states))
 
     # ── Great People ───────────────────────────────────────────────
-    if state.great_people:
-        parts.append("\n## Great People\n")
-        parts.append(nr.narrate_great_people(state.great_people))
+    # Rendered directly by great_people.lua and appended in
+    # GameState.get_full_game_state (no parser/narrator roundtrip).
 
     # ── Victory Progress ───────────────────────────────────────────
     if state.victory_progress is not None:
