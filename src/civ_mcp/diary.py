@@ -1,151 +1,131 @@
-"""Diary feature — persistent plans written once per turn, always on.
+"""Diary: the agent's plans and notes, kept per game and filed by turn.
 
-Writes JSONL diary files stored in ~/.civ6-mcp/.  Each row has three fields:
-- ``next_turn_plan`` — overwritten each turn (only the most recent matters)
-- ``long_term_plans`` — passed in full each time; last write wins
-- ``notes`` — append-only learnings; each call's content is appended to the
-  running body (with a turn marker), so notes accumulate across turns
+One JSON file per game and civ in ~/.civ6-mcp/, named
+``diary_{civ}_{seed}_{game_id}.json``. The game id is a random id the server
+stores in the game itself with ``Game:SetProperty`` (see lua/diary.py), so it
+travels with the save files. The file holds one entry per turn::
+
+    {"entries": {"41": {"next_turn_plan": "...", "long_term_plans": "...",
+                        "notes": "...", "timestamp": "..."}}}
+
+An entry is filed under the turn the agent played when it wrote it. Reading
+at game turn T only uses entries from before T, so loading an earlier save
+hides what was written later, and the next write drops those later entries.
+
+- ``next_turn_plan``: the plan for the turn after the entry's turn.
+- ``long_term_plans``: the full current version; an empty write keeps the
+  previous one.
+- ``notes``: only what was added in that turn. Reading joins the notes of
+  all earlier turns.
 """
 
 from __future__ import annotations
 
 import json
+import logging
+import os
+from datetime import datetime, timezone
 from pathlib import Path
 
+log = logging.getLogger(__name__)
+
 DIARY_DIR = Path.home() / ".civ6-mcp"
-_PLAN_FIELDS = ("next_turn_plan", "long_term_plans")
 
 
-def diary_path(civ: str, seed: int, run_id: str) -> Path:
-    """Per-game and session diary file: diary_{civ}_{seed}_{run_id}.jsonl"""
-    return DIARY_DIR / f"diary_{civ}_{seed}_{run_id}.jsonl"
-
-def game_keyed_diary_path(civ: str, seed: int) -> Path:
-    """Per-game diary file: diary_{civ}_{seed}}.jsonl"""
-    return DIARY_DIR / f"diary_{civ}_{seed}.jsonl"
+def diary_path(civ: str, seed: int, game_id: str) -> Path:
+    """The diary file of one civ in one game."""
+    return DIARY_DIR / f"diary_{civ}_{seed}_{game_id}.json"
 
 
-def get_current_plans(path: Path) -> dict[str, str]:
-    """Return the most recent ``next_turn_plan``, ``long_term_plans``, and ``notes``.
+def load_entries(path: Path) -> dict[int, dict]:
+    """Read the entries of a diary file, keyed by turn.
 
-    Reads the last entry in the JSONL file.  Returns ``{"next_turn_plan": "",
-    "long_term_plans": "", "notes": ""}`` if the file is missing or empty.
+    A missing file is an empty diary. A file that cannot be read raises,
+    so a write never replaces a diary it could not read.
     """
     if not path.exists():
-        return {"next_turn_plan": "", "long_term_plans": "", "notes": ""}
-    lines = path.read_text().strip().splitlines()
-    if not lines:
-        return {"next_turn_plan": "", "long_term_plans": "", "notes": ""}
-    # Walk backwards to find the last valid row with plan/notes fields
-    for i in range(len(lines) - 1, -1, -1):
+        return {}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    entries: dict[int, dict] = {}
+    for key, entry in data.get("entries", {}).items():
         try:
-            row = json.loads(lines[i])
-            if "next_turn_plan" in row or "long_term_plans" in row or "notes" in row:
-                return {
-                    "next_turn_plan": row.get("next_turn_plan", ""),
-                    "long_term_plans": row.get("long_term_plans", ""),
-                    "notes": row.get("notes", ""),
-                }
-        except json.JSONDecodeError:
+            turn = int(key)
+        except ValueError:
+            log.warning("Diary %s: skipping entry with bad turn key %r", path, key)
             continue
-    return {"next_turn_plan": "", "long_term_plans": "", "notes": ""}
-
-
-def read_diary_entries(path: Path) -> list[dict]:
-    if not path.exists():
-        return []
-    entries = []
-    for line in path.read_text().strip().splitlines():
-        try:
-            entries.append(json.loads(line))
-        except json.JSONDecodeError:
+        if not isinstance(entry, dict):
+            log.warning("Diary %s: skipping entry for turn %s, not an object", path, key)
             continue
+        entries[turn] = entry
     return entries
 
 
-def format_diary_entry(e: dict) -> str:
-    """Format a single diary entry for display."""
-    t = e.get("turn", "?")
-
-    # New plan-format entry
-    if "next_turn_plan" in e or "long_term_plans" in e or "notes" in e:
-        return _format_plan_entry(e)
-
-    # New flat format (v2) — detected by "v" key
-    if "v" in e:
-        return _format_flat_entry(e)
-
-    # Legacy nested format
-    return _format_legacy_entry(e)
+def _write_entries(path: Path, entries: dict[int, dict]) -> None:
+    """Replace the diary file atomically."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = {"entries": {str(t): entries[t] for t in sorted(entries)}}
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, path)
 
 
-def _format_plan_entry(e: dict) -> str:
-    """Format a plan-format diary entry (next_turn_plan + long_term_plans + notes)."""
-    t = e.get("turn", "?")
-    ntp = e.get("next_turn_plan", "").strip()
-    ltp = e.get("long_term_plans", "").strip()
-    notes = e.get("notes", "").strip()
+def record_entry(
+    path: Path,
+    turn: int,
+    next_turn_plan: str,
+    long_term_plans: str,
+    notes: str,
+    replace: bool = False,
+) -> list[int]:
+    """File a diary update under ``turn``. Returns the later turns dropped.
 
-    header = f"=== Turn {t} Plans ==="
-    parts = [header]
-    if ltp:
-        parts.append(f"Long-term Plans:\n{ltp}")
-    else:
-        parts.append("Long-term Plans: (none)")
-    if ntp:
-        parts.append(f"Next-Turn Plan:\n{ntp}")
-    else:
-        parts.append("Next-Turn Plan: (none)")
+    A second update in the same turn replaces the next-turn plan, replaces
+    the long-term plans when given, and appends to that turn's notes.
+    With ``replace`` the existing entry for ``turn`` is discarded first: it
+    was written in a game that was since reloaded to this turn.
+    Entries after ``turn`` belong to a game that was reloaded from an
+    earlier save, so they are removed.
+    """
+    entries = load_entries(path)
+    dropped = sorted(t for t in entries if t > turn)
+    for t in dropped:
+        del entries[t]
+
+    entry = {} if replace else dict(entries.get(turn, {}))
+    entry["next_turn_plan"] = next_turn_plan
+    if long_term_plans:
+        entry["long_term_plans"] = long_term_plans
     if notes:
-        parts.append(f"Notes:\n{notes}")
-    return "\n".join(parts)
+        prev = entry.get("notes", "")
+        entry["notes"] = f"{prev}\n{notes}" if prev else notes
+    entry["timestamp"] = datetime.now(timezone.utc).isoformat()
+    entries[turn] = entry
+
+    _write_entries(path, entries)
+    return dropped
 
 
-def _format_flat_entry(e: dict) -> str:
-    """Format a v2 flat-key diary entry (one row per player, is_agent=True)."""
-    t = e.get("turn", "?")
-    r = e.get("reflections") or {}
-    header = f"=== Turn {t} ==="
-    score_line = (
-        f"  Score: {e.get('score', '?')} | Cities: {e.get('cities', '?')} | "
-        f"Pop: {e.get('pop', '?')} | "
-        f"Sci: {e.get('science', '?')} | Cul: {e.get('culture', '?')} | "
-        f"Gold: {e.get('gold', '?')} ({e.get('gold_per_turn', '?')}/t) | "
-        f"Faith: {e.get('faith', '?')} | Favor: {e.get('favor', '?')} | "
-        f"Explored: {e.get('exploration_pct', '?')}% | "
-        f"Era: {e.get('era', '?')} ({e.get('era_score', '?')})"
-    )
-    stk = e.get("stockpiles")
-    stk_line = ""
-    if stk:
-        parts_parts = [f"{k}: {v}" for k, v in stk.items()]
-        stk_line = "\n  Resources: " + ", ".join(parts_parts)
-    ref_lines = "\n".join(f"  {k}: {v}" for k, v in r.items())
-    return f"{header}\n{score_line}{stk_line}\n{ref_lines}"
+def plans_for_turn(entries: dict[int, dict], turn: int) -> dict[str, str]:
+    """What the agent sees at game turn ``turn``, from entries before it.
 
-
-def _format_legacy_entry(e: dict) -> str:
-    """Format a legacy nested-format diary entry."""
-    t = e.get("turn", "?")
-    s = e.get("score") or {}
-    r = e.get("reflections") or {}
-    header = f"=== Turn {t} ==="
-    pop_str = f" Pop: {s['population']} |" if "population" in s else ""
-    score_line = (
-        f"  Score: {s.get('total', '?')} | Cities: {s.get('cities', '?')} |{pop_str} "
-        f"Sci: {s.get('science', '?')} | Cul: {s.get('culture', '?')} | "
-        f"Gold: {s.get('gold', '?')} ({s.get('gold_per_turn', '?')}/t) | "
-        f"Faith: {s.get('faith', '?')} | Favor: {s.get('favor', '?')} | "
-        f"Explored: {s.get('exploration_pct', '?')}% | "
-        f"Era: {s.get('era', '?')} ({s.get('era_score', '?')})"
-    )
-    stk = s.get("stockpiles")
-    stk_line = ""
-    if stk:
-        parts = []
-        for name, v in stk.items():
-            net = v.get("per_turn", 0) - v.get("demand", 0)
-            parts.append(f"{name}: {v['amount']} ({net:+d}/t)")
-        stk_line = "\n  Resources: " + ", ".join(parts)
-    ref_lines = "\n".join(f"  {k}: {v}" for k, v in r.items())
-    return f"{header}\n{score_line}{stk_line}\n{ref_lines}"
+    - ``next_turn_plan``: the plan written in the previous turn, if any.
+    - ``long_term_plans``: the newest non-empty version.
+    - ``notes``: every earlier turn's notes, oldest first, each marked
+      with its turn.
+    """
+    earlier = sorted(t for t in entries if t < turn)
+    prev = entries.get(turn - 1, {})
+    ltp = ""
+    note_lines: list[str] = []
+    for t in earlier:
+        e = entries[t]
+        if e.get("long_term_plans", "").strip():
+            ltp = e["long_term_plans"].strip()
+        n = e.get("notes", "").strip()
+        if n:
+            note_lines.append(f"[T{t}] {n}")
+    return {
+        "next_turn_plan": prev.get("next_turn_plan", "").strip(),
+        "long_term_plans": ltp,
+        "notes": "\n".join(note_lines),
+    }

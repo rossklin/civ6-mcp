@@ -469,6 +469,21 @@ The mailboxes are emptied whole, also of proposals made before the save point: t
 
 Not reset: the message mailbox (chat). It is in memory only and can hold messages from the abandoned game.
 
+### Game properties are stored in the save
+
+Verified on 2026-12-15 (Maya P1, T85 to T86). `Game:SetProperty(key, value)` and `Game:GetProperty(key)` work from the GameCore tuner state (`execute_read`). Gameplay objects also have them (players, plots, units, cities), and the scenario DLCs use them for state that has to persist (`BlackDeathScenario_StateUtils.lua`, `CivRoyaleScenario_StartScript.lua`). They are not available in InGame: the UI side of those scenarios sends `PlayerOperations.EXECUTE_SCRIPT` to a gameplay handler instead.
+
+A string property set on T85 was still there after the T86 autosave was loaded. A value only reaches disk with the next save, so a save made before it was set does not have it.
+
+The diary uses this: `lua/diary_key.lua` stores a random `CIVMCP_GAME_ID` and the diary file name includes it, so every save of one game finds the same diary and other games with the same seed do not (`civ_mcp/diary.py`). The GAME_SYNC_RANDOM_SEED alone is the same for all saves of a game and can repeat across games.
+
+Diary entries are filed by turn, and a reload is handled in the diary itself (live-tested 2026-12-15, Maya T85 to T87):
+
+- **Reading at turn T** uses only entries from before T.
+- **A write at turn T** deletes the entries after T.
+- **The first write after a save load** replaces the entry for that turn instead of merging into it. `GameState.reset_after_save_load` sets `_diary_replace_turn_entry`.
+- **A server restart sets no such flag**, so a write after the restart merges into the entry for that turn.
+
 ### The human is local while the built-in AI players move
 
 The handoff handler moves the local-player slot to a managed player when that player's turn starts, and to nobody else. Left at that, the last agent in turn order stays local while the built-in AI players move, and the engine treats it as the human for that whole phase:

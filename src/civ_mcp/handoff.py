@@ -781,6 +781,9 @@ async def wait_for_turn(
     # when a seat ends its turn mid-round).
     if own.turn is not None and own.turn > gs._high_water_turn:
         gs._high_water_turn = own.turn
+    # The agent now plays this turn: diary updates are filed under it.
+    if own.turn is not None:
+        gs._agent_turn = own.turn
 
     # The deferred post-turn report is delivered by get_full_game_state (see
     # server.get_full_game_state), not here. Just tell the agent to orient.

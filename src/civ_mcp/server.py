@@ -16,7 +16,7 @@ import sys
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, AsyncIterator, Awaitable, Callable, Optional
 
@@ -26,7 +26,7 @@ import mcp.types as mcp_types
 from mcp.server.fastmcp import Context, FastMCP
 
 from civ_mcp import game_launcher, handoff, heartbeat, seats as seats_mod
-from civ_mcp.diary import game_keyed_diary_path, get_current_plans
+from civ_mcp.diary import record_entry
 from civ_mcp.game_over_watchdog import GameOverWatchdog
 from civ_mcp import narrate as nr
 from civ_mcp.connection import GameConnection, LuaError
@@ -49,7 +49,6 @@ from civ_mcp.seats import Seat, SeatRegistry
 from civ_mcp.spatial import SpatialTracker
 from civ_mcp.spectator import CameraController, PopupWatcher
 from civ_mcp.telemetry import (
-    EVENT_DIARY_ROW,
     AlertSink,
     CloudSink,
     LocalSink,
@@ -3659,6 +3658,10 @@ async def end_turn(ctx: Context, force: bool = False) -> str:
     try:
         status: TurnOwnership = await handoff.get_ownership(gs.conn)
         _diary_turn = status.turn
+        # Diary updates from now until wait_for_turn hands over the next
+        # turn belong to the turn being ended.
+        if status.turn is not None:
+            gs._agent_turn = status.turn
         # Keep logger/spatial turn in sync
         _get_logger(ctx).set_turn(status.turn)
         _get_spatial(ctx).set_turn(status.turn)
@@ -3798,7 +3801,8 @@ async def update_diary(
 
     Call this after end_turn() and before wait_for_turn() — once per turn
     cycle. The plans you write here will appear in get_full_game_state() at
-    the start of your next turn.
+    the start of your next turn. The entry is filed under the turn you just
+    played, even if the next turn has already begun.
 
     Args:
         next_turn_plan: Your plan for the NEXT turn — what you intend to do
@@ -3817,53 +3821,60 @@ async def update_diary(
             for durable facts (e.g. "tried to move onto an enemy unit's tile
             — illegal; must declare war first"), not transient plans.
     """
-    # Since we aren't sure if the agent called this on its turn or not, we don't add the current turn in the diary.
     gs = _get_game(ctx)
     try:
-        civ_type, seed = await gs.get_game_identity()
+        path, game_turn = await gs.get_diary_location()
     except Exception:
+        log.warning("update_diary: could not locate the diary", exc_info=True)
         return "Could not detect current game. Is the game running?"
 
-    path = game_keyed_diary_path(civ_type, seed)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    # File the entry under the turn the agent is playing or just ended.
+    # Without one (no wait_for_turn or end_turn since the server started or
+    # a save was loaded), the agent is on the game's current turn.
+    turn = gs._agent_turn
+    if turn is None:
+        turn = game_turn
+    elif turn > game_turn:
+        log.warning(
+            "update_diary: tracked agent turn %s is after game turn %s; "
+            "using the game turn",
+            turn,
+            game_turn,
+        )
+        turn = game_turn
 
-    ntp = next_turn_plan.strip()
-    ltp = long_term_plans.strip()
     notes_in = notes.strip()
-
-    # Inherit previous long-term plans if the agent left them empty.
-    # next_turn_plan is always overwritten (empty = no plan for next turn).
-    # notes is append-only: a non-empty value is appended to the running
-    # body (with a turn marker); an empty value preserves the existing notes.
-    previous = get_current_plans(path)
-    if not ltp:
-        ltp = previous.get("long_term_plans", "")
-    prev_notes = previous.get("notes", "")
-    if notes_in:
-        combined_notes = f"{prev_notes}\n{notes_in}" if prev_notes else notes_in
-    else:
-        combined_notes = prev_notes
-
-    ts = datetime.now(timezone.utc).isoformat()
-    row = {
-        "next_turn_plan": ntp,
-        "long_term_plans": ltp,
-        "notes": combined_notes,
-        "timestamp": ts,
-    }
-
+    replace = gs._diary_replace_turn_entry
     try:
-        # Append to JSONL
-        with open(path, "a") as f:
-            f.write(json.dumps(row, separators=(",", ":")) + "\n")
-        # Emit to telemetry sinks
-        await _get_logger(ctx)._emitter.emit(EVENT_DIARY_ROW, row)
-        log.info("Diary updated")
+        dropped = record_entry(
+            path,
+            turn,
+            next_turn_plan.strip(),
+            long_term_plans.strip(),
+            notes_in,
+            replace=replace,
+        )
     except Exception:
-        log.warning("update_diary: failed to write entry", exc_info=True)
+        log.warning("update_diary: failed to write entry to %s", path, exc_info=True)
         return "Error: failed to write diary entry."
+    gs._diary_replace_turn_entry = False
+    if replace:
+        log.info(
+            "Diary %s: first write since a save load, replaced the entry for turn %s",
+            path.name,
+            turn,
+        )
+    if dropped:
+        log.info(
+            "Diary %s: dropped entries for turns %s, after turn %s "
+            "(an earlier save was loaded)",
+            path.name,
+            dropped,
+            turn,
+        )
+    log.info("Diary updated for turn %s (%s)", turn, path.name)
 
-    parts = [f"Diary updated"]
+    parts = [f"Diary updated for turn {turn}."]
     if next_turn_plan.strip():
         parts.append(f"Next-turn plan recorded ({len(next_turn_plan)} chars).")
     if long_term_plans.strip():

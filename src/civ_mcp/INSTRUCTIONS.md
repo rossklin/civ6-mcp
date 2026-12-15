@@ -151,9 +151,11 @@ World Congress: there is no command for voting, see "World Congress".
 
 The diary is your persistent memory across sessions and turns, it is what allows the next turn's agent to continue where you left off. When they start their turn, `get_full_game_state` includes the full diary. The diary has three parts:
 
-- **`next_turn_plan`**: Your concrete plan for the NEXT turn. Be specific — unit movements, production choices, research targets. This is overwritten each turn, so only the most recent entry matters. Also note which turn the plan is for.
+- **`next_turn_plan`**: Your concrete plan for the NEXT turn. Be specific — unit movements, production choices, research targets. This is overwritten each turn, so only the most recent entry matters.
 - **`long_term_plans`**: Your long-term strategy — victory path, expansion goals, tech progression timeline, diplomatic posture. Pass the complete current version each time you call `update_diary`; last write wins.
 - **`notes`**: Durable learnings worth remembering across the whole game — game rules you discovered, mistakes you made and corrected, things the civilopedia taught you. Unlike the plan fields, notes are **appended** to the existing notes each call (with a turn marker) rather than replacing them, so they accumulate over the game. Leave empty to leave the notes unchanged. Use this for facts, not transient plans. Example: you tried to move onto an enemy unit's tile and the action was rejected — read the civilopedia, learned you must declare war first — record that in `notes` so you never repeat the mistake. You can also take note of important diplomatic events such as if another player assists or betrays you, or generally important information that the future agent needs to know that is not part of the game state.
+
+Each update is filed under the turn you played, also when you write it after `end_turn`. If the game is loaded from an earlier save, you only see what was written before that turn.
 
 ## Expected behaviour that is not a bug
 

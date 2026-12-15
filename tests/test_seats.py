@@ -88,7 +88,7 @@ class TestResetAfterSaveLoad:
         gs._pending_end_turn_from = 33
         gs._last_game_over = object()
         gs._high_water_turn = 33
-        gs._diary_written_turn = 33
+        gs._agent_turn = 33
         gs._diplo_state_watch = {0: "DENOUNCED"}
         gs._diplo_watch_seeded = True
         gs._diplo_auto_notes = ["WAR"]
@@ -100,7 +100,12 @@ class TestResetAfterSaveLoad:
         seat.reset_after_save_load()
 
         fresh = vars(GameState(gs.conn))
-        kept = {"_game_identity": ("zulu", 42), "_local_player_id": 1}
+        kept = {
+            "_game_identity": ("zulu", 42),
+            "_local_player_id": 1,
+            # A load arms the diary's replace-on-first-write.
+            "_diary_replace_turn_entry": True,
+        }
         for name, value in vars(gs).items():
             assert value == kept.get(name, fresh[name]), name
 
