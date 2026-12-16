@@ -27,6 +27,12 @@ from mcp.server.fastmcp import Context, FastMCP
 
 from civ_mcp import game_launcher, handoff, heartbeat, seats as seats_mod
 from civ_mcp.diary import record_entry
+from civ_mcp.game_store import (
+    drop_turns_after,
+    drop_turns_from,
+    load_store,
+    save_store,
+)
 from civ_mcp.game_over_watchdog import GameOverWatchdog
 from civ_mcp import narrate as nr
 from civ_mcp.connection import GameConnection, LuaError
@@ -448,10 +454,15 @@ async def _open_app_context() -> AsyncIterator[AppContext]:
     watchdog.start()
 
     keeper: HandoffKeeper | None = None
+    # Whether the game was reachable at start. If not, the keeper's first
+    # install once it is reports a created hook and runs the reload
+    # callbacks, which attach the game store.
+    armed_at_start = False
     if cfg.enabled:
         keeper = HandoffKeeper(conn, cfg)
         try:
             own = await keeper.ensure_installed(force=True)
+            armed_at_start = True
             log.info(
                 "Handoff armed (hook=%s, local=P%s, turn=%s)",
                 own.handler_installed,
@@ -464,7 +475,6 @@ async def _open_app_context() -> AsyncIterator[AppContext]:
                 "once the game is reachable",
                 exc_info=True,
             )
-        keeper.start()
 
     # Deal mailbox — intercepts trades with managed civs.
     mailbox = DealMailbox()
@@ -472,6 +482,8 @@ async def _open_app_context() -> AsyncIterator[AppContext]:
     diplo_mailbox = DiploMailbox()
     # Message mailbox — free-text chat between managed players and the human.
     message_mailbox = MessageMailbox()
+    if armed_at_start:
+        await _attach_game_store(gs, message_mailbox, after_load=False)
     _deal_notify_task: asyncio.Task | None = None
     _diplo_notify_task: asyncio.Task | None = None
     _chat_notify_task: asyncio.Task | None = None
@@ -655,7 +667,8 @@ async def _open_app_context() -> AsyncIterator[AppContext]:
         # the loaded turn is written again, since the one on disk may be
         # from the abandoned game. Deal and diplomacy proposals are dropped
         # too: one could otherwise be accepted in a game where it was never
-        # made. The chat messages are kept.
+        # made. The game store (diaries, chat messages) drops what is filed
+        # under the loaded turn and later.
         def _reset_after_save_load():
             for seat in [registry.default, *registry.seats]:
                 seat.reset_after_save_load()
@@ -663,6 +676,9 @@ async def _open_app_context() -> AsyncIterator[AppContext]:
             mailbox.clear()
             diplo_mailbox.clear()
             human_turn.reset()
+            asyncio.ensure_future(
+                _attach_game_store(gs, message_mailbox, after_load=True)
+            )
 
         keeper.add_reload_callback(_reset_after_save_load)
 
@@ -700,7 +716,10 @@ async def _open_app_context() -> AsyncIterator[AppContext]:
 
         keeper.add_post_install_hook(_rearm_unit_operation_bridge)
 
-        # Stash for cleanup.
+        # Started only now that its reload callback and hooks are in place: a
+        # game that becomes reachable during startup must not be installed
+        # with nobody listening (the game store would never be attached).
+        keeper.start()
 
     # Start the web dashboard API as a background task.
     # Loopback by default: the dashboard has no authentication and every
@@ -2117,22 +2136,70 @@ async def _drain_human_diplo_proposals(
 
 
 async def _current_turn(conn: GameConnection) -> int:
-    """Fetch the current game turn (one round-trip). Chat is infrequent."""
+    """The current game turn (one round-trip). Chat is infrequent.
+
+    Raises if the game cannot be read: a message filed under a made-up turn
+    would be dropped or shown at the wrong time.
+    """
+    lines = await conn.execute_read(
+        "print(tostring(Game.GetCurrentGameTurn())) print('---END---')",
+        perspective=False,
+    )
+    for line in lines:
+        line = line.strip()
+        if line and not line.startswith("---"):
+            try:
+                return int(float(line))
+            except ValueError:
+                continue
+    raise RuntimeError(f"current turn query: no turn in {lines!r}")
+
+
+async def _attach_game_store(
+    gs: GameState, mb: MessageMailbox, after_load: bool
+) -> None:
+    """Prune the current game's store and bind the mailbox to it.
+
+    The only two places the store is attached, so nothing that uses the
+    diary or the mailbox has to bind or prune:
+
+    - At server start (``after_load`` False): the server may have been down
+      while an earlier save was loaded, so turns after the current one are
+      dropped. The current turn is kept: a restart mid-turn is the usual case.
+    - After a save load (``after_load`` True): the loaded turn and later
+      belong to the abandoned game and are dropped. The loaded save may be of
+      another game, which the mailbox then switches to.
+    """
+    when = "after a save load" if after_load else "at server start"
     try:
-        lines = await conn.execute_read(
-            "print(tostring(Game.GetCurrentGameTurn())) print('---END---')",
-            perspective=False,
-        )
-        for line in lines:
-            line = line.strip()
-            if line and not line.startswith("---"):
-                try:
-                    return int(float(line))
-                except ValueError:
-                    continue
+        path, turn = await gs.get_store_location()
     except Exception:
-        log.debug("current turn fetch failed", exc_info=True)
-    return 0
+        log.warning(
+            "Game store %s: could not read the game key, the store was not "
+            "attached",
+            when,
+            exc_info=True,
+        )
+        return
+    try:
+        if after_load:
+            dropped = drop_turns_from(path, turn)
+        else:
+            dropped = drop_turns_after(path, turn)
+    except Exception:
+        log.warning(
+            "Game store %s: could not prune %s", when, path, exc_info=True
+        )
+        return
+    if dropped:
+        log.info(
+            "Game store %s %s: game turn %s, dropped turns %s",
+            path.name,
+            when,
+            turn,
+            dropped,
+        )
+    mb.bind(path, reload=True)
 
 
 async def _send_message(app, seat, params: dict) -> str:
@@ -2174,7 +2241,11 @@ async def _send_message(app, seat, params: dict) -> str:
     agent_pid = seat.player_id
     cfg = app.handoff_config
     conn = app.game.conn
-    turn = await _current_turn(conn)
+    try:
+        turn = await _current_turn(conn)
+    except Exception:
+        log.warning("send_message: could not read the game turn", exc_info=True)
+        return "Error: could not read the game to file the message. Try again."
 
     to_human = target == cfg.human_id
     mb.post(Message(
@@ -2366,10 +2437,33 @@ async def _handle_human_chat(
     strip a leader-name prefix from ``data["text"]``). If no recipient can be
     resolved, a hint is echoed back to the human's chat log.
     """
+    async def _hint(hint: str) -> None:
+        try:
+            await conn.execute_in_named_state(
+                handoff.CHAT_SHIM_STATE,
+                handoff.build_send_chat_message_lua(
+                    human_pid, human_pid, FreeText(hint)
+                ),
+            )
+        except Exception:
+            log.warning("Chat hint echo failed", exc_info=True)
+
+    human_pid = data.get("from", cfg.human_id)
     try:
-        human_pid = data.get("from", cfg.human_id)
         text = data.get("text", "")
         if not text:
+            return
+        try:
+            turn = await _current_turn(conn)
+        except Exception:
+            log.warning(
+                "Human chat: could not read the game turn, message %r not "
+                "delivered",
+                text,
+                exc_info=True,
+            )
+            await _hint("(Message not delivered: the game could not be read. "
+                        "Please send it again.)")
             return
         target = await _resolve_chat_recipient(conn, mb, data, cfg)
         log.info(
@@ -2377,23 +2471,10 @@ async def _handle_human_chat(
             human_pid, text, target,
         )
         if target is None:
-            try:
-                await conn.execute_in_named_state(
-                    handoff.CHAT_SHIM_STATE,
-                    handoff.build_send_chat_message_lua(
-                        human_pid,
-                        human_pid,
-                        FreeText(
-                            "(No recipient resolved. Address a leader by "
-                            "name or reply after they message you.)"
-                        ),
-                    ),
-                )
-            except Exception:
-                log.warning("Chat hint echo failed", exc_info=True)
+            await _hint("(No recipient resolved. Address a leader by "
+                        "name or reply after they message you.)")
             return
         final_text = data.get("text", text)
-        turn = await _current_turn(conn)
         mb.post(Message(
             from_player=human_pid,
             to_player=target,
@@ -3823,7 +3904,8 @@ async def update_diary(
     """
     gs = _get_game(ctx)
     try:
-        path, game_turn = await gs.get_diary_location()
+        path, game_turn = await gs.get_store_location()
+        civ = await gs.get_civ_name()
     except Exception:
         log.warning("update_diary: could not locate the diary", exc_info=True)
         return "Could not detect current game. Is the game running?"
@@ -3844,35 +3926,21 @@ async def update_diary(
         turn = game_turn
 
     notes_in = notes.strip()
-    replace = gs._diary_replace_turn_entry
     try:
-        dropped = record_entry(
-            path,
+        store = load_store(path)
+        record_entry(
+            store,
+            civ,
             turn,
             next_turn_plan.strip(),
             long_term_plans.strip(),
             notes_in,
-            replace=replace,
         )
+        save_store(path, store)
     except Exception:
         log.warning("update_diary: failed to write entry to %s", path, exc_info=True)
         return "Error: failed to write diary entry."
-    gs._diary_replace_turn_entry = False
-    if replace:
-        log.info(
-            "Diary %s: first write since a save load, replaced the entry for turn %s",
-            path.name,
-            turn,
-        )
-    if dropped:
-        log.info(
-            "Diary %s: dropped entries for turns %s, after turn %s "
-            "(an earlier save was loaded)",
-            path.name,
-            dropped,
-            turn,
-        )
-    log.info("Diary updated for turn %s (%s)", turn, path.name)
+    log.info("Diary of %s updated for turn %s (%s)", civ, turn, path.name)
 
     parts = [f"Diary updated for turn {turn}."]
     if next_turn_plan.strip():

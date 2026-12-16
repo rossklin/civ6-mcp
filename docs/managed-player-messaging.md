@@ -960,8 +960,10 @@ async def _resolve_chat_recipient(
 - **Empty messages.** `SendChat` already guards `string.len(text) > 0`
   (ChatPanel.lua:296). An empty `hex=` decodes to `""`; `_handle_human_chat`
   drops it.
-- **Unbounded growth.** `MessageMailbox` caps total stored messages at
-  `history_cap` (default 200, oldest dropped) and `for_player()` returns at most
+- **Persistence.** `MessageMailbox` keeps every message in the game store
+  (`civ_mcp/game_store.py`), filed under the turn it was sent in, so the chat
+  survives a server restart and a reload drops the abandoned game's messages.
+  There is no cap on stored messages; `for_player()` returns at most
   `limit=50`.
 - **Re-arm after save load.** Both the chat shim (ChatPanel state) and the unhide
   (WorldTracker state) are lost on load. The two `add_post_install_hook`

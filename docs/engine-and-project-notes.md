@@ -467,7 +467,7 @@ Two consequences of the reset:
 
 The mailboxes are emptied whole, also of proposals made before the save point: the server cannot tell those from later ones on the loaded turn itself, and a proposal accepted in a game where it was never made is the worse error. A proposal lost this way has to be made again.
 
-Not reset: the message mailbox (chat). It is in memory only and can hold messages from the abandoned game.
+The game store (diaries and chat messages, see "Game properties are stored in the save") is not emptied: the callback schedules `_attach_game_store(after_load=True)`, which drops what is filed under the loaded turn and later, then reloads the message mailbox from the store.
 
 ### Game properties are stored in the save
 
@@ -475,14 +475,20 @@ Verified on 2026-12-15 (Maya P1, T85 to T86). `Game:SetProperty(key, value)` and
 
 A string property set on T85 was still there after the T86 autosave was loaded. A value only reaches disk with the next save, so a save made before it was set does not have it.
 
-The diary uses this: `lua/diary_key.lua` stores a random `CIVMCP_GAME_ID` and the diary file name includes it, so every save of one game finds the same diary and other games with the same seed do not (`civ_mcp/diary.py`). The GAME_SYNC_RANDOM_SEED alone is the same for all saves of a game and can repeat across games.
+The game store uses this: `lua/game_key.lua` stores a random `CIVMCP_GAME_ID`, and the store file is `~/.civ6-mcp/game_{id}.json`, so every save of one game finds the same file and no other game does (`civ_mcp/game_store.py`). The GAME_SYNC_RANDOM_SEED alone is the same for all saves of a game and can repeat across games.
 
-Diary entries are filed by turn, and a reload is handled in the diary itself (live-tested 2026-12-15, Maya T85 to T87):
+The store files everything by turn: `{"turns": {"41": {"diaries": {"maya": {...}}, "messages": [...]}}}`. Pruning happens in one function, `server._attach_game_store`, which also binds the message mailbox to the file. Code that uses the diary or the mailbox never prunes or binds. It runs in two places:
 
-- **Reading at turn T** uses only entries from before T.
-- **A write at turn T** deletes the entries after T.
-- **The first write after a save load** replaces the entry for that turn instead of merging into it. `GameState.reset_after_save_load` sets `_diary_replace_turn_entry`.
-- **A server restart sets no such flag**, so a write after the restart merges into the entry for that turn.
+- **At server start**, when the forced handoff install succeeded: it drops the turns after the current game turn, which covers a save loaded while the server was not running. The current turn is kept, so a write after a restart mid-turn merges into that turn's entry.
+- **After a save load detected by the keeper** (the reload callback): it drops the loaded turn and later (`drop_turns_from`). The loaded turn goes too, so the first diary write after a load starts that turn's entry fresh instead of merging into the abandoned game's. If the game was not reachable at server start, the keeper's first install once it is reports a created hook, so this path also covers that start.
+
+The keeper is started only after its reload callback is registered, so a game that becomes reachable during server startup is not missed.
+
+Known gap: the keeper polls every 10 seconds. A message or diary entry written in the seconds between a save load and its detection is filed under the loaded turn and then dropped with it, and if another game was loaded, a chat message in that window goes into the previous game's file.
+
+Each part reads as of the game turn T in its own way: the diary uses entries from before T (the entry for T is written after T is played), the chat messages up to and including T.
+
+The diary rules were live-tested on 2026-12-15 (Maya T85 to T87) with the former per-civ diary files, which kept the same turn rules.
 
 ### The human is local while the built-in AI players move
 

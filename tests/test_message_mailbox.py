@@ -1,7 +1,11 @@
 """Tests for the server-side message mailbox (message_mailbox.py)."""
 
+import asyncio
+import json
+
 import pytest
 
+from civ_mcp.game_store import GameStore, drop_turns_from, load_store, save_store
 from civ_mcp.message_mailbox import Message, MessageMailbox
 
 
@@ -60,27 +64,188 @@ class TestPost:
 
 
 # ---------------------------------------------------------------------------
-# MessageMailbox — history cap
+# MessageMailbox — persistence in the game store
 # ---------------------------------------------------------------------------
 
 
-class TestHistoryCap:
-    def test_cap_drops_oldest(self):
-        mb = MessageMailbox(history_cap=3)
-        for i in range(5):
-            mb.post(Message(from_player=0, to_player=1, text=f"m{i}"))
-        msgs = mb.all_messages()
-        assert len(msgs) == 3
-        assert msgs[0].text == "m2"
-        assert msgs[-1].text == "m4"
+@pytest.fixture
+def path(tmp_path):
+    return tmp_path / "game_abc.json"
 
-    def test_cap_drops_by_id_index(self):
-        mb = MessageMailbox(history_cap=2)
-        mb.post(Message(message_id="a", from_player=0, to_player=1, text="a"))
-        mb.post(Message(message_id="b", from_player=0, to_player=1, text="b"))
-        mb.post(Message(message_id="c", from_player=0, to_player=1, text="c"))
-        ids = {m.message_id for m in mb.all_messages()}
-        assert ids == {"b", "c"}
+
+def _msg(text, turn, frm=1, to=0, **kw):
+    return Message(from_player=frm, to_player=to, text=text, turn=turn, **kw)
+
+
+class TestPersistence:
+    def test_post_is_filed_under_its_turn(self, path):
+        mb = MessageMailbox()
+        mb.bind(path)
+        mb.post(_msg("a", 9))
+        mb.post(_msg("b", 10))
+        store = load_store(path)
+        assert [m["text"] for m in store.turns[9]["messages"]] == ["a"]
+        assert [m["text"] for m in store.turns[10]["messages"]] == ["b"]
+
+    def test_unbound_keeps_memory_only(self, path):
+        mb = MessageMailbox()
+        mb.post(_msg("a", 9))
+        assert mb.path is None
+        assert not path.exists()
+
+    def test_new_mailbox_loads_stored_messages(self, path):
+        mb = MessageMailbox()
+        mb.bind(path)
+        mb.post(_msg("a", 9, animation="ANGRY", notified=False, presented=False))
+        mb.post(_msg("b", 10, frm=2))
+
+        restarted = MessageMailbox()
+        restarted.bind(path)
+        msgs = restarted.all_messages()
+        assert [m.text for m in msgs] == ["a", "b"]
+        assert msgs[0] == mb.all_messages()[0]  # every field survives
+        assert restarted.unnotified_senders(0) == [1]
+
+    def test_flag_changes_are_written(self, path):
+        mb = MessageMailbox()
+        mb.bind(path)
+        mb.post(_msg("a", 10, notified=False, presented=False))
+        mb.mark_notified(0, 1)
+        assert load_store(path).turns[10]["messages"][0]["notified"] is True
+        msgs = mb.unpresented_from(0, 1)
+        mb.reset_notified(msgs)
+        assert load_store(path).turns[10]["messages"][0]["notified"] is False
+        mb.mark_presented(msgs)
+        stored = load_store(path).turns[10]["messages"][0]
+        assert stored["presented"] is True and stored["notified"] is True
+
+    def test_keeps_other_parts_of_the_store(self, path):
+        store = GameStore()
+        store.turn(10)["diaries"] = {"maya": {"notes": "n"}}
+        save_store(path, store)
+        mb = MessageMailbox()
+        mb.bind(path)
+        mb.post(_msg("a", 10))
+        assert load_store(path).turns[10]["diaries"] == {"maya": {"notes": "n"}}
+
+    def test_messages_posted_before_bind_are_written(self, path):
+        mb = MessageMailbox()
+        mb.post(_msg("early", 10))
+        mb.bind(path)
+        assert [m.text for m in mb.all_messages()] == ["early"]
+        assert load_store(path).turns[10]["messages"][0]["text"] == "early"
+
+    def test_rebind_same_file_does_not_reread(self, path):
+        mb = MessageMailbox()
+        mb.bind(path)
+        mb.post(_msg("t9", 9))
+        save_store(path, GameStore())  # changed behind the mailbox's back
+        mb.bind(path)
+        assert [m.text for m in mb.all_messages()] == ["t9"]
+
+    def test_reload_rereads_pruned_file(self, path):
+        mb = MessageMailbox()
+        mb.bind(path)
+        for t in (9, 10, 11):
+            mb.post(_msg(f"t{t}", t))
+        # A save of turn 10 was loaded: the store drops turn 10 and later.
+        drop_turns_from(path, 10)
+        mb.bind(path, reload=True)
+        assert [m.text for m in mb.all_messages()] == ["t9"]
+
+    def test_switching_game_replaces_messages(self, path, tmp_path):
+        mb = MessageMailbox()
+        mb.bind(path)
+        mb.post(_msg("game 1", 10))
+        other = tmp_path / "game_def.json"
+        mb.bind(other)
+        assert mb.all_messages() == []
+        mb.bind(path)
+        assert [m.text for m in mb.all_messages()] == ["game 1"]
+
+    def test_unreadable_file_stays_unbound_and_untouched(self, path, caplog):
+        path.write_text("{not json", encoding="utf-8")
+        mb = MessageMailbox()
+        mb.bind(path)
+        assert mb.path is None
+        mb.post(_msg("a", 10))
+        assert path.read_text(encoding="utf-8") == "{not json"
+        assert "could not read" in caplog.text
+
+    def test_bad_stored_message_is_skipped(self, path, caplog):
+        path.write_text(
+            json.dumps({"turns": {"5": {"messages": [
+                {"from_player": 1, "to_player": 0, "text": "ok", "turn": 5},
+                {"from_player": "1", "text": "bad"},
+                "not a message",
+            ]}}}),
+            encoding="utf-8",
+        )
+        mb = MessageMailbox()
+        mb.bind(path)
+        assert [m.text for m in mb.all_messages()] == ["ok"]
+        assert "skipping stored message" in caplog.text
+
+    def test_reply_routing_rebuilt_from_stored_messages(self, path):
+        mb = MessageMailbox()
+        mb.bind(path)
+        mb.post(_msg("from 1", 9, frm=1, to=0, direction="out"))
+        mb.post(_msg("from 2", 10, frm=2, to=0, direction="out"))
+        restarted = MessageMailbox()
+        restarted.bind(path)
+        assert restarted.last_inbound_sender(0) == 2
+
+
+# ---------------------------------------------------------------------------
+# Server: attaching the game store (start and save load)
+# ---------------------------------------------------------------------------
+
+
+class _Game:
+    """Stand-in GameState answering the game store location."""
+
+    def __init__(self, path, turn, error=None):
+        self.path, self.turn, self.error = path, turn, error
+
+    async def get_store_location(self):
+        if self.error is not None:
+            raise self.error
+        return self.path, self.turn
+
+
+class TestAttachGameStore:
+    def _stored(self, path, turns=(8, 9, 10)):
+        mb = MessageMailbox()
+        mb.bind(path)
+        for t in turns:
+            mb.post(_msg(f"t{t}", t))
+
+    def _attach(self, game, mb, after_load):
+        from civ_mcp import server
+
+        asyncio.run(server._attach_game_store(game, mb, after_load=after_load))
+
+    def test_server_start_keeps_current_turn(self, path):
+        self._stored(path)
+        mb = MessageMailbox()
+        self._attach(_Game(path, 9), mb, after_load=False)
+        assert mb.path == path
+        assert [m.text for m in mb.all_messages()] == ["t8", "t9"]
+        assert sorted(load_store(path).turns) == [8, 9]
+
+    def test_save_load_drops_loaded_turn(self, path):
+        self._stored(path)
+        mb = MessageMailbox()
+        mb.bind(path)
+        self._attach(_Game(path, 9), mb, after_load=True)
+        assert [m.text for m in mb.all_messages()] == ["t8"]
+        assert sorted(load_store(path).turns) == [8]
+
+    def test_unreadable_game_key_is_logged(self, path, caplog):
+        mb = MessageMailbox()
+        self._attach(_Game(path, 9, RuntimeError("no game")), mb, after_load=True)
+        assert mb.path is None
+        assert "could not read the game key" in caplog.text
 
 
 # ---------------------------------------------------------------------------

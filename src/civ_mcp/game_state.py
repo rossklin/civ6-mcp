@@ -19,9 +19,9 @@ from civ_mcp import lua as lq
 from civ_mcp.connection import GameConnection
 from pathlib import Path
 
-from civ_mcp import diary
+from civ_mcp import diary, game_store
 from civ_mcp.lua._helpers import load_lua_template
-from civ_mcp.lua.diary import build_diary_key_query, new_game_id, parse_diary_key
+from civ_mcp.lua.game_key import build_game_key_query, new_game_id, parse_game_key
 from civ_mcp.lua.diplomacy import (
     RESPONSEABLE_DIPLO_ACTIONS,
     build_diplo_adoption_check,
@@ -99,12 +99,6 @@ class GameState:
         # files entries under it, so a diary written after end_turn (even
         # once the next turn has begun) belongs to the turn just played.
         self._agent_turn: int | None = None
-        # Set when a save is loaded: the diary entry for the loaded turn may
-        # have been written in the abandoned game, so the first update_diary
-        # after the load replaces it instead of merging into it. False on a
-        # new GameState: after a server restart the game is usually the same
-        # one, and an entry written earlier in the turn is still valid.
-        self._diary_replace_turn_entry: bool = False
         self._end_turn_blocked: bool = False  # last end_turn hit a blocker (diplo/WC)
         self._pending_end_turn: bool = False  # ACTION_ENDTURN already in flight
         self._pending_end_turn_from: int | None = (
@@ -170,8 +164,6 @@ class GameState:
         # end_turn would report as a wrong save.
         self._high_water_turn = 0
         self._agent_turn = None
-        # Not a return to the fresh value: see _diary_replace_turn_entry.
-        self._diary_replace_turn_entry = True
         # Diplomatic-state watch: a civ this seat had met, or a war it was
         # in, may be undone. The next query adopts the loaded state silently.
         self._diplo_state_watch = {}
@@ -215,26 +207,25 @@ class GameState:
                 return self._game_identity
         return ("unknown", 0)
 
-    async def get_diary_location(self) -> tuple[Path, int]:
-        """Return (diary file, current game turn) for this seat's civ.
+    async def get_store_location(self) -> tuple[Path, int]:
+        """Return (game store file, current game turn).
 
-        The file name includes a game id stored in the game itself (see
-        lua/diary_key.lua). A game without one gets a new id here; it is
+        The file name is a game id stored in the game itself (see
+        lua/game_key.lua). A game without one gets a new id here; it is
         written to disk with the game's next save.
         """
-        civ_type, seed = await self.get_game_identity()
+        lines = await self.conn.execute_read(build_game_key_query(new_game_id()))
+        key = parse_game_key(lines)
+        if key.created:
+            log.info("Stored new game id %s in the game", key.game_id)
+        return game_store.store_path(key.game_id), key.turn
+
+    async def get_civ_name(self) -> str:
+        """This seat's civ, as the key of its diary (e.g. ``maya``)."""
+        civ_type, _seed = await self.get_game_identity()
         if civ_type == "unknown":
             raise RuntimeError("could not read the game identity")
-        lines = await self.conn.execute_read(build_diary_key_query(new_game_id()))
-        key = parse_diary_key(lines)
-        if key.created:
-            log.info(
-                "Stored new diary game id %s in the game (%s, seed %s)",
-                key.game_id,
-                civ_type,
-                seed,
-            )
-        return diary.diary_path(civ_type, seed, key.game_id), key.turn
+        return civ_type
 
     # ------------------------------------------------------------------
     # Query methods
@@ -2204,8 +2195,11 @@ Each shows the adjacency bonus the Detailed Map Tacks mod calculates for it, cou
         # Append the diary as of this game turn: entries from later turns
         # (left over from before an earlier save was loaded) are not shown.
         try:
-            path, game_turn = await self.get_diary_location()
-            plans = diary.plans_for_turn(diary.load_entries(path), game_turn)
+            path, game_turn = await self.get_store_location()
+            civ = await self.get_civ_name()
+            plans = diary.plans_for_turn(
+                game_store.load_store(path), civ, game_turn
+            )
             ntp = plans.get("next_turn_plan", "").strip()
             ltp = plans.get("long_term_plans", "").strip()
             notes = plans.get("notes", "").strip()

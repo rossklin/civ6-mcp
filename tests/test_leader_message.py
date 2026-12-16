@@ -280,6 +280,28 @@ class TestSendMessageToHuman:
         assert mb.unnotified_senders(0) == [1]
         assert [m.text for m in mb.unpresented_from(0, 1)] == ["hi"]
 
+    def test_message_is_stored_under_the_game_turn(self, tmp_path):
+        from civ_mcp.game_store import load_store
+
+        path = tmp_path / "game_abc.json"
+        mb = MessageMailbox()
+        mb.bind(path)
+        self._send(mb, {"other_player_id": 2, "text": FreeText("hi")})
+        stored = load_store(path).turns[85]["messages"]  # _Conn's turn
+        assert [m["text"] for m in stored] == ["hi"]
+
+    def test_unreadable_turn_files_nothing(self):
+        class _NoTurnConn(_Conn):
+            async def execute_read(self, lua, perspective=True):
+                return ["---END---"]
+
+        mb = MessageMailbox()
+        result = self._send(
+            mb, {"other_player_id": 0, "text": FreeText("hi")}, _NoTurnConn()
+        )
+        assert result.startswith("Error: could not read the game")
+        assert mb.message_count == 0
+
     def test_message_to_agent_does_not(self):
         mb = MessageMailbox()
         self._send(mb, {"other_player_id": 2, "text": FreeText("hi")})

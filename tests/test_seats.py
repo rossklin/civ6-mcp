@@ -103,8 +103,6 @@ class TestResetAfterSaveLoad:
         kept = {
             "_game_identity": ("zulu", 42),
             "_local_player_id": 1,
-            # A load arms the diary's replace-on-first-write.
-            "_diary_replace_turn_entry": True,
         }
         for name, value in vars(gs).items():
             assert value == kept.get(name, fresh[name]), name

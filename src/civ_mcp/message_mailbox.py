@@ -9,15 +9,26 @@ the ``send_message`` action and read via the ``=== MESSAGES ===`` section of
 No mod is required — the chat shim wraps ``Network.SendChat`` in the ChatPanel
 state, and inbound display calls the global ``OnChat`` in the same state.  See
 ``docs/managed-player-messaging.md`` for the full design.
+
+The messages are kept in the game store (game_store.py), each under the turn
+it was sent in: ``turns[turn]["messages"]``. :meth:`MessageMailbox.bind`
+loads them for the current game, and every change is written back. A
+message sent in the current turn is visible at once; the game store drops
+those of a game that was reloaded to an earlier save.
 """
 
 from __future__ import annotations
 
 import logging
 import uuid
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, fields
+from pathlib import Path
+
+from civ_mcp.game_store import load_store, save_store
 
 log = logging.getLogger(__name__)
+
+PART = "messages"
 
 
 @dataclass
@@ -40,22 +51,142 @@ class Message:
     animation: str = ""
 
 
+_MESSAGE_FIELDS = {f.name: f.type for f in fields(Message)}
+_FIELD_TYPES = {"str": str, "int": int, "bool": bool}
+
+
+def _message_from_dict(data: object) -> Message | None:
+    """A stored message, or None (logged) if it is not a valid one."""
+    if not isinstance(data, dict):
+        log.warning("MsgMailbox: skipping stored message, not an object: %r", data)
+        return None
+    kwargs = {}
+    for name, type_name in _MESSAGE_FIELDS.items():
+        if name not in data:
+            continue
+        value = data[name]
+        expected = _FIELD_TYPES[type_name]
+        # bool is an int subclass, so check it exactly.
+        if type(value) is not expected:
+            log.warning(
+                "MsgMailbox: skipping stored message, %s is %r: %r",
+                name,
+                value,
+                data,
+            )
+            return None
+        kwargs[name] = value
+    return Message(**kwargs)
+
+
 class MessageMailbox:
     """Ordered chat log keyed by ``message_id``.
 
     Lives on the shared :class:`AppContext` alongside :class:`DealMailbox` —
     messages span seats (human <-> agent, agent <-> agent).
+
+    Unbound, it keeps messages in memory only. :meth:`bind` ties it to the
+    store file of the current game.
     """
 
-    def __init__(self, history_cap: int = 200) -> None:
+    def __init__(self) -> None:
         self._messages: list[Message] = []
         self._by_id: dict[str, Message] = {}
-        self._history_cap = history_cap
+        # The store file the messages are kept in, None until bound.
+        self._path: Path | None = None
         # Last managed civ that messaged each human player, for reply routing.
         # The native chat pulldown cannot target managed civs (they are AI to
         # the engine), so the human's reply routes to whoever last messaged
         # them unless they address a leader by name.
         self._last_inbound_sender: dict[int, int] = {}
+
+    # ------------------------------------------------------------------
+    # Persistence
+    # ------------------------------------------------------------------
+
+    @property
+    def path(self) -> Path | None:
+        """The store file the messages are kept in, or None if unbound."""
+        return self._path
+
+    def bind(self, path: Path, reload: bool = False) -> None:
+        """Keep the messages in the store file ``path`` from now on.
+
+        Binding to another file (another game, or the first bind) loads that
+        game's messages. Messages posted while unbound are kept and written
+        to the file. With ``reload`` the file is read again even when it is
+        the bound one (a save was loaded and the file was pruned).
+
+        Pruning the turns of an abandoned game is not done here: the server
+        prunes the store before binding (server._attach_game_store).
+        """
+        if path == self._path and not reload:
+            return
+        try:
+            store = load_store(path)
+        except Exception:
+            log.warning(
+                "MsgMailbox: could not read %s, messages stay in memory only",
+                path,
+                exc_info=True,
+            )
+            return
+        loaded: list[Message] = []
+        for t in store.sorted_turns():
+            stored = store.turns[t].get(PART, [])
+            if not isinstance(stored, list):
+                log.warning(
+                    "MsgMailbox %s: messages of turn %s are not a list",
+                    path.name,
+                    t,
+                )
+                continue
+            for data in stored:
+                msg = _message_from_dict(data)
+                if msg is not None:
+                    loaded.append(msg)
+        unsaved = self._messages if self._path is None else []
+        if self._path is not None and path != self._path:
+            log.info(
+                "MsgMailbox: game changed, %s -> %s", self._path.name, path.name
+            )
+        self._path = path
+        self._set_messages(loaded + unsaved)
+        log.info(
+            "MsgMailbox: bound to %s, %d stored message(s), %d unsaved",
+            path.name,
+            len(loaded),
+            len(unsaved),
+        )
+        if unsaved:
+            self._persist()
+
+    def _set_messages(self, msgs: list[Message]) -> None:
+        """Replace the messages and rebuild what is derived from them."""
+        self._messages = list(msgs)
+        self._by_id = {m.message_id: m for m in self._messages}
+        # Reply routing: the last civ that sent each player a message. This
+        # approximates the bookkeeping done while the server ran, which also
+        # counts a message shown on the leader screen.
+        self._last_inbound_sender = {}
+        for m in self._messages:
+            self._last_inbound_sender[m.to_player] = m.from_player
+
+    def _persist(self) -> None:
+        """Write the messages to the bound store file, if any."""
+        if self._path is None:
+            return
+        try:
+            store = load_store(self._path)
+            for turn_data in store.turns.values():
+                turn_data.pop(PART, None)
+            for m in self._messages:
+                store.turn(m.turn).setdefault(PART, []).append(asdict(m))
+            save_store(self._path, store)
+        except Exception:
+            log.warning(
+                "MsgMailbox: failed to write messages to %s", self._path, exc_info=True
+            )
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -67,10 +198,6 @@ class MessageMailbox:
             msg.message_id = uuid.uuid4().hex[:12]
         self._messages.append(msg)
         self._by_id[msg.message_id] = msg
-        # Bound memory: drop oldest beyond the cap.
-        while len(self._messages) > self._history_cap:
-            old = self._messages.pop(0)
-            self._by_id.pop(old.message_id, None)
         if msg.direction == "in":
             self._last_inbound_sender[msg.to_player] = msg.from_player
         log.info(
@@ -80,6 +207,7 @@ class MessageMailbox:
             msg.message_id,
             msg.text[:80],
         )
+        self._persist()
         return msg.message_id
 
     # ------------------------------------------------------------------
@@ -126,6 +254,7 @@ class MessageMailbox:
         for m in self._messages:
             if m.to_player == to_player and m.from_player == from_player:
                 m.notified = True
+        self._persist()
 
     def unpresented_from(self, to_player: int, from_player: int) -> list[Message]:
         """Messages from *from_player* to *to_player* not yet shown on the
@@ -138,19 +267,19 @@ class MessageMailbox:
             and not m.presented
         ]
 
-    @staticmethod
-    def mark_presented(msgs: list[Message]) -> None:
+    def mark_presented(self, msgs: list[Message]) -> None:
         """Record that *msgs* were shown on the leader screen."""
         for m in msgs:
             m.presented = True
             m.notified = True
+        self._persist()
 
-    @staticmethod
-    def reset_notified(msgs: list[Message]) -> None:
+    def reset_notified(self, msgs: list[Message]) -> None:
         """Make *msgs* due for a new notification (the leader screen could
         not be opened for them)."""
         for m in msgs:
             m.notified = False
+        self._persist()
 
     def all_messages(self) -> list[Message]:
         return list(self._messages)
