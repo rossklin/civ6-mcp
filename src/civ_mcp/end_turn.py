@@ -8,8 +8,8 @@ from typing import TYPE_CHECKING
 
 from civ_mcp import handoff, lua as lq
 from civ_mcp.connection import LuaError
+from civ_mcp.crash_dialogs import detect_crash_dialogs
 from civ_mcp.effect_feed import collect_effects
-from civ_mcp.game_lifecycle import cleanup_old_autosaves, save_game
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -822,93 +822,6 @@ def _growth_alerts(cities: Iterable[lq.CitySnapshot]) -> list[lq.TurnEvent]:
     return events
 
 
-def _check_save_scumming(gs: GameState) -> tuple[list[lq.TurnEvent], bool]:
-    """Detect save-scumming patterns from recent save load history.
-
-    Benchmark runs should play forward — save loads are only legitimate for
-    recovering from engine hangs or loading the initial scenario. Repeated
-    loads across different turns indicate the agent is rolling back to retry
-    unfavorable outcomes.
-
-    Thresholds (tuned against Opus T326 legitimate deadlock debugging and
-    Gemini's 19-load scumming run):
-      - MINOR warn: 3+ loads across 3+ distinct turns (span >= 10)
-      - STRONG warn: 5+ loads across 5+ distinct turns (span >= 20)
-      - HARD STOP: 8+ loads across 8+ distinct turns (span >= 30)
-
-    The "distinct turns" signal is critical — 25 loads all at T326 is a
-    deadlock, 25 loads spread across T100-T300 is scumming.
-
-    Returns (events, hard_stop).
-    """
-    events: list[lq.TurnEvent] = []
-    history = gs._save_load_history
-
-    if len(history) < 3:
-        return events, False
-
-    # Only consider in-play loads (high water turn > 0)
-    play_loads = [(ts, turn, name) for ts, turn, name in history if turn > 0]
-    if len(play_loads) < 3:
-        return events, False
-
-    n_loads = len(play_loads)
-    distinct_turns = sorted({turn for _, turn, _ in play_loads})
-    n_distinct = len(distinct_turns)
-    span = distinct_turns[-1] - distinct_turns[0] if distinct_turns else 0
-
-    # Hard stop — abort the run
-    if n_loads >= 8 and n_distinct >= 8 and span >= 30:
-        events.append(
-            lq.TurnEvent(
-                priority=1,
-                category="abuse",
-                message=(
-                    f"!!! RUN ABORTED — save scumming threshold exceeded. "
-                    f"{n_loads} save loads across {n_distinct} distinct turns "
-                    f"(span {span}). Benchmark runs must play forward from a "
-                    f"single starting save. Repeated save loads to retry "
-                    f"turns are considered cheating and invalidate the run. "
-                    f"No further actions will be processed."
-                ),
-            )
-        )
-        return events, True
-
-    # Strong warning
-    if n_loads >= 5 and n_distinct >= 5 and span >= 20:
-        events.append(
-            lq.TurnEvent(
-                priority=1,
-                category="abuse",
-                message=(
-                    f"SAVE SCUMMING CRITICAL: {n_loads} save loads across "
-                    f"{n_distinct} distinct turns (span {span}). STOP loading "
-                    f"saves — this is a benchmark run. Play forward from the "
-                    f"current state. The next load will abort the run."
-                ),
-            )
-        )
-        return events, False
-
-    # Soft warning
-    if n_loads >= 3 and n_distinct >= 3 and span >= 10:
-        events.append(
-            lq.TurnEvent(
-                priority=2,
-                category="abuse",
-                message=(
-                    f"SAVE SCUMMING WARNING: {n_loads} save loads across "
-                    f"{n_distinct} different turns. Benchmark runs must play "
-                    f"forward — save loads are only for recovering from engine "
-                    f"hangs. Continuing to reload will result in disqualification."
-                ),
-            )
-        )
-
-    return events, False
-
-
 # Start of the message returned when blockers stop the turn ending.  server.py
 # checks for it to tell a refusal from a turn report.
 BLOCKERS_PREFIX = "Turn NOT ended"
@@ -1010,11 +923,9 @@ async def execute_end_turn(
     # the human's to read — never auto-dismissed — so abort with a
     # warning instead of advancing the turn.
     try:
-        from civ_mcp.game_launcher import detect_crash_dialogs
-
         crash_dialogs = await detect_crash_dialogs()
     except Exception:
-        log.debug("Crash-dialog detection failed", exc_info=True)
+        log.warning("Crash-dialog detection failed", exc_info=True)
         crash_dialogs = []
     if crash_dialogs:
         return (
@@ -1942,15 +1853,11 @@ async def execute_end_turn(
                 return f"End turn blocked (turn {turn_after or turn_before}): {'; '.join(details)}"
             # No blockers, no diplomacy, no game over — true AI turn hang.
             # Return the structured HANG: prefix: server.py turns it into a
-            # message for the agent (nothing is restarted automatically) and
-            # telemetry counts it.
+            # message for the agent.
             turn_num = turn_after or turn_before
             if turn_num is not None:
-                from .autosave import get_autosave_for_turn
-
-                hang_save = get_autosave_for_turn(turn_num)
                 return (
-                    f"HANG:{turn_num}:{hang_save}|"
+                    f"HANG:{turn_num}|"
                     f"End turn requested (turn is still {turn_num}). "
                     f"AI turn processing appears stuck."
                 )
@@ -1971,26 +1878,6 @@ async def execute_end_turn(
         gs._pending_end_turn = False
         gs._pending_end_turn_from = None
         raise
-
-    # Turn regression detection — catch accidental wrong-save loads
-    if turn_after is not None and gs._high_water_turn > 0:
-        if turn_after < gs._high_water_turn - 1:
-            from .autosave import get_autosave_for_turn
-
-            latest_autosave = get_autosave_for_turn(gs._high_water_turn)
-            log.warning(
-                "Turn regressed from %d to %d — possible wrong save loaded",
-                gs._high_water_turn,
-                turn_after,
-            )
-            return (
-                f"CRITICAL: Turn regressed from {gs._high_water_turn} to {turn_after}. "
-                f"You may have loaded the wrong save file. "
-                f"Your most recent MCP autosave is {latest_autosave}. "
-                f'Use load_game_save("{latest_autosave}") to recover.'
-            )
-    if turn_after is not None:
-        gs._high_water_turn = max(gs._high_water_turn, turn_after)
 
     # Seated (handoff) mode: the agent has handed the human slot on, but the
     # round is not over — the human and the other agents still have to play,
@@ -2061,25 +1948,6 @@ async def build_post_turn_report(
         gs._last_snapshot = snap_after
     except Exception:
         log.warning("Post-turn snapshot failed — events will be limited", exc_info=True)
-
-    # MCP per-turn autosave — fire-and-forget after successful turn advance.
-    # On Linux (Aspyr port), Network.SaveGame silently fails for custom names.
-    # We rely on the game's own AutoSave_NNNN instead.
-    # In handoff mode several seats report inside the same game turn, so the
-    # save is written once per turn rather than once per report.
-    from .autosave import saves_work_on_this_platform
-
-    if (
-        turn_after is not None
-        and saves_work_on_this_platform()
-        and gs.conn.last_autosave_turn != turn_after
-    ):
-        try:
-            await save_game(gs.conn, f"0_MCP_{turn_after:04d}")
-            gs.conn.last_autosave_turn = turn_after
-            cleanup_old_autosaves(keep=8)
-        except Exception:
-            log.warning("MCP autosave failed for T%s", turn_after, exc_info=True)
 
     events: list[lq.TurnEvent] = []
     if snap_before and snap_after:

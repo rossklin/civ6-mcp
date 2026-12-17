@@ -22,7 +22,6 @@ def _stub_seat(player_id: int, label: str = "") -> Seat:
         game=types.SimpleNamespace(conn=object()),
         logger=types.SimpleNamespace(),
         spatial=types.SimpleNamespace(),
-        map_capture=types.SimpleNamespace(),
         label=label,
     )
 
@@ -54,7 +53,6 @@ class TestResetAfterSaveLoad:
             game=GameState(object()),
             logger=types.SimpleNamespace(),
             spatial=types.SimpleNamespace(),
-            map_capture=types.SimpleNamespace(),
         )
 
     def test_seat_keeps_its_claim_and_drops_report_and_timer(self):
@@ -87,7 +85,6 @@ class TestResetAfterSaveLoad:
         gs._pending_end_turn = True
         gs._pending_end_turn_from = 33
         gs._last_game_over = object()
-        gs._high_water_turn = 33
         gs._agent_turn = 33
         gs._diplo_state_watch = {0: "DENOUNCED"}
         gs._diplo_watch_seeded = True
@@ -266,7 +263,6 @@ def _ctx(registry: SeatRegistry, cfg: HandoffConfig, claims: int | None = None):
         game=registry.default.game,
         keeper=None,
         camera=None,
-        watchdog=None,
     )
     ctx = types.SimpleNamespace(
         request_context=types.SimpleNamespace(lifespan_context=app),
@@ -416,17 +412,6 @@ class TestTurnGate:
         for tool in ("execute_commands", "end_turn"):
             assert _gate(ctx, tool) is None
 
-    def test_game_reloading_tools_always_refused(self, monkeypatch):
-        """These would throw away the human's session and every other agent's
-        progress, so they are refused even on the agent's own turn."""
-        self._armed(monkeypatch, local_player=1)
-        reg = _registry()
-        ctx = _ctx(reg, self.cfg, claims=1)
-        for tool in ("load_game_save", "load_save", "restart_and_load", "kill_game"):
-            msg = _gate(ctx, tool)
-            assert msg is not None
-            assert "disabled in a shared" in msg
-
     def test_run_lua_is_exempt_from_the_gate(self, monkeypatch):
         """run_lua is a debug tool that only exists when the operator sets
         CIV_MCP_ENABLE_LUA; once enabled it works off the clock, in every
@@ -473,7 +458,7 @@ _TOKENLESS_TOOLS = {
     "get_seats",
     "claim_seat",
     "run_lua",
-} | server._HANDOFF_FORBIDDEN
+}
 
 
 def _call_tool(name, ctx, **arguments):
@@ -595,43 +580,3 @@ class TestSharedLifespan:
         asyncio.run(scenario())
         assert len(opened) == 2
         assert len(closed) == 2
-
-
-# ---------------------------------------------------------------------------
-# Web dashboard startup
-# ---------------------------------------------------------------------------
-
-
-class TestWebApiIsNonFatal:
-    """uvicorn calls sys.exit(1) when it cannot bind. SystemExit is a
-    BaseException, so an uncaught one in this background task takes the whole
-    MCP server down with it — which is what happened when a second civ-mcp
-    process clashed on port 8000."""
-
-    def test_bind_failure_does_not_propagate(self):
-        class Exiting:
-            async def serve(self):
-                raise SystemExit(1)
-
-        asyncio.run(server._serve_web_api(Exiting(), 8000))
-
-    def test_other_errors_do_not_propagate(self):
-        class Broken:
-            async def serve(self):
-                raise OSError("boom")
-
-        asyncio.run(server._serve_web_api(Broken(), 8000))
-
-    def test_cancellation_still_propagates(self):
-        class Cancelled:
-            async def serve(self):
-                raise asyncio.CancelledError
-
-        async def scenario():
-            try:
-                await server._serve_web_api(Cancelled(), 8000)
-            except asyncio.CancelledError:
-                return True
-            return False
-
-        assert asyncio.run(scenario())

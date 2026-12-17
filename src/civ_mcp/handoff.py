@@ -776,12 +776,8 @@ async def wait_for_turn(
         await asyncio.sleep(poll_interval)
         own = await try_ownership(gs.conn)
 
-    # On the clock. A new game turn resets the per-turn advisor budget, which
-    # execute_end_turn cannot do for a seat (the turn counter does not move
-    # when a seat ends its turn mid-round).
-    if own.turn is not None and own.turn > gs._high_water_turn:
-        gs._high_water_turn = own.turn
-    # The agent now plays this turn: diary updates are filed under it.
+    # On the clock. The agent now plays this turn: diary updates are filed
+    # under it.
     if own.turn is not None:
         gs._agent_turn = own.turn
 

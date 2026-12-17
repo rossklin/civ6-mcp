@@ -20,12 +20,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, AsyncIterator, Awaitable, Callable, Optional
 
-import uvicorn
 from pydantic import Field
 import mcp.types as mcp_types
 from mcp.server.fastmcp import Context, FastMCP
 
-from civ_mcp import game_launcher, handoff, heartbeat, seats as seats_mod
+from civ_mcp import handoff, seats as seats_mod
 from civ_mcp.diary import record_entry
 from civ_mcp.game_store import (
     drop_turns_after,
@@ -33,7 +32,6 @@ from civ_mcp.game_store import (
     load_store,
     save_store,
 )
-from civ_mcp.game_over_watchdog import GameOverWatchdog
 from civ_mcp import narrate as nr
 from civ_mcp.connection import GameConnection, LuaError
 from civ_mcp.game_state import GameState
@@ -45,7 +43,6 @@ from civ_mcp.lua.units import (
     build_pathing_estimate_query,
     parse_combat_estimate,
 )
-from civ_mcp.map_capture import MapCapture
 from civ_mcp.command_executor import (
     ParamError as _ParamError,
     execute_commands as _execute_commands,
@@ -54,12 +51,7 @@ from civ_mcp.command_executor import (
 from civ_mcp.seats import Seat, SeatRegistry
 from civ_mcp.spatial import SpatialTracker
 from civ_mcp.spectator import CameraController, PopupWatcher
-from civ_mcp.telemetry import (
-    AlertSink,
-    CloudSink,
-    LocalSink,
-    TelemetryEmitter,
-)
+from civ_mcp.telemetry import TelemetryEmitter
 from civ_mcp.deal_mailbox import DealMailbox, PendingProposal, SerializedDealItem
 from civ_mcp.diplo_mailbox import DiploMailbox, PendingDiploProposal
 from civ_mcp.message_mailbox import Message, MessageMailbox
@@ -70,7 +62,6 @@ from civ_mcp.lua.diplomacy import (
     SESSION_STRING_TO_ACTION,
     log_deal_duration_warnings,
 )
-from civ_mcp.web_api import create_app
 
 log = logging.getLogger(__name__)
 
@@ -86,8 +77,6 @@ class AppContext:
     camera: CameraController
     popup_watcher: PopupWatcher
     spatial: SpatialTracker
-    map_capture: MapCapture
-    watchdog: GameOverWatchdog
     # Human-vs-agent handoff. In classic single-agent mode `seats` is an empty
     # registry whose default seat wraps the fields above, so every accessor
     # resolves exactly as before.
@@ -105,272 +94,16 @@ class AppContext:
     message_mailbox: MessageMailbox | None = None
 
 
-async def _auto_boot(conn: GameConnection, save_name: str) -> None:
-    """Launch game and load a save before MCP tools become available.
-
-    Called during lifespan when CIV_MCP_SAVE_FILE is set (eval mode).
-    Blocks until the game is loaded and ready for play.
-    """
-    import glob
-
-    from civ_mcp.game_lifecycle import load_game_save
-
-    # 0. Clear stale MCP autosaves. These are the saves that the main
-    # menu's "Continue Game" button would load. If a previous run
-    # crashed at T197, "Continue Game" resumes T197 instead of loading
-    # the scenario save. Clearing them makes "Continue Game" harmless
-    # (it would load the scenario save or nothing).
-    # This does NOT break --resume-save which loads by name via Lua.
-    stale = glob.glob(os.path.join(game_launcher.SINGLE_SAVE_DIR, "0_MCP_*.Civ6Save"))
-    if stale:
-        for f in stale:
-            try:
-                os.remove(f)
-            except OSError:
-                pass
-        log.info("Auto-boot: cleared %d stale MCP autosave(s)", len(stale))
-
-    # 1. Launch game (or reuse if already running).
-    # The eval runner's ensure_game_ready() typically launches the game
-    # before the MCP server starts. _launch_game_sync() detects an
-    # already-running game and returns immediately, avoiding a wasteful
-    # kill + relaunch cycle through the Aspyr launcher.
-    # The step-5 verification below catches wrong-save scenarios as a
-    # safety net (the Lua load path fails when mid-session, not from
-    # main menu).
-    heartbeat.write("launching")
-    log.info("Auto-boot: launching game...")
-    result = await asyncio.to_thread(game_launcher._launch_game_sync)
-    log.info("Auto-boot: launch result: %s", result)
-
-    # 2. Connect to FireTuner (retry — game takes time to start)
-    for attempt in range(90):
-        try:
-            await conn.connect()
-            log.info("Auto-boot: connected to FireTuner")
-            heartbeat.write("connecting")
-            break
-        except ConnectionError:
-            if attempt % 10 == 0:
-                log.info("Auto-boot: waiting for FireTuner... (%ds)", attempt)
-            await asyncio.sleep(1)
-    else:
-        log.error("Auto-boot: could not connect to FireTuner after 90s")
-        heartbeat.write("error")
-        return
-
-    # 2b. Verify Lua states exist (port can open before game initialises).
-    # A hung splash screen ("Loading, Please Wait...") has port open but
-    # GameCore never appears. Skip this check — the main menu legitimately
-    # has no GameCore on any platform; it only appears after a save is
-    # loaded (step 3). The splash hang detection was causing false kills
-    # when autosaves were cleaned (game stays at main menu, no GameCore).
-    if conn.gamecore_index is None and False:  # disabled — see comment above
-        log.warning(
-            "Auto-boot: FireTuner connected but GameCore not found "
-            "— game may be hung at splash screen"
-        )
-        for retry in range(30):
-            await asyncio.sleep(2)
-            try:
-                await conn.reconnect()
-                if conn.gamecore_index is not None:
-                    log.info("Auto-boot: GameCore found after %ds", (retry + 1) * 2)
-                    break
-            except ConnectionError:
-                pass
-        else:
-            log.error("Auto-boot: GameCore never appeared — killing hung game")
-            heartbeat.write("error")
-            await asyncio.to_thread(game_launcher._kill_game_sync)
-            await asyncio.sleep(5)
-            result = await asyncio.to_thread(game_launcher._launch_game_sync)
-            log.info("Auto-boot: relaunched after hung splash: %s", result)
-            for attempt in range(90):
-                try:
-                    await conn.connect()
-                    if conn.gamecore_index is not None:
-                        log.info("Auto-boot: GameCore found on relaunch")
-                        break
-                except ConnectionError:
-                    pass
-                await asyncio.sleep(1)
-            if conn.gamecore_index is None:
-                log.error("Auto-boot: relaunch also failed — giving up")
-                heartbeat.write("error")
-                return
-
-    # 3. Load save (Lua on Windows/macOS, OCR menu nav on Linux)
-    log.info("Auto-boot: loading save '%s'...", save_name)
-    result = await load_game_save(conn, save_name)
-    log.info("Auto-boot: load result: %s", result)
-    heartbeat.write("loading")
-
-    # 4. Wait for save to load, click through leader intro, then reconnect.
-    # The CONTINUE GAME button on the leader screen has low-contrast
-    # teal-on-teal text that OCR often misses — fall back to positional
-    # click grid if OCR fails. Verify the click actually worked by
-    # checking for Lua states (only available once in-game, not on leader
-    # screen).
-    log.info("Auto-boot: waiting 15s for save to load...")
-    await asyncio.sleep(15)
-    clicked = await asyncio.to_thread(
-        lambda: game_launcher._click_text("CONTINUE", timeout=105, post_delay=1),
-    )
-    if clicked:
-        log.info("Auto-boot: clicked CONTINUE GAME via OCR")
-    else:
-        log.warning("Auto-boot: OCR missed CONTINUE — using positional click grid")
-        await asyncio.to_thread(game_launcher._click_continue_positional)
-
-    # Verify the click worked — Lua states only appear once past the
-    # leader screen into gameplay. Retry positional click if needed.
-    await asyncio.sleep(3)
-    game_ready = False
-    for attempt in range(45):
-        try:
-            await conn.reconnect()
-            if conn.gamecore_index is not None:
-                log.info("Auto-boot: game ready (GameCore=%s)", conn.gamecore_index)
-                heartbeat.write("playing")  # turn unknown until first end_turn
-                game_ready = True
-                break
-        except ConnectionError:
-            pass
-        # Retry positional click every 10s in case the first click missed
-        if attempt > 0 and attempt % 10 == 0:
-            heartbeat.write("loading")  # keep heartbeat fresh during retry
-            if not clicked:
-                log.info("Auto-boot: retrying positional click (attempt %d)", attempt)
-                await asyncio.to_thread(game_launcher._click_continue_positional)
-        await asyncio.sleep(1)
-    if not game_ready:
-        log.warning("Auto-boot: save may not have loaded — GameCore not found")
-        heartbeat.write("error")
-        return
-
-    # 5. Verify correct save loaded. If the wrong save loaded (e.g.
-    # main-menu "Continue Game" loaded a stale autosave instead of the
-    # scenario save), reload the correct one via Lua — no OCR needed.
-    try:
-        verify = await conn.execute_read(
-            "local t = Game.GetCurrentGameTurn(); "
-            'print("VERIFY|" .. t); '
-            'print("---END---")'
-        )
-        for line in verify:
-            if line.startswith("VERIFY|"):
-                turn = int(line.split("|")[1])
-                if turn > 5:
-                    log.error(
-                        "Auto-boot: loaded T%d but expected T1 — wrong save! "
-                        "Reloading '%s' via Lua",
-                        turn,
-                        save_name,
-                    )
-                    # Retry via Lua (Network.LoadGame) — bypasses OCR entirely
-                    result = await load_game_save(conn, save_name)
-                    log.info("Auto-boot: Lua reload result: %s", result)
-                    await asyncio.sleep(15)
-                    # Click CONTINUE again for the leader screen
-                    await asyncio.to_thread(game_launcher._click_continue_positional)
-                    await asyncio.sleep(5)
-                    for retry in range(30):
-                        try:
-                            await conn.reconnect()
-                            if conn.gamecore_index is not None:
-                                break
-                        except ConnectionError:
-                            pass
-                        await asyncio.sleep(1)
-                    # Verify again
-                    try:
-                        verify2 = await conn.execute_read(
-                            "local t = Game.GetCurrentGameTurn(); "
-                            'print("VERIFY|" .. t); '
-                            'print("---END---")'
-                        )
-                        for line2 in verify2:
-                            if line2.startswith("VERIFY|"):
-                                t2 = int(line2.split("|")[1])
-                                if t2 > 5:
-                                    log.error(
-                                        "Auto-boot: Lua reload also loaded T%d "
-                                        "— falling back to kill + OCR",
-                                        t2,
-                                    )
-                                    await game_launcher.kill_game()
-                                    r = await asyncio.to_thread(
-                                        game_launcher._launch_game_sync
-                                    )
-                                    log.info("Auto-boot: relaunch: %s", r)
-                                    r = await asyncio.to_thread(
-                                        game_launcher._navigate_to_save_sync,
-                                        save_name,
-                                        None,
-                                    )
-                                    log.info("Auto-boot: OCR nav: %s", r)
-                                    for a in range(30):
-                                        try:
-                                            await conn.reconnect()
-                                            if conn.gamecore_index is not None:
-                                                return
-                                        except ConnectionError:
-                                            pass
-                                        await asyncio.sleep(1)
-                                    log.warning("Auto-boot: all fallbacks failed")
-                                    return
-                                log.info("Auto-boot: Lua reload verified at T%d", t2)
-                                heartbeat.write("playing", turn=t2)
-                    except Exception:
-                        log.debug("Auto-boot: post-reload verify failed", exc_info=True)
-                    return
-                log.info("Auto-boot: verified save at T%d", turn)
-                heartbeat.write("playing", turn=turn)
-    except Exception:
-        log.debug("Auto-boot: save verification failed", exc_info=True)
-
-
 def _build_emitter(run_id: str | None = None) -> TelemetryEmitter:
-    """Emitter wired to the configured sinks.
+    """Emitter that writes the local JSONL logs.
 
     Each agent seat gets its own emitter (and therefore its own run id and its
     own set of JSONL files), so two agents in the same game do not interleave
     diary rows or fight over the sink's game binding.
     """
     emitter = TelemetryEmitter()
-    emitter.add_sink(LocalSink())
-    cloud_bucket = os.environ.get("CIV_MCP_TELEMETRY_BUCKET")
-    if cloud_bucket:
-        emitter.add_sink(CloudSink(cloud_bucket))
-    alert_webhook = os.environ.get("CIV_MCP_ALERT_WEBHOOK")
-    if alert_webhook:
-        emitter.add_sink(AlertSink(alert_webhook))
     emitter.start(run_id=run_id)
     return emitter
-
-
-async def _serve_web_api(uvi_server: uvicorn.Server, port: int) -> None:
-    """Run the web dashboard, treating a failure to start as non-fatal.
-
-    The dashboard is a convenience, not part of playing the game. uvicorn calls
-    ``sys.exit(1)`` when it cannot bind, and ``SystemExit`` is a BaseException —
-    left uncaught in a background task it tears down the whole ASGI app, taking
-    the MCP server with it. A port clash (another civ-mcp process, or anything
-    else on 8000) must not do that.
-    """
-    try:
-        await uvi_server.serve()
-    except SystemExit:
-        log.warning(
-            "Web dashboard could not bind port %d — something else is using it. "
-            "Continuing without the dashboard; set CIV_MCP_WEB_PORT to change it.",
-            port,
-        )
-    except asyncio.CancelledError:
-        raise
-    except Exception:
-        log.warning("Web dashboard stopped unexpectedly", exc_info=True)
 
 
 @asynccontextmanager
@@ -381,24 +114,11 @@ async def _open_app_context() -> AsyncIterator[AppContext]:
     """
     conn = GameConnection()
 
-    # Telemetry emitter — routes events to local JSONL + optional cloud sink
+    # Telemetry emitter — routes events to the local JSONL logs
     emitter = _build_emitter()
-    heartbeat.init(emitter.run_id)
-    # Bind eval identity so the orchestrator can match running games to jobs
-    eval_model = os.environ.get("CIV_MCP_AGENT_MODEL", "")
-    eval_metadata = os.environ.get("CIV_MCP_METADATA", "")
-    eval_scenario = ""
-    if eval_metadata:
-        try:
-            eval_scenario = json.loads(eval_metadata).get("scenario_id", "")
-        except Exception:
-            pass
-    heartbeat.bind_eval(eval_model, eval_scenario)
-    heartbeat.write("starting")
 
     logger = GameLogger(emitter)
     spatial = SpatialTracker(emitter)
-    map_capture = MapCapture(emitter)
     gs = GameState(conn)
     gs.spatial = spatial
     log.info("Game logger session: %s", logger.session_id)
@@ -422,7 +142,6 @@ async def _open_app_context() -> AsyncIterator[AppContext]:
             game=gs,
             logger=logger,
             spatial=spatial,
-            map_capture=map_capture,
             label="default",
         ),
         agent_ids=cfg.agent_ids,
@@ -436,11 +155,6 @@ async def _open_app_context() -> AsyncIterator[AppContext]:
             ", ".join(f"P{p}" for p in cfg.agent_ids),
         )
 
-    # Auto-boot: launch game + load save when running as eval
-    save_file = os.environ.get("CIV_MCP_SAVE_FILE")
-    if save_file:
-        await _auto_boot(conn, save_file)
-
     # Spectator-mode background services (camera tracking + popup auto-dismiss).
     # In handoff mode the human owns the camera — hopping it to whatever an
     # agent is looking at would make their game unplayable.
@@ -448,10 +162,8 @@ async def _open_app_context() -> AsyncIterator[AppContext]:
     # PopupWatcher has no background task — it only schedules dismissals
     # on demand (see spectator.PopupWatcher); stop() cancels pending ones.
     popup_watcher = PopupWatcher(conn, HANDOFF_CONFIG)
-    watchdog = GameOverWatchdog(gs, logger)
     if not cfg.enabled:
         camera.start()
-    watchdog.start()
 
     keeper: HandoffKeeper | None = None
     # Whether the game was reachable at start. If not, the keeper's first
@@ -663,16 +375,13 @@ async def _open_app_context() -> AsyncIterator[AppContext]:
         keeper.add_post_install_hook(_rearm_note_handler)
 
         # A loaded save may be from an earlier point than the server has
-        # seen, so every seat forgets the game's past. The MCP autosave of
-        # the loaded turn is written again, since the one on disk may be
-        # from the abandoned game. Deal and diplomacy proposals are dropped
-        # too: one could otherwise be accepted in a game where it was never
-        # made. The game store (diaries, chat messages) drops what is filed
-        # under the loaded turn and later.
+        # seen, so every seat forgets the game's past. Deal and diplomacy
+        # proposals are dropped too: one could otherwise be accepted in a
+        # game where it was never made. The game store (diaries, chat
+        # messages) drops what is filed under the loaded turn and later.
         def _reset_after_save_load():
             for seat in [registry.default, *registry.seats]:
                 seat.reset_after_save_load()
-            conn.last_autosave_turn = None
             mailbox.clear()
             diplo_mailbox.clear()
             human_turn.reset()
@@ -721,20 +430,6 @@ async def _open_app_context() -> AsyncIterator[AppContext]:
         # with nobody listening (the game store would never be attached).
         keeper.start()
 
-    # Start the web dashboard API as a background task.
-    # Loopback by default: the dashboard has no authentication and every
-    # request runs Lua in the live game. CIV_MCP_WEB_HOST=0.0.0.0 exposes it
-    # to the local network for those who want that.
-    web_host = os.environ.get("CIV_MCP_WEB_HOST", "127.0.0.1")
-    web_port = int(os.environ.get("CIV_MCP_WEB_PORT", "8000"))
-    web_app = create_app(gs)
-    uvi_config = uvicorn.Config(
-        web_app, host=web_host, port=web_port, log_level="info"
-    )
-    uvi_server = uvicorn.Server(uvi_config)
-    api_task = asyncio.create_task(_serve_web_api(uvi_server, web_port))
-    log.info("Web API starting on http://%s:%d", web_host, web_port)
-
     try:
         yield AppContext(
             game=gs,
@@ -742,8 +437,6 @@ async def _open_app_context() -> AsyncIterator[AppContext]:
             camera=camera,
             popup_watcher=popup_watcher,
             spatial=spatial,
-            map_capture=map_capture,
-            watchdog=watchdog,
             seats=registry,
             handoff_config=cfg,
             keeper=keeper,
@@ -764,11 +457,8 @@ async def _open_app_context() -> AsyncIterator[AppContext]:
                 await handoff.hand_back(conn, cfg)
             except Exception:
                 log.debug("Handoff teardown failed", exc_info=True)
-        await watchdog.stop()
         await camera.stop()
         await popup_watcher.stop()
-        uvi_server.should_exit = True
-        await api_task
         if _deal_notify_task is not None:
             _deal_notify_task.cancel()
             try:
@@ -793,7 +483,7 @@ async def _open_app_context() -> AsyncIterator[AppContext]:
 
 # The MCP SDK enters the server lifespan once per *client session*, which for
 # streamable-http means once per connected agent. A shared game needs exactly
-# one connection, one seat registry and one web dashboard, so the context is
+# one connection and one seat registry, so the context is
 # built on the first session and reused, then torn down when the last one goes.
 _shared_ctx: AppContext | None = None
 _shared_stack: Any = None
@@ -1022,13 +712,6 @@ def _get_spatial(ctx: Context) -> SpatialTracker:
     return _get_seat(ctx).spatial
 
 
-def _get_map_capture(ctx: Context) -> MapCapture:
-    return _get_seat(ctx).map_capture
-
-
-def _get_watchdog(ctx: Context) -> GameOverWatchdog:
-    return _app(ctx).watchdog
-
 def _load_instructions() -> str:
     """Load INSTRUCTIONS.md (the packaged agent reference) for the agent.
     """
@@ -1069,21 +752,6 @@ _GATE_EXEMPT: frozenset[str] = frozenset(
     }
 )
 
-# Tools an agent must never call in handoff mode: they reload or kill the game
-# out from under the human and the other agents.
-_HANDOFF_FORBIDDEN: frozenset[str] = frozenset(
-    {
-        "list_saves",
-        "load_save",
-        "load_game_save",
-        "load_save_from_menu",
-        "restart_and_load",
-        "kill_game",
-        "launch_game",
-    }
-)
-
-
 # Read tools that are turn-gated like a write.  get_full_game_state runs
 # about 15 seconds of InGame queries: off the clock that can land while
 # built-in AI civs process their turns (InGame queries in that window have
@@ -1119,14 +787,6 @@ async def _check_turn_gate(
     seat = app.seats.resolve(seats_mod.get_seat_token())
     if tool_name in _GATE_EXEMPT:
         return None
-    # Checked before the seat: these tools take no seat token, so the caller
-    # is never seated here and would otherwise be told to claim a seat.
-    if tool_name in _HANDOFF_FORBIDDEN:
-        return (
-            f"{tool_name} is disabled in a shared human-vs-agent game — it "
-            "would reload or kill the game for the human and every other "
-            "agent. Ask the operator if the game needs recovering."
-        )
     if seat is app.seats.default:
         available = ", ".join(f"P{p}" for p in app.handoff_config.agent_ids)
         return (
@@ -1169,17 +829,6 @@ async def _check_turn_gate(
     return (
         f"Not your turn — {tool_name} refused. {whose}\n"
         "Call wait_for_turn() to block until you are on the clock."
-    )
-
-
-def _forbidden_in_handoff(ctx: Context, tool_name: str) -> str | None:
-    """Guard for lifecycle tools that do not route through :func:`_logged`."""
-    app = _app(ctx)
-    if not app.seats.enabled:
-        return None
-    return (
-        f"{tool_name} is disabled in a shared human-vs-agent game — it would "
-        "kill or reload the game for the human and every other agent."
     )
 
 
@@ -2603,8 +2252,6 @@ async def _logged(
             exc_info=True,
         )
         raise
-    # Success — refresh heartbeat
-    heartbeat.write("playing", turn=turn or 0)
     ms = int((time.monotonic() - start) * 1000)
     log.info(
         "[T%s] %s(%s) OK %dms: %s",
@@ -2737,10 +2384,9 @@ async def get_full_game_state(ctx: Context) -> str:
                 civ, seed = await gs.get_game_identity()
                 logger.bind_game(civ, seed)
                 spatial.bind_game(civ, seed)
-                heartbeat.bind_game(civ, seed)
                 gs.spatial = spatial
             except Exception:
-                pass
+                log.warning("Could not bind the logs to the game", exc_info=True)
 
         # Prepend the deferred post-turn report (snapshot diff, threats,
         # warnings) stashed when this seat ended its last turn. Built once —
@@ -3694,13 +3340,12 @@ async def civilopedia_page(ctx: Context, page_id: str, section: str = "") -> str
     )
 
 def _hang_message(result: str) -> str:
-    """Agent-facing text for a "HANG:{turn}:{save}|..." end_turn result."""
-    _, hang_turn, hang_save = result.split("|", 1)[0].split(":")
+    """Agent-facing text for a "HANG:{turn}|..." end_turn result."""
+    hang_turn = result.split("|", 1)[0].split(":")[1]
     return (
         f"The game stopped responding at turn {hang_turn}: the turn was "
-        "ended but play did not move on. The server does not restart or "
-        "reload the game on its own. Do not take further game actions; tell "
-        f"the human. The most recent save for this turn is '{hang_save}'."
+        "ended but play did not move on. Do not take further game actions; "
+        "tell the human."
     )
 
 
@@ -3727,18 +3372,8 @@ async def end_turn(ctx: Context, force: bool = False) -> str:
     if refusal is not None:
         return refusal
 
-    # Model ID comes from CIV_MCP_AGENT_MODEL env var (set by eval runner)
-    env_model = os.environ.get("CIV_MCP_AGENT_MODEL", "")
-    if env_model:
-        _get_logger(ctx).set_agent_model(env_model)
-
-    # Capture turn info for later use (map capture, heartbeat, etc.)
-    _diary_turn = 0
-    _diary_civ_type = None
-    _diary_seed = None
     try:
         status: TurnOwnership = await handoff.get_ownership(gs.conn)
-        _diary_turn = status.turn
         # Diary updates from now until wait_for_turn hands over the next
         # turn belong to the turn being ended.
         if status.turn is not None:
@@ -3748,10 +3383,6 @@ async def end_turn(ctx: Context, force: bool = False) -> str:
         _get_spatial(ctx).set_turn(status.turn)
     except Exception:
         log.warning("Failed to capture overview before end_turn", exc_info=True)
-    try:
-        _diary_civ_type, _diary_seed = await gs.get_game_identity()
-    except Exception:
-        log.warning("Failed to get game identity before end_turn", exc_info=True)
 
     # Advance the turn
     _seat = _get_seat(ctx)
@@ -3763,9 +3394,8 @@ async def end_turn(ctx: Context, force: bool = False) -> str:
         lambda: gs.end_turn(_seat if _seated else None, force),
     )
 
-    # end_turn returns "HANG:{turn}:{save}|..." when the turn did not move on
-    # and no blocker explains it.  The server never restarts or reloads the
-    # game on its own: the hang is reported (after the game-over recheck
+    # end_turn returns "HANG:{turn}|..." when the turn did not move on and no
+    # blocker explains it.  The hang is reported (after the game-over recheck
     # below, see _hang_message) and the human decides what to do.
 
     # Clear stale camera events on successful turn advance
@@ -3785,16 +3415,6 @@ async def end_turn(ctx: Context, force: bool = False) -> str:
             new_turn = int(m.group(1))
             _get_logger(ctx).set_turn(new_turn)
             _get_spatial(ctx).set_turn(new_turn)
-            heartbeat.write("playing", turn=new_turn)
-        # Map capture — record terrain (first turn) + ownership delta
-        if _diary_civ_type and _diary_seed:
-            try:
-                mc = _get_map_capture(ctx)
-                mc.bind_game(_diary_civ_type, _diary_seed)
-                capture_turn = new_turn if m else _diary_turn
-                await mc.capture(gs.conn, capture_turn)
-            except Exception:
-                log.debug("Map capture failed", exc_info=True)
     elif "Turn paused" in result:
         gs._end_turn_blocked = True
 
@@ -3827,7 +3447,6 @@ async def end_turn(ctx: Context, force: bool = False) -> str:
             log.debug("HANG game-over recheck failed", exc_info=True)
 
     if "GAME OVER" in result:
-        heartbeat.write("finished", turn=_diary_turn or 0)
         try:
             gameover = gs._last_game_over
             if gameover is None:
@@ -3857,11 +3476,6 @@ async def end_turn(ctx: Context, force: bool = False) -> str:
     if result.startswith("HANG:"):
         log.warning("end_turn hang reported to the agent: %s", result)
         result = _hang_message(result)
-
-    # Arm the watchdog after first successful end_turn so it starts
-    # polling for game-over independently of future tool calls.
-    if "GAME OVER" not in result:
-        _get_watchdog(ctx).arm()
 
     return result
 
@@ -4011,189 +3625,6 @@ async def run_lua(ctx: Context, code: str, context: str = "gamecore") -> str:
     return await _logged(
         ctx, "run_lua", {"context": context}, lambda: gs.execute_lua(code, context)
     )
-
-
-# ---------------------------------------------------------------------------
-# Save / Load
-# ---------------------------------------------------------------------------
-
-
-@mcp.tool(annotations={"readOnlyHint": True})
-async def list_saves(ctx: Context) -> str:
-    """List available save files (normal, autosave).
-
-    Returns indexed list of saves. Use load_save(save_index=N) to load one.
-    Call this before load_save to see what's available.
-    """
-    gs = _get_game(ctx)
-    return await _logged(ctx, "list_saves", {}, gs.list_saves)
-
-
-@mcp.tool(annotations={"destructiveHint": True})
-async def load_save(ctx: Context, save_index: int) -> str:
-    """Load a save file by index from the most recent list_saves() result.
-
-    Args:
-        save_index: Index number from list_saves output (1-based)
-
-    The game will reload entirely. Wait ~10 seconds after calling this,
-    then use get_game_overview to verify the loaded state.
-    """
-    gs = _get_game(ctx)
-    return await _logged(
-        ctx, "load_save", {"save_index": save_index}, lambda: gs.load_save(save_index)
-    )
-
-
-@mcp.tool(annotations={"destructiveHint": True})
-async def load_game_save(ctx: Context, save_name: str) -> str:
-    """Load a save file by name. No need to call list_saves first.
-
-    Args:
-        save_name: Save name without extension (e.g. "0_MCP_0079",
-                   "0A_GROUND_CONTROL", "AutoSave_0221", "quicksave").
-
-    Tries Lua-based loading first (fast, ~5s). If the save isn't found
-    via Lua (common for autosaves/quicksaves), falls back to OCR menu
-    navigation (~90s) after verifying the file exists on disk.
-    """
-    gs = _get_game(ctx)
-    return await _logged(
-        ctx,
-        "load_game_save",
-        {"save_name": save_name},
-        lambda: gs.load_game_save(save_name),
-    )
-
-
-# ---------------------------------------------------------------------------
-# Game Lifecycle (kill / launch / load from menu)
-# ---------------------------------------------------------------------------
-# These tools do NOT require a FireTuner connection — they manage the game
-# process itself. Hardcoded to Civ 6 only (no arbitrary system commands).
-
-
-@mcp.tool(annotations={"destructiveHint": True})
-async def kill_game(ctx: Context) -> str:
-    """Kill the Civ 6 game process and wait for Steam to deregister.
-
-    Only kills Civ 6 processes. Waits ~10 seconds for Steam to deregister
-    so the game can be relaunched cleanly.
-    """
-    blocked = _forbidden_in_handoff(ctx, "kill_game")
-    if blocked:
-        return blocked
-    return await game_launcher.kill_game()
-
-
-@mcp.tool(annotations={"destructiveHint": True})
-async def launch_game(ctx: Context) -> str:
-    """Launch Civ 6 via Steam.
-
-    Starts the game and waits for the process to appear (~15-30 seconds).
-    The game will be at the main menu after launch — use load_save or
-    restart_and_load to load a specific save.
-
-    NOTE: FireTuner connection is NOT available at the main menu.
-    Only in-game MCP tools work after a save is loaded.
-    """
-    blocked = _forbidden_in_handoff(ctx, "launch_game")
-    if blocked:
-        return blocked
-    return await game_launcher.launch_game()
-
-
-@mcp.tool(annotations={"destructiveHint": True})
-async def load_save_from_menu(ctx: Context, save_name: str | None = None) -> str:
-    """Navigate the main menu to load a save via OCR-guided clicking.
-
-    Args:
-        save_name: Autosave name (e.g. "AutoSave_0221"). If not provided,
-                   loads the most recent autosave.
-
-    Requires the game to be running and at the main menu. Uses macOS Vision
-    OCR to find and click menu elements. Takes 30-90 seconds.
-
-    After loading, wait ~10 seconds then call get_game_overview to verify.
-
-    Requires pyobjc: uv pip install 'civ6-mcp[launcher]'
-    """
-    blocked = _forbidden_in_handoff(ctx, "load_save_from_menu")
-    if blocked:
-        return blocked
-    return await game_launcher.load_save_from_menu(save_name)
-
-
-@mcp.tool(annotations={"destructiveHint": True})
-async def restart_and_load(ctx: Context, save_name: str | None = None) -> str:
-    """Full game recovery: kill, relaunch, and load a save.
-
-    Args:
-        save_name: Autosave name (e.g. "AutoSave_0221"). If not provided,
-                   loads the most recent autosave.
-
-    This is the recommended tool for recovering from game hangs (e.g. AI turn
-    processing stuck in infinite loop). Takes 60-120 seconds total:
-    1. Kills the game process
-    2. Waits for Steam to deregister (~10s)
-    3. Relaunches via Steam (~15-30s for process start + main menu)
-    4. Navigates menus via OCR to load the save (~30-60s)
-
-    After completion, wait ~10 seconds then call get_game_overview to verify.
-    """
-    blocked = _forbidden_in_handoff(ctx, "restart_and_load")
-    if blocked:
-        return blocked
-    gs = _get_game(ctx)
-    identity_before = gs._game_identity
-
-    result = await game_launcher.restart_and_load(save_name)
-
-    # Reconnect and verify correct game loaded
-    conn = gs.conn
-    for attempt in range(30):
-        try:
-            await conn.reconnect()
-            if conn.gamecore_index is not None:
-                break
-        except ConnectionError:
-            pass
-        await asyncio.sleep(1)
-
-    if conn.gamecore_index is not None and identity_before is not None:
-        try:
-            actual = await gs.get_game_identity()
-            if actual != identity_before:
-                log.warning(
-                    "restart_and_load: wrong game loaded "
-                    "(expected %s, got %s) — retrying",
-                    identity_before,
-                    actual,
-                )
-                result2 = await game_launcher.restart_and_load(save_name)
-                for attempt in range(30):
-                    try:
-                        await conn.reconnect()
-                        if conn.gamecore_index is not None:
-                            break
-                    except ConnectionError:
-                        pass
-                    await asyncio.sleep(1)
-                try:
-                    actual2 = await gs.get_game_identity()
-                    if actual2 != identity_before:
-                        return (
-                            f"{result2} | WARNING: Wrong game loaded "
-                            f"(expected {identity_before[0]}, "
-                            f"got {actual2[0]}). Manual recovery needed."
-                        )
-                except Exception:
-                    pass
-                return f"{result2} | Reloaded after wrong-game detection."
-        except Exception:
-            log.debug("Post-load identity check failed", exc_info=True)
-
-    return result
 
 
 async def _narrate(

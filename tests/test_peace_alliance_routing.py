@@ -426,7 +426,6 @@ def _make_ctx(agent_id=1, human_id=0, agent_ids=(1,)):
             game=types.SimpleNamespace(conn=object()),
             logger=types.SimpleNamespace(),
             spatial=types.SimpleNamespace(),
-            map_capture=types.SimpleNamespace(),
         )
 
     cfg = HandoffConfig(enabled=True, human_id=human_id, agent_ids=agent_ids)

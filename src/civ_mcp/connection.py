@@ -103,9 +103,6 @@ class GameConnection:
         self.lua_states: dict[int, str] = {}  # index -> name
         self.gamecore_index: int | None = None
         self.ingame_index: int | None = None
-        # Game-scoped, not player-scoped: several seats can build a turn report
-        # inside the same game turn, and the MCP autosave is written once.
-        self.last_autosave_turn: int | None = None
         # Deal mailbox — callbacks invoked when MCPDEAL| lines arrive over the
         # tuner socket (unsolicited print() output from the deal shim).
         self._deal_callbacks: list = []

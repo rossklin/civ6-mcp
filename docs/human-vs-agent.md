@@ -138,8 +138,7 @@ never reach the game.
 **The lifespan is per session, not per process.** The MCP SDK enters the server
 lifespan inside `Server.run()`, which `streamable_http_manager` calls once per
 client session — so a naive lifespan would give every agent its own
-`GameConnection`, its own `SeatRegistry`, and a second web dashboard on an
-already-bound port. `lifespan` therefore refcounts a process-wide context built
+`GameConnection` and its own `SeatRegistry`. `lifespan` therefore refcounts a process-wide context built
 by `_open_app_context`: the first session creates it, the rest share it, and the
 last one out tears it down. In stdio mode there is exactly one session, so this
 changes nothing.
@@ -170,13 +169,12 @@ resolves the right seat, and refuses the call when no seat owns the token. So
 an agent cannot play an unassigned civ by accident. Only `get_seats`,
 `claim_seat` and `get_agent_reference` work without a token.
 
-Each seat owns its own `GameState`, `GameLogger`, `SpatialTracker`,
-`MapCapture` and telemetry emitter over the one shared `GameConnection`. This
-matters because `GameState` carries player-scoped state — last snapshot, pending
-end-turn flag, diary bookkeeping, save-load history. Sharing one instance would
-diff one agent's turn against another's baseline. Per-seat emitters also give
-each agent its own diary and log files (`..._p1.jsonl`, `..._p2.jsonl`) instead
-of interleaved rows in one.
+Each seat owns its own `GameState`, `GameLogger`, `SpatialTracker` and
+telemetry emitter over the one shared `GameConnection`. This matters because
+`GameState` carries player-scoped state — last snapshot, pending end-turn flag,
+diary bookkeeping. Sharing one instance would diff one agent's turn against
+another's baseline. Per-seat emitters also give each agent its own log files
+(`..._p1.jsonl`, `..._p2.jsonl`) instead of interleaved rows in one.
 
 A claimed seat cannot be claimed again, and a lost token cannot be recovered:
 the holder either calls `release_seat` or the server is restarted. Tokens do
@@ -225,7 +223,6 @@ Every tool call passes through `_check_turn_gate` in `server.py`:
 | `get_full_game_state` | refused with the current turn owner | allowed |
 | Write (everything else) | refused with the current turn owner | allowed |
 | Seat / turn tools | always allowed | always allowed |
-| `load_*`, `restart_and_load`, `kill_game`, `launch_game` | always refused | always refused |
 | `run_lua` (only exists with `CIV_MCP_ENABLE_LUA`) | allowed, even without a seat | allowed |
 
 The write set is derived from the absence of `readOnlyHint`, so a newly added
@@ -292,11 +289,8 @@ with the current status rather than blocking past typical MCP client request
 timeouts; the agent just calls it again — no diary interaction on retry.
 `get_turn_status()` is the non-blocking check.
 
-Two per-turn housekeeping items are keyed off the game turn rather than off
-`end_turn`, since several seats end their turn inside one game turn: the
-per-turn advisor call budget resets when a seat picks up a new turn, and the
-`0_MCP_NNNN` autosave is written once per turn (guarded on the connection,
-which is shared, not on `GameState`, which is not).
+The server does not save the game: saving and loading are left to the human,
+through the game's own menus.
 
 ### Keeping the hook armed
 
@@ -341,9 +335,6 @@ the last one leaves. So `Handoff armed (hook=True, …)` appears in the log at
 first connection, not at startup. The spectator camera stays off for the whole
 run (the human owns the camera).
 
-The web dashboard also starts, on port 8000 by default. If that port is busy the
-dashboard is skipped with a warning — it is not required to play.
-
 | Variable | Default | Meaning |
 |---|---|---|
 | `CIV_MCP_AGENT_PLAYERS` | *(unset)* | Comma-separated agent player ids. Setting it enables handoff mode. |
@@ -351,8 +342,6 @@ dashboard is skipped with a warning — it is not required to play.
 | `CIV_MCP_TRANSPORT` | `streamable-http` in handoff mode, else `stdio` | MCP transport. |
 | `CIV_MCP_HTTP_HOST` | `127.0.0.1` | Bind host for HTTP transport. |
 | `CIV_MCP_HTTP_PORT` | `8765` | Bind port for HTTP transport. |
-| `CIV_MCP_WEB_HOST` | `127.0.0.1` | Web dashboard bind host. The dashboard has no authentication; set `0.0.0.0` only to expose it to your local network on purpose. |
-| `CIV_MCP_WEB_PORT` | `8000` | Web dashboard port. |
 | `CIV_MCP_ENABLE_LUA` | *(unset)* | Registers the `run_lua` tool. Development only: an agent with `run_lua` can run arbitrary Lua, which bypasses every game rule, and the tool is exempt from turn gating. `CIV_MCP_DISABLE_LUA`, if set, still wins. |
 
 ### 3. Point one agent at each seat
@@ -940,8 +929,7 @@ no known config override.
 
 **One MCP server process per agent — impossible.** The tuner listener is
 single-client: the second process gets `ConnectionRefusedError` and never
-reaches the game at all. (Even if it could connect, the processes would collide
-on the web dashboard port and the autosave name.)
+reaches the game at all.
 
 **Switching the local player to answer a read — actively harmful.** It hands
 the currently active player's turn to the built-in AI. Textual rewriting of

@@ -7,19 +7,6 @@ on:
     branches: [main]
 
 jobs:
-  web:
-    name: Web — lint & typecheck
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: web
-    steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-      - run: bun install
-      - run: bun run lint
-      - run: bunx tsc --noEmit
-
   python:
     name: Python — typecheck
     runs-on: ubuntu-latest

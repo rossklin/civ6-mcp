@@ -19,29 +19,3 @@ wheels/
 # Logs
 *.log
 logs/
-
-# Next.js web viewer
-web/node_modules/
-web/.next/
-web/.env.local
-web/.env.dev
-web/.env.prod
-evals/.env
-civbench_sas_token.txt
-notebooks/.env
-
-# Paper (LaTeX source, figures, build artifacts — kept locally)
-docs/paper/
-
-# Save files
-/saves/
-
-# CivBench eval artifacts
-evals/saves/*.Civ6Save  # benchmark saves are tracked
-evals/.resume_context.md
-eval-logs/
-.vercel
-scripts/mission_control.sh
-docs/agent-essays/
-mission-control/
-docs/analysis/

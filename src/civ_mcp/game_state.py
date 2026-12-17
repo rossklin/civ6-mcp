@@ -104,7 +104,6 @@ class GameState:
         self._pending_end_turn_from: int | None = (
             None  # turn number when ACTION_ENDTURN was sent
         )
-        self._high_water_turn: int = 0  # highest turn seen (for regression detection)
         self._local_player_id: int = 0  # human player (always 0 in single-player)
         # The civs played through this server (agents and the human). Set by
         # whoever creates the seat; the diplomacy text hides the attitude of
@@ -113,9 +112,6 @@ class GameState:
         self._last_game_over: lq.GameOverStatus | None = (
             None  # captured by execute_end_turn for server.py
         )
-        # (ts, turn, save_name) for each successful save load — used to detect
-        # save scumming in _check_save_scumming(). Bounded to last 50 entries.
-        self._save_load_history: list[tuple[float, int, str]] = []
         # Informational notes from auto-resolved diplomacy (e.g. war
         # declarations) stashed during end_turn, drained into the turn
         # report by build_post_turn_report.  Proposal sessions and pending
@@ -160,9 +156,6 @@ class GameState:
         self._pending_end_turn = False
         self._pending_end_turn_from = None
         self._last_game_over = None
-        # The loaded turn may be lower than the highest one seen, which
-        # end_turn would report as a wrong save.
-        self._high_water_turn = 0
         self._agent_turn = None
         # Diplomatic-state watch: a civ this seat had met, or a war it was
         # in, may be undone. The next query adopts the loaded state silently.
@@ -202,7 +195,6 @@ class GameState:
                     self._last_snapshot = None
                     self._agent_turn = None
                     self._last_game_over = None
-                    self._save_load_history = []
                 self._game_identity = new_id
                 return self._game_identity
         return ("unknown", 0)
@@ -2065,42 +2057,6 @@ class GameState:
         from civ_mcp.game_lifecycle import dismiss_popup
 
         return await dismiss_popup(self.conn)
-
-    async def list_saves(self) -> str:
-        """List available save files."""
-        from civ_mcp.game_lifecycle import list_saves
-
-        return await list_saves(self.conn)
-
-    async def load_save(self, save_index: int) -> str:
-        """Load a save file by index."""
-        import time
-        from civ_mcp.game_lifecycle import load_save
-
-        result = await load_save(self.conn, save_index)
-        if not result.startswith(("Error", "ERR", "FAILED")):
-            self._record_save_load(f"index:{save_index}")
-        return result
-
-    async def load_game_save(self, save_name: str) -> str:
-        """Load a save file by name (no list_saves prerequisite)."""
-        from civ_mcp.game_lifecycle import load_game_save
-
-        result = await load_game_save(self.conn, save_name)
-        if not result.startswith(("Error", "ERR", "FAILED")):
-            self._record_save_load(save_name)
-        return result
-
-    def _record_save_load(self, save_name: str) -> None:
-        """Record a successful save load for scumming detection."""
-        import time
-
-        ts = time.time()
-        turn = self._high_water_turn
-        self._save_load_history.append((ts, turn, save_name))
-        # Keep bounded
-        if len(self._save_load_history) > 50:
-            self._save_load_history = self._save_load_history[-50:]
 
     async def execute_lua(self, code: str, context: str = "gamecore") -> str:
         """Escape hatch: run arbitrary Lua code."""

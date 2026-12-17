@@ -21,7 +21,6 @@ def _stub_seat(player_id: int) -> Seat:
         game=types.SimpleNamespace(conn=object()),
         logger=types.SimpleNamespace(),
         spatial=types.SimpleNamespace(),
-        map_capture=types.SimpleNamespace(),
     )
 
 

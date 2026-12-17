@@ -1,4 +1,4 @@
-# CivBench System Architecture
+# civ6-mcp System Architecture
 
 This document explains how an LLM agent plays Civilization VI through the civ6-mcp server. It covers the full stack from tool call to game engine and back, the two Lua execution contexts inside the game, and the hardest engineering problems: turn advancement, popup management, and asynchronous operations.
 
@@ -21,7 +21,7 @@ graph TB
         D["70 MCP Tools"]
         D --> D1["26 Query Tools<br/><i>get_units, get_cities,<br/>get_map_area, get_diplomacy…</i>"]
         D --> D2["38 Action Tools<br/><i>execute_unit_action,<br/>set_city_production,<br/>diplomacy_respond…</i>"]
-        D --> D3["6 Lifecycle Tools<br/><i>end_turn, quicksave,<br/>kill_game, launch_game…</i>"]
+        D --> D3["Turn Tools<br/><i>end_turn, wait_for_turn,<br/>dismiss_popup…</i>"]
         E["_logged wrapper<br/><i>timing, error handling, logging</i>"]
     end
 
@@ -115,7 +115,7 @@ Tools break down into three categories:
 
 **Action tools** (38) change game state. They correspond to things a human player would click: moving a unit, setting production, declaring friendship, proposing a trade deal. Every action tool validates preconditions before executing (can the unit reach that tile? does the city have that building available? is the diplomatic action valid?) and returns either `OK:` with a confirmation or `ERR:` with a reason.
 
-**Lifecycle tools** (6) manage the game session itself: advancing the turn, saving/loading, and crash recovery (kill the process, relaunch via Steam, reload a save using OCR-based menu navigation).
+**Turn tools** advance the turn and manage popups. The server never launches, saves, loads or kills the game: the human does that through the game's own UI.
 
 ---
 

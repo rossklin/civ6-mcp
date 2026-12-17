@@ -22,7 +22,8 @@ Connect any MCP-compatible client — Claude Code, Codex, Gemini CLI, or your ow
 - **Great People** — recruit, patronize, reject
 - **World Congress** — vote on resolutions, manage diplomatic favor
 - **Victory** — track progress across all victory conditions
-- **Game lifecycle** — save, load, launch, restart, kill
+
+Starting, saving and loading games is left to the human, through the game's own menus.
 
 Every turn, `end_turn` takes before/after snapshots and reports what happened: units damaged, cities grew, production completed, threats spotted near your cities.
 
@@ -36,7 +37,7 @@ Enable the FireTuner debug interface and configure recommended settings:
 |---------|-------|-----|
 | **Tuner** | Enabled | Required — opens the TCP debug port the MCP server connects to. Disables achievements. |
 | **Auto End Turn** | Disabled | The agent controls when turns end. Auto-end interferes with the blocker resolution flow. |
-| **Windowed mode** | Recommended | Lets you watch the game while the agent plays. Required for OCR-based save loading. |
+| **Windowed mode** | Recommended | Lets you watch the game while the agent plays. |
 
 **Windows:** All three settings are available in the in-game Options menu. The Tuner setting appears as "Tuner (disables achievements)" under gameplay options.
 
@@ -70,7 +71,6 @@ Enable the FireTuner debug interface and configure recommended settings:
 
 - The **native Linux port** is required — the FireTuner debug interface is built into the native binary. Proton/Wine builds do not expose it.
 - The game runs as a single `Civ6` process launched via Steam Linux Runtime (scout-on-soldier).
-- GUI automation (OCR-based menu navigation) requires **X11**. On Wayland, the game typically runs under XWayland which should work, but a native X11 session is most reliable.
 </details>
 
 Restart Civ 6. The game will listen on TCP port 4318 for connections.
@@ -81,20 +81,6 @@ Restart Civ 6. The game will listen on TCP port 4318 for connections.
 git clone https://github.com/lmwilki/civ6-mcp.git
 cd civ6-mcp
 uv sync
-```
-
-For GUI automation features (screenshot, OCR-based menu navigation):
-
-```bash
-# macOS
-uv pip install 'civ6-mcp[launcher-macos]'
-
-# Windows (uses built-in Windows OCR — no external binaries needed)
-uv pip install 'civ6-mcp[launcher-windows]'
-
-# Linux (Ubuntu/Debian)
-sudo apt install xdotool tesseract-ocr
-uv pip install 'civ6-mcp[launcher-linux]'
 ```
 
 ### 3. Test the connection
@@ -238,18 +224,6 @@ Note that agents can see your empire in this mode — fog of war is not enforced
 across seats. See [Human vs Agent](docs/human-vs-agent.md) for the design, the
 configuration options, and what is still unverified.
 
-## As a benchmark
-
-Civilization VI is a compelling environment for evaluating LLM strategic reasoning. Games run 300+ turns with compounding decisions, incomplete information, and multiple competing objectives — a significant step up from single-turn or short-horizon tasks.
-
-- **Multi-turn planning** — decisions compound over hundreds of turns with delayed payoffs
-- **Incomplete information** — fog of war, hidden AI intentions, unexplored map
-- **Resource management** — balancing gold, production, science, culture, faith, and military
-- **Opponent modeling** — reading diplomatic signals, anticipating AI behavior
-- **Strategic adaptation** — responding to threats, shifting priorities mid-game
-
-The MCP interface provides a clean abstraction: the model receives narrated game state as text and responds with tool calls. All game rules are enforced by the engine. A companion web app lets you replay sessions turn by turn.
-
 ## How it works
 
 ```
@@ -273,7 +247,7 @@ To find out whether a slow tool is slow in the game engine or on the Python side
 - Every tool call is profiled with [pyinstrument](https://pyinstrument.readthedocs.io/) (await-aware, so time blocked on the tuner socket is attributed to the tool that spent it) and written to `~/.civ6-mcp/profiles/<timestamp>-<n>-<tool>.html`. Set `CIV_MCP_PROFILE_DIR` to relocate.
 - Every Lua command logs its latency at INFO — `engine=` is the send→sentinel round-trip inside the game, `total − engine` is fixed protocol overhead. Without the flag these lines log at DEBUG, and only slow commands (>1s engine time) surface at INFO.
 
-The repo includes an [AGENTS.md](AGENTS.md) playbook (symlinked as `CLAUDE.md` for Claude Code) with detailed instructions for agents: turn loop, combat, diplomacy, common pitfalls. See the [devlog](docs/devlog/) for the full development story, including reverse-engineering the FireTuner protocol and the many API quirks discovered along the way.
+The repo includes an [AGENTS.md](AGENTS.md) playbook (symlinked as `CLAUDE.md` for Claude Code) with detailed instructions for agents: turn loop, combat, diplomacy, common pitfalls. [docs/engine-and-project-notes.md](docs/engine-and-project-notes.md) records the FireTuner protocol and the engine API quirks discovered along the way.
 
 ## Requirements
 

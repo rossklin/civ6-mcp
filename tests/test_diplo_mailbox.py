@@ -263,7 +263,6 @@ def _make_ctx(agent_id=1, human_id=0, agent_ids=(1,)):
             game=types.SimpleNamespace(conn=object()),
             logger=types.SimpleNamespace(),
             spatial=types.SimpleNamespace(),
-            map_capture=types.SimpleNamespace(),
         )
 
     cfg = HandoffConfig(enabled=True, human_id=human_id, agent_ids=agent_ids)
@@ -1183,7 +1182,6 @@ class TestFullGameStateDiploMailbox:
             )
 
         monkeypatch.setattr(handoff, "get_ownership", fake_ownership)
-        monkeypatch.setattr(server.heartbeat, "bind_game", lambda civ, seed: None)
         monkeypatch.setattr(server, "_logged", _passthrough_logged)
         return ctx, app, seat
 

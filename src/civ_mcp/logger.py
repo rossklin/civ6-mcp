@@ -1,19 +1,18 @@
 """Per-game JSONL tool logger for observing MCP tool calls and turn events.
 
-Builds structured log entries and emits them through a TelemetryEmitter.
-The emitter routes entries to LocalSink (always) and optionally CloudSink.
+Builds structured log entries and emits them through a TelemetryEmitter,
+which writes them to the local JSONL logs.
 """
 
 from __future__ import annotations
 
-import os
 import time
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from civ_mcp.telemetry import TelemetryEmitter
 
-# Tool classification — matches web client getToolCategory()
+# Tool classification
 _QUERY_TOOLS = frozenset({"screenshot"})
 _TURN_TOOLS = frozenset({"end_turn"})
 
@@ -48,7 +47,6 @@ class GameLogger:
         self._game: str | None = None
         self._civ: str | None = None
         self._seed: int | None = None
-        self._agent_model: str | None = os.environ.get("CIV_MCP_AGENT_MODEL") or None
         self._game_over_logged: bool = False
 
     @property
@@ -61,9 +59,6 @@ class GameLogger:
 
     def set_turn(self, turn: int) -> None:
         self._turn = turn
-
-    def set_agent_model(self, model: str) -> None:
-        self._agent_model = model
 
     def bind_game(self, civ: str, seed: int) -> None:
         """Bind to a game identity. Propagates to emitter for sink binding."""
@@ -105,7 +100,6 @@ class GameLogger:
             "result": result,
             "duration_ms": duration_ms,
             "success": success,
-            "agent_model": self._agent_model,
         }
         if events is not None:
             entry["events"] = events

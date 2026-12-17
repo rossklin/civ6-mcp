@@ -128,7 +128,7 @@ def _extract_tiles_from_params(
 class SpatialTracker:
     """Records spatial observations from tool calls via TelemetryEmitter.
 
-    Emits EVENT_SPATIAL events — the sink handles file I/O and buffering.
+    Emits EVENT_SPATIAL events — the emitter handles file I/O and buffering.
     Also maintains a revealed-tile set for computing visibility diffs.
     """
 

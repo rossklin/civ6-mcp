@@ -15,10 +15,9 @@ seat is free and agents claim again.
 Two things hang off a seat:
 
 * **Per-player state.** ``GameState`` carries player-scoped caches (last
-  snapshot, pending end-turn flag, diary bookkeeping, save-load history), so
-  every seat gets its own instance sharing the one ``GameConnection``.  Same
-  for the logger / spatial tracker / map capture, which produce per-agent
-  telemetry.
+  snapshot, pending end-turn flag, diary bookkeeping), so every seat gets its
+  own instance sharing the one ``GameConnection``.  Same for the logger and
+  spatial tracker, which produce per-agent telemetry.
 
 * **Perspective.** Read queries hardcode ``Game.GetLocalPlayer()``, which under
   handoff resolves to whoever currently holds the human slot.  An agent reading
@@ -42,7 +41,6 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from civ_mcp.game_state import GameState
     from civ_mcp.logger import GameLogger
-    from civ_mcp.map_capture import MapCapture
     from civ_mcp.spatial import SpatialTracker
     from civ_mcp.telemetry import TelemetryEmitter
 
@@ -117,7 +115,6 @@ class Seat:
     game: GameState
     logger: GameLogger
     spatial: SpatialTracker
-    map_capture: MapCapture
     label: str = ""
     # Secret handed out by claim(); None while the seat is free.
     token: str | None = None
@@ -268,7 +265,6 @@ def build_seat(
     """Create a seat with its own player-scoped state over a shared connection."""
     from civ_mcp.game_state import GameState
     from civ_mcp.logger import GameLogger
-    from civ_mcp.map_capture import MapCapture
     from civ_mcp.spatial import SpatialTracker
 
     game = GameState(conn)
@@ -279,6 +275,5 @@ def build_seat(
         game=game,
         logger=GameLogger(emitter),
         spatial=spatial,
-        map_capture=MapCapture(emitter),
         label=label,
     )

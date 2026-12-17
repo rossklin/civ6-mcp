@@ -429,9 +429,7 @@ def _fake_seat(player_id: int, pending=None):
 
 
 def _fake_gs():
-    return types.SimpleNamespace(
-        conn=object(), _high_water_turn=0
-    )
+    return types.SimpleNamespace(conn=object())
 
 
 class TestWaitForTurn:
