@@ -706,6 +706,20 @@ Verified from InGame at T85 on 2026-11-30. Used by the "Agreements" and "Deals" 
 
 Open question: whether `GetPlayerDeals` keeps returning deals after they expire. `diplomacy.lua` hides items with no turns left.
 
+### Grievances and the grievance log
+
+Read from the game's `DiplomacyActionView_WorldCongressTab.lua` (the grievances tab of the leader screen) and probed in InGame at T125 on 2026-12-17 (Maya P1 and Cree P0). Used by the "Grievances" and "Grievance log" lines in `diplomacy.lua`.
+
+- `Game.GetGameDiplomacy():GetGrievanceLogEntries(other, me)` returns the log as a list of `{Turn, Description, Amount, Initiator, Target}`. `Description` is finished text ("War Declared between us", "City Occupied: Uxmal").
+- **Both sides of a pair get the same entries**, and `Amount` is always positive. `Initiator` is the perpetrator: the native tab paints the amount red when `Initiator` is the local player. Maya and Cree both saw "War Declared between us" T89 with `Initiator` 0 (Cree), and "Denounced" T125 with `Initiator` 1 (Maya).
+- **`Players[me]:GetDiplomacy():GetGrievancesAgainst(other)` has a sign**: +268 from Maya's side (Maya holds them against Cree), -268 from Cree's.
+- **`GetGrievanceChangePerTurn(other, me)` does not follow that sign.** It was -7 for both sides, so it is the change of the total's size (decay toward 0). `diplomacy.lua` multiplies it by the sign of the total. `GetGrievanceChangeTooltip(other, me)` lists the reasons ("-8 from per turn decay in the Medieval Era", "1 for occupying one of the opponent's cities"); not shown for now.
+- The log amounts are as when the event happened. They summed to 275 against a total of 268, so the total has decay applied and the items do not add up to it.
+
+The state shows the total and the log from our side: + held by us against them, - by them against us; a log item is + when they were the perpetrator and - when we were. It is shown for managed civs too.
+
+Live-verified at T127 on 2026-12-17 through `get_full_game_state` (Maya P1): the Cree block read "Grievances: +261 held by us against them, -7/turn" with the four log entries signed as above, and Rome and Brazil (no grievances, empty log) had no grievance lines. Not yet seen through the tool: the view from the side with a negative total.
+
 ## Ending the turn
 
 Findings from a full bisection at T85 of a handoff game (2026-09-09, across several reloads).

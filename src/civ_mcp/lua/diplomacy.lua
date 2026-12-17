@@ -315,7 +315,6 @@ for i = 0, 62 do
             if theyDel then table.insert(access, "they have delegation") end
             if hasEmb then table.insert(access, "we have embassy") end
             if theyEmb then table.insert(access, "they have embassy") end
-            if grievances > 0 then table.insert(access, "grievances: " .. grievances) end
             if #access > 0 then line("    Access: " .. table.concat(access, ", ")) end
 
             -- Active agreements and trade deals with us, with turns
@@ -481,6 +480,78 @@ for i = 0, 62 do
 
                 if #agreements > 0 then line("    Agreements: " .. table.concat(agreements, "; ")) end
                 if #dealParts > 0 then line("    Deals: " .. table.concat(dealParts, "; ")) end
+            end
+
+            -- Grievances and the grievance log, as the native diplomacy
+            -- screen's grievances tab shows them
+            -- (DiplomacyActionView_WorldCongressTab.lua). Shown for managed
+            -- civs too: it is the history of what each side did. Signs are
+            -- from our side: + is held by us against them, - by them
+            -- against us.
+            --   * GetGrievancesAgainst(i) already has that sign.
+            --   * Log amounts are always positive; Initiator is the
+            --     perpetrator (the native tab paints the amount red when it
+            --     is the local player). Both sides get the same entries.
+            --   * GetGrievanceChangePerTurn is a change of the total's size
+            --     (the same -7 for both sides of one pair), so it is
+            --     multiplied by the sign of the total.
+            do
+                local gd = Game.GetGameDiplomacy()
+                local function signedNum(n)
+                    local s = string.format("%+.1f", n)
+                    return (s:gsub("%.0$", ""))
+                end
+                local okPT, perTurn = pcall(function() return gd:GetGrievanceChangePerTurn(i, me) end)
+                if not okPT then
+                    line("    WARN: reading grievance change per turn failed: " .. tostring(perTurn))
+                    perTurn = nil
+                end
+                local okLog, entries = pcall(function() return gd:GetGrievanceLogEntries(i, me) end)
+                if not okLog then
+                    line("    WARN: reading grievance log failed: " .. tostring(entries))
+                    entries = nil
+                end
+                local hasEntries = entries ~= nil and #entries > 0
+                if grievances ~= 0 or hasEntries then
+                    local totalStr
+                    if grievances > 0 then
+                        totalStr = signedNum(grievances) .. " held by us against them"
+                    elseif grievances < 0 then
+                        totalStr = signedNum(grievances) .. " held by them against us"
+                    else
+                        totalStr = "0"
+                    end
+                    if perTurn and perTurn ~= 0 and grievances ~= 0 then
+                        local sgn = grievances > 0 and 1 or -1
+                        totalStr = totalStr .. ", " .. signedNum(perTurn * sgn) .. "/turn"
+                    end
+                    line("    Grievances: " .. totalStr)
+                end
+                if hasEntries then
+                    local sorted = {}
+                    for idx, e in ipairs(entries) do table.insert(sorted, {e = e, idx = idx}) end
+                    table.sort(sorted, function(a, b)
+                        if a.e.Turn ~= b.e.Turn then return a.e.Turn < b.e.Turn end
+                        return a.idx < b.idx
+                    end)
+                    line("    Grievance log (+ = they were the perpetrator, - = we were; amounts as when it happened, before decay, so they do not add up to the total):")
+                    for _, s in ipairs(sorted) do
+                        local e = s.e
+                        local amount = tonumber(e.Amount) or 0
+                        local init = e.Initiator
+                        local amountStr, perp
+                        if init == me then
+                            amountStr, perp = signedNum(-amount), "us"
+                        elseif init == i then
+                            amountStr, perp = signedNum(amount), civName
+                        else
+                            -- Not seen: an initiator outside the pair.
+                            amountStr = "?" .. tostring(amount)
+                            perp = (init ~= nil and Players[init]) and civDisplayName(init) or ("player " .. tostring(init))
+                        end
+                        line("      T" .. tostring(e.Turn) .. " " .. amountStr .. " " .. _cleanText(e.Description) .. " [perpetrator: " .. perp .. "]")
+                    end
+                end
             end
 
             -- Relationship modifiers (hidden for managed civs)
