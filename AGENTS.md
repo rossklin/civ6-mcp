@@ -30,6 +30,7 @@ All new Lua code should use the Lua template file structure, never Lua inlined a
 - Add a Lua template file in src/civ_mcp/lua
 - In a python file in src/civ_mcp/lua add a builder function that loads the lua using load_lua_template from civ_mcp.lua._helpers
 - The python function can call replace to set values of template parameters for the Lua code
+- It is OK that template parameters in the Lua code trigger an IDE diagnostics error
 ## Agent input and Lua injection
 Everything an agent sends is untrusted, and anything interpolated into Lua source can become code. Keep these rules when adding or changing a command:
 - Params of execute_commands are validated in src/civ_mcp/command_executor.py: strings may only contain letters, digits and underscores, and each param must match the type annotation of the GameState method. So annotate every parameter of a new command method.
