@@ -7,7 +7,7 @@ Powershell: uv run python -m pytest .\tests -q 2>&1
 Or bash equivalent.
 The evals/ directory is no longer maintained. Ignore it when checking references during refactors or migrations; tests/ is the live suite.
 ## Live testing
-After implementing and running the test suite, we should also live test the code. We always do this by restarting the server and testing the actual tools as written, rather than printing lua snippets into run_lua.
+After implementing the solution and running the test suite, we should also live test the code. We always do this by restarting the server and testing the actual tools as written, rather than printing lua snippets into run_lua. When live testing you can ignore the turn timer, it won't actually do anything. You do not need to follow the manager + turn agent structure, you can claim a seat and call tools yourself. However when calling get_full_game_state you should always use a sub agent to avoid filling up your context, unless explicitly asked to do otherwise.
 ## User interaction
 Do not use the AskUserQuestion tool, just ask the question in plain text. Its popup blocks the user from reading the chat.
 ## Editing files
@@ -20,6 +20,12 @@ Do not use Claude auto-memory in this project; it is disabled because it is not 
 Read docs/engine-and-project-notes.md before working on Lua, diplomacy, combat outcomes, end-turn logic or the tuner connection. It records live-verified engine behavior, such as which Lua context has fresh state, the diplomacy session recipe and nil-returning APIs.
 ## General direction
 This project previously had different modes but is now only focused on the handoff mode
+## Code design patterns
+The project has a legace of some bad design patterns, notably:
+- duplicate definitions, especially between blocks of inlined Lua code
+- defining a output / parser / model / narrator for all lua calls even when the model is not used and a simple formatted output would solve the problem
+- home made implementations attempting to recreate game mechanics, when there actually exists a game engine function we can call to get the correct result.
+When updating or adding functionality, prefer solutions that simplify and use better design patterns, even if this requires some restructuring. 
 ## Developing Lua code in this project
 All new Lua code should use the Lua template file structure, never Lua inlined as a Python f-string (the older inline builders are legacy):
 - Add a Lua template file in src/civ_mcp/lua
