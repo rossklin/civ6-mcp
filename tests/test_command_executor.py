@@ -27,6 +27,11 @@ class _FakeGame:
     def __init__(self):
         self.calls: list[tuple] = []
         self.conn = "not a command"
+        # The change tracker's state; its reads fail on this conn and the
+        # batch runs without them.
+        self._effect_seq = None
+        self._change_notes: list[str] = []
+        self._congress_due_turn = None
 
     async def set_research(self, tech_name: str) -> str:
         self.calls.append(("set_research", tech_name))

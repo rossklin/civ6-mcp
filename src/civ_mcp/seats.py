@@ -93,21 +93,6 @@ def set_seat_token(token: str | None) -> None:
 
 
 @dataclass
-class PendingTurnReport:
-    """Baseline captured when a seat ended its turn, for the next turn's diff.
-
-    The turn counter does not advance when an agent ends its turn — play just
-    moves to the next civ in the round.  So the post-turn report (snapshot
-    diff, threats, empire warnings) is built when the seat gets the human slot
-    back, using this baseline.
-    """
-
-    snapshot: object | None
-    turn_before: int | None
-    threats_before: list = field(default_factory=list)
-
-
-@dataclass
 class Seat:
     """One player, and the per-player machinery of whoever is driving it."""
 
@@ -119,7 +104,6 @@ class Seat:
     # Secret handed out by claim(); None while the seat is free.
     token: str | None = None
     client_name: str = ""
-    pending_report: PendingTurnReport | None = None
     # Turn-timer bookkeeping (see the unified tools in server.py): monotonic
     # timestamp when this seat's timer started, and the game turn it started
     # on.  The first get_full_game_state completion while the seat holds the
@@ -143,11 +127,9 @@ class Seat:
         """Drop what this seat remembers about the game's past.
 
         The claim (token, client name) stays: the same agent plays on. The
-        pending report's baseline is from the abandoned game, so the first
-        turn after a load has no rollover report. The turn timer would
-        otherwise keep running from a turn that was played before the load.
+        turn timer would otherwise keep running from a turn that was played
+        before the load.
         """
-        self.pending_report = None
         self.timer_start = None
         self.timer_turn = None
         self.game.reset_after_save_load()

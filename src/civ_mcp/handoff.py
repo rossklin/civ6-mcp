@@ -781,17 +781,12 @@ async def wait_for_turn(
     if own.turn is not None:
         gs._agent_turn = own.turn
 
-    # The deferred post-turn report is delivered by get_full_game_state (see
-    # server.get_full_game_state), not here. Just tell the agent to orient.
-    if seat.pending_report is not None:
-        return (
-            f"Your turn — P{seat.player_id}, turn {own.turn}. "
-            "Call get_full_game_state to orient: it includes the turn rollover report "
-            "for the round that just finished (what changed, threats, warnings)."
-        )
+    # What changed during the round is reported by get_full_game_state (the
+    # change tracker, see server.get_full_game_state), not here.
     return (
         f"Your turn — P{seat.player_id}, turn {own.turn}. "
-        "No previous turn to diff against; call get_full_game_state to orient."
+        "Call get_full_game_state to orient: it begins with what changed "
+        "since your last command, including the other players' turns."
     )
 
 

@@ -20,7 +20,6 @@ from civ_mcp.lua.models import (
     BuilderTask,
     CombatEstimate,
     PromotionOption,
-    ThreatInfo,
     UnitActionInfo,
     UnitInfo,
 )
@@ -37,8 +36,8 @@ def build_units_query(only_unit_ids: list[int] | None = None) -> str:
 
     The Lua lives in ``units.lua`` (loaded via ``load_lua_template``) and emits
     pipe-delimited lines for :func:`parse_units_response` — not narrated prose
-    — because the structured :class:`UnitInfo` is consumed by the turn-snapshot
-    functions in ``game_state.py``. Attack targets follow the shared attack
+    — because the structured :class:`UnitInfo` is used by the commands in
+    ``game_state.py``. Attack targets follow the shared attack
     rules (``attack_rules.lua``, also used by ``attack_unit.lua``): only tiles
     and units in view, classified by effective occupancy class, and gated by
     the engine's own ``CanStartOperation`` (the same op the UI's move chain
@@ -482,74 +481,6 @@ def parse_blocked_diagnostic(lines: list[str]) -> str:
     return "unit did not move — impassable terrain, border, or no path"
 
 
-def build_threat_scan_query() -> str:
-    """GameCore: scan for foreign military units visible to the player.
-
-    Scans all players (not just barbarians) but only reports units on tiles
-    the player can currently see (PlayersVisibility:IsVisible). No arbitrary
-    distance limits — fog of war is the natural filter.
-
-    Uses GameCore context but filters by fog of war — only reports units
-    on tiles the player can currently see (PlayersVisibility:IsVisible).
-    Reports owner, HP, combat strength, and distance from nearest friendly position.
-    """
-    return """
-local me = Game.GetLocalPlayer()
-local pDiplo = Players[me]:GetDiplomacy()
-local pVis = PlayersVisibility[me]
-local myPos = {}
-for _, c in Players[me]:GetCities():Members() do
-    table.insert(myPos, {c:GetX(), c:GetY()})
-end
-for _, u in Players[me]:GetUnits():Members() do
-    local ux, uy = u:GetX(), u:GetY()
-    if ux ~= -9999 then table.insert(myPos, {ux, uy}) end
-end
-local found = false
-for pid = 0, 63 do
-    if pid ~= me and Players[pid] and Players[pid]:IsAlive() then
-        local isMajor = Players[pid]:IsMajor()
-        local isBarbarian = (pid == 63)
-        -- Skip city-state units unless we're at war with them
-        if not isMajor and not isBarbarian and not pDiplo:IsAtWarWith(pid) then
-            -- City-state, not at war — not a threat
-        else
-        local ownerName = "Barbarian"
-        if pid ~= 63 then
-            local cfg = PlayerConfigurations[pid]
-            if cfg then ownerName = Locale.Lookup(cfg:GetCivilizationShortDescription()) end
-        end
-        for _, bu in Players[pid]:GetUnits():Members() do
-            local bx, by = bu:GetX(), bu:GetY()
-            if bx ~= -9999 and pVis:IsVisible(bx, by) then
-                local uType = bu:GetType()
-                if uType then
-                    local entry = GameInfo.Units[uType]
-                    local bcs = entry and entry.Combat or 0
-                    if bcs > 0 or (entry and entry.RangedCombat and entry.RangedCombat > 0) then
-                        local minDist = 999
-                        for _, pos in ipairs(myPos) do
-                            local d = Map.GetPlotDistance(pos[1], pos[2], bx, by)
-                            if d < minDist then minDist = d end
-                        end
-                        local name = entry and entry.UnitType or "UNKNOWN"
-                        local hp = bu:GetMaxDamage() - bu:GetDamage()
-                        local brs = entry and entry.RangedCombat or 0
-                        local isCS = Players[pid]:IsMajor() and "0" or "1"
-                        print("THREAT|" .. pid .. "|" .. ownerName:gsub("|","/") .. "|" .. name .. "|" .. bx .. "," .. by .. "|" .. hp .. "/" .. bu:GetMaxDamage() .. "|CS:" .. bcs .. "|RS:" .. brs .. "|dist:" .. minDist .. "|cs:" .. isCS .. "|uid:" .. bu:GetID())
-                        found = true
-                    end
-                end
-            end
-        end
-        end -- close city-state skip if/else
-    end -- close if pid alive
-end -- close for pid
-if not found then print("NO_THREATS") end
-print("{SENTINEL}")
-""".replace("{SENTINEL}", SENTINEL)
-
-
 def build_skip_unit(unit_id: int) -> str:
     """Skip a unit's turn (GameCore context — uses FinishMoves)."""
     return f"""
@@ -945,150 +876,6 @@ def parse_units_response(lines: list[str]) -> list[UnitInfo]:
     return units
 
 
-def parse_threat_scan_response(lines: list[str]) -> list[ThreatInfo]:
-    threats: list[ThreatInfo] = []
-    for line in lines:
-        if not line.startswith("THREAT|"):
-            continue
-        parts = line.split("|")
-        # Format: THREAT|owner_id|owner_name|unit_type|x,y|hp/max|CS:n|RS:n|dist:n|cs:0/1|uid:N
-        if len(parts) >= 9:
-            x_str, y_str = parts[4].split(",")
-            hp_str, max_str = parts[5].split("/")
-            cs = int(parts[6].replace("CS:", "")) if parts[6].startswith("CS:") else 0
-            rs = int(parts[7].replace("RS:", "")) if parts[7].startswith("RS:") else 0
-            dist = (
-                int(parts[8].replace("dist:", ""))
-                if parts[8].startswith("dist:")
-                else 0
-            )
-            uid = 0
-            if len(parts) > 10 and parts[10].startswith("uid:"):
-                uid = int(parts[10][4:])
-            threats.append(
-                ThreatInfo(
-                    unit_type=parts[3],
-                    x=int(x_str),
-                    y=int(y_str),
-                    hp=int(hp_str),
-                    max_hp=int(max_str),
-                    combat_strength=cs,
-                    ranged_strength=rs,
-                    distance=dist,
-                    owner_id=int(parts[1]),
-                    owner_name=parts[2],
-                    is_city_state=len(parts) > 9
-                    and parts[9].startswith("cs:")
-                    and parts[9][3:] == "1",
-                    unit_id=uid,
-                )
-            )
-        elif len(parts) >= 7:
-            # Legacy format fallback: THREAT|unit_type|x,y|hp/max|CS:n|RS:n|dist:n
-            x_str, y_str = parts[2].split(",")
-            hp_str, max_str = parts[3].split("/")
-            cs = int(parts[4].replace("CS:", "")) if parts[4].startswith("CS:") else 0
-            rs = int(parts[5].replace("RS:", "")) if parts[5].startswith("RS:") else 0
-            dist = (
-                int(parts[6].replace("dist:", ""))
-                if parts[6].startswith("dist:")
-                else 0
-            )
-            threats.append(
-                ThreatInfo(
-                    unit_type=parts[1],
-                    x=int(x_str),
-                    y=int(y_str),
-                    hp=int(hp_str),
-                    max_hp=int(max_str),
-                    combat_strength=cs,
-                    ranged_strength=rs,
-                    distance=dist,
-                )
-            )
-    return threats
-
-
-def build_fog_neighbor_query(positions: list[tuple[int, int]]) -> str:
-    """GameCore: for each position, report which adjacent tiles are in fog."""
-    checks = "\n".join(f"check({x},{y})" for x, y in positions)
-    return f"""
-local me = Game.GetLocalPlayer()
-local pVis = PlayersVisibility[me]
-local dirNames = {{"NE","E","SE","SW","W","NW"}}
-function check(cx, cy)
-    local plot = Map.GetPlot(cx, cy)
-    if not plot then return end
-    local fog = {{}}
-    for i = 0, 5 do
-        local adj = Map.GetAdjacentPlot(cx, cy, i)
-        if adj and not pVis:IsVisible(adj:GetX(), adj:GetY()) then
-            table.insert(fog, dirNames[i+1])
-        end
-    end
-    if #fog > 0 then
-        print("FOG|" .. cx .. "," .. cy .. "|" .. table.concat(fog, ","))
-    end
-end
-{checks}
-print("{SENTINEL}")
-"""
-
-
-def parse_fog_neighbor_response(
-    lines: list[str],
-) -> dict[tuple[int, int], list[str]]:
-    """Parse FOG|x,y|dir1,dir2,... lines into {(x,y): [directions]}."""
-    result: dict[tuple[int, int], list[str]] = {}
-    for line in lines:
-        if not line.startswith("FOG|"):
-            continue
-        parts = line.split("|")
-        x_str, y_str = parts[1].split(",")
-        result[(int(x_str), int(y_str))] = parts[2].split(",")
-    return result
-
-
-def diff_threats(
-    before: list[ThreatInfo], after: list[ThreatInfo]
-) -> tuple[list[ThreatInfo], list[ThreatInfo], list[ThreatInfo]]:
-    """Compare threat snapshots: (disappeared, new, moved).
-
-    Match by (owner_id, unit_id) — the engine's ComponentID pair — when the
-    id is available, otherwise by (owner_id, unit_type, x, y). Unit ids are
-    only unique per player, so keying by id alone would collide across owners.
-    """
-    after_by_uid: dict[tuple[int, int], ThreatInfo] = {}
-    after_by_key: dict[tuple, ThreatInfo] = {}
-    after_matched: set[int] = set()
-
-    for i, t in enumerate(after):
-        if t.unit_id:
-            after_by_uid[(t.owner_id, t.unit_id)] = t
-        after_by_key[(t.owner_id, t.unit_type, t.x, t.y)] = t
-
-    disappeared: list[ThreatInfo] = []
-    moved: list[ThreatInfo] = []
-
-    for bt in before:
-        at = None
-        if bt.unit_id and (bt.owner_id, bt.unit_id) in after_by_uid:
-            at = after_by_uid[(bt.owner_id, bt.unit_id)]
-        elif (bt.owner_id, bt.unit_type, bt.x, bt.y) in after_by_key:
-            at = after_by_key[(bt.owner_id, bt.unit_type, bt.x, bt.y)]
-
-        if at is None:
-            disappeared.append(bt)
-        else:
-            idx = after.index(at)
-            after_matched.add(idx)
-            if at.x != bt.x or at.y != bt.y:
-                moved.append(at)
-
-    new_threats = [t for i, t in enumerate(after) if i not in after_matched]
-    return disappeared, new_threats, moved
-
-
 def build_pathing_estimate_query(unit_id: int, target_x: int, target_y: int) -> str:
     """InGame context: suggested path to destination."""
     return (load_lua_template("pathing_estimate.lua")
@@ -1173,28 +960,31 @@ class WorldChanges:
     """What ``world_watch.lua`` found changed since its previous run.
 
     ``has_baseline`` is False when there was nothing to compare against (the
-    first run of a turn); the other fields are then empty. Units map an id
-    to ``(unit_type, x, y)``; for a lost unit that is the position the
-    baseline had for it.
+    player's first run, or a save was loaded); the other fields are then
+    empty. ``new_tiles`` and ``unit_tiles`` (hostile units that came into
+    view) and the new units and met players need details from InGame;
+    ``text`` holds the finished lines the Lua wrote for everything else.
+    New units map an id to ``(unit_type, x, y)``.
     """
 
     has_baseline: bool = False
     new_tiles: list[tuple[int, int]] = field(default_factory=list)
     unit_tiles: list[tuple[int, int]] = field(default_factory=list)
     new_units: dict[int, tuple[str, int, int]] = field(default_factory=dict)
-    lost_units: dict[int, tuple[str, int, int]] = field(default_factory=dict)
     # Player ids met since the baseline: civilizations and city-states.
     met_civs: list[int] = field(default_factory=list)
     met_city_states: list[int] = field(default_factory=list)
+    text: list[str] = field(default_factory=list)
 
 
 def build_world_watch_query() -> str:
     """GameCore: what changed since this query last ran, then re-baseline.
 
-    Compares the local player's revealed/visible plots and unit ids with the
-    baseline in the persistent ``__civmcp_watch`` global and replaces the
-    baseline with the current state (world_watch.lua). Parsed by
-    :func:`parse_world_watch`.
+    Compares the local player's revealed plots, hostile units in view, own
+    units, cities, techs, civics and met players with the baseline kept for
+    that player in the persistent ``__civmcp_changes`` global, and replaces
+    the baseline with the current state (world_watch.lua). The baseline
+    lasts across turns. Parsed by :func:`parse_world_watch`.
     """
     return load_lua_template("world_watch.lua").replace(
         "__MCP_SENTINEL_TAG__", SENTINEL
@@ -1202,7 +992,10 @@ def build_world_watch_query() -> str:
 
 
 def parse_world_watch(lines: list[str]) -> WorldChanges:
-    """Parse the WATCH_NONE / VIS_* / UNIT_* / MET_NEW lines of the world watch."""
+    """Parse the lines of the world watch (see world_watch.lua).
+
+    Trace lines (a scan that failed in the game) are logged as warnings.
+    """
 
     def coords(data: str) -> list[tuple[int, int]]:
         out: list[tuple[int, int]] = []
@@ -1222,16 +1015,16 @@ def parse_world_watch(lines: list[str]) -> WorldChanges:
         elif line.startswith("VIS_UNITS|"):
             changes.has_baseline = True
             changes.unit_tiles = coords(line[len("VIS_UNITS|") :])
-        elif line.startswith(("UNIT_NEW|", "UNIT_LOST|")):
+        elif line.startswith("UNIT_NEW|"):
             parts = line.split("|")
             try:
-                unit = (parts[2], int(parts[3]), int(parts[4]))
-                target = (
-                    changes.new_units if parts[0] == "UNIT_NEW" else changes.lost_units
-                )
-                target[int(parts[1])] = unit
+                changes.new_units[int(parts[1])] = (parts[2], int(parts[3]), int(parts[4]))
             except (ValueError, IndexError):
                 log.warning("parse_world_watch: malformed line: %s", line)
+        elif line.startswith("TXT|"):
+            changes.text.append(line[len("TXT|") :])
+        elif line.startswith("MCP_TRACE|"):
+            log.warning("world watch: %s", line[len("MCP_TRACE|") :])
         elif line.startswith("MET_NEW|"):
             parts = line.split("|")
             try:

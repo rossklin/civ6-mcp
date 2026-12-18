@@ -17,7 +17,6 @@ from civ_mcp.lua._helpers import (
     lua_production_check,
     lua_quote,
 )
-from civ_mcp.lua.models import CitySnapshot
 
 log = logging.getLogger(__name__)
 
@@ -338,41 +337,3 @@ CityManager.RequestCommand(pCity, CityCommandTypes.SET_FOCUS, tParams)
 print("OK:FOCUS_SET|{yield_name}|favored")
 print("{SENTINEL}")
 """
-
-
-def parse_city_snapshot_response(lines: list[str]) -> list[CitySnapshot]:
-    """Parse ``CITY|`` lines from cities_snapshot.lua into CitySnapshot models.
-
-    Line format (see cities_snapshot.lua, which _take_snapshot in
-    game_state.py loads via load_lua_template)::
-
-        CITY|<id>|<name>|<population>|<producing>|<food_surplus>|<turns_to_grow>|<loyalty>|<loyalty_per_turn>|<turns_to_starve>|<housing_multiplier>|<occupied>
-
-    ``<producing>`` is a UNIT_/BUILDING_/DISTRICT_/PROJECT_ type name or
-    ``nothing``. Unrelated lines (unsolicited tuner prints) are skipped; a
-    ``CITY|`` line with too few fields is skipped with a warning.
-    """
-    cities: list[CitySnapshot] = []
-    for line in lines:
-        if not line.startswith("CITY|"):
-            continue
-        parts = line.split("|")
-        if len(parts) < 12:
-            log.warning("Skipping malformed city snapshot line: %r", line)
-            continue
-        cities.append(
-            CitySnapshot(
-                city_id=_int(parts[1]),
-                name=parts[2],
-                population=_int(parts[3]),
-                currently_building=parts[4],
-                food_surplus=float(parts[5]),
-                turns_to_grow=_int(parts[6]),
-                loyalty=float(parts[7]),
-                loyalty_per_turn=float(parts[8]),
-                turns_to_starve=_int(parts[9]),
-                housing_multiplier=float(parts[10]),
-                occupied=parts[11] == "1",
-            )
-        )
-    return cities

@@ -55,9 +55,11 @@ Example:
         {"action": "set_city_production", "params": {"city_id": 3, "item_type": "UNIT", "item_name": "UNIT_SETTLER"}},
         {"action": "set_research", "params": {"tech_name": "TECH_IRON_WORKING"}}]
 
-Commands execute in order. Movement/attack commands return positions and combat results inline. After the last command the batch lists what it changed as a whole: newly revealed tiles, foreign units that came into view, new units of yours (with their ids) and units no longer on the map. A foreign unit seen only midway through a batch is not listed, so you can call this tool multiple times per turn to scout first, then act on what you learn. Prefer fewer, larger batches where possible.
+Commands execute in order. Movement/attack commands return positions and combat results inline. After the last command the batch lists what it changed as a whole: newly revealed tiles, hostile units (barbarians and civs you are at war with) that came into view or went out of view, civilizations and city-states met, new units of yours (with their ids), units no longer on the map, HP changes of your units, cities founded, lost, grown or shrunk, and techs and civics completed. A hostile unit seen only midway through a batch is not listed, so you can call this tool multiple times per turn to scout first, then act on what you learn. Prefer fewer, larger batches where possible.
 
-Under a command's result, lines starting with `game:` repeat what the game itself showed in response: new notifications, the short popup messages ("You received 58 Faith in plunder from your pillaging.") and the text that floats over a tile, given with its coordinates and the units standing there ("+1 New Population at (23,23) [your Warrior]", "-36 at (10,19) [your Warrior]"). This is how you learn what a tribal village gave you, what a pillage yielded and how much damage or healing a unit took. Feedback that arrives a moment late is listed under "After the batch:" at the end, and anything later still under "Since your last command:" at the top of your next batch. The turn rollover report lists the floating text from tiles you could see during the other players' turns, such as the damage an enemy unit took or what an enemy gained by pillaging your tile. When one of your cities completes a unit, building, district or project, a line like "Sippar completed production of DISTRICT_ENCAMPMENT" appears the same way: under the command that completed it (a chop, for example) or in the turn rollover report. A city that needs new production without such a line did not finish its item: the game drops a district from the queue when an enemy unit stands on its tile, and it can be queued again once the tile is free. Damage and healing of your own units are reported there from their actual HP, and new notifications are in the Notifications section.
+What changed since your last command is tracked the same way everywhere. Anything that lands after a batch has returned is listed under "Since your last command:" at the top of your next batch, and the first `get_full_game_state` of a turn begins with "=== CHANGES SINCE YOUR LAST COMMAND ===": everything that happened during the other players' turns and the turn rollover, in the same form. There is no separate turn report; warnings that are states rather than changes (a gold deficit, a stockpile at its cap, unused trade route capacity, a city losing loyalty or not growing) are marked in the game state sections they belong to.
+
+Lines starting with `game:` repeat what the game itself showed: new notifications, the short popup messages ("You received 58 Faith in plunder from your pillaging.") and the text that floats over a tile, given with its coordinates and the units standing there ("+1 New Population at (23,23) [your Warrior]", "-21 at (10,20) [Cree Warrior]"). This is how you learn what a tribal village gave you and what a pillage yielded. Under a command's result they are what that command caused; feedback that arrives a moment late is listed under "After the batch:" at the end. At the top of the game state they include the floating text from tiles you could see during the other players' turns, such as the damage an enemy unit took; notifications are left out there because the Notifications section lists them. When one of your cities completes a unit, building, district or project, a line like "Sippar completed production of DISTRICT_ENCAMPMENT" appears the same way. A city that needs new production without such a line did not finish its item: the game drops a district from the queue when an enemy unit stands on its tile, and it can be queued again once the tile is free. Damage and healing of your own units are reported from their actual HP under "Unit HP changes:", not as floating text.
 
 Conventions:
     - Coordinates: ``target_x``/``target_y`` are map tiles.
@@ -477,7 +479,7 @@ Note that if any production, research or similar has 1 turn left, that is not a 
 **Reactive (AI-initiated):** handled automatically — you never interact with
 AI-initiated diplomacy. Incoming proposals and trade offers toward you are
 silently declined/dismissed when your turn ends; war declarations against
-you cannot be declined and are reported in your turn rollover report. There is no
+you cannot be declined and reach you as the game's notification. There is no
 tool for replying to an AI leader dialogue — do not look for one.
 
 **Responding to proposals from managed players:** they will send the proposal on their turn, and you will see it in the mailbox on your turn. Use the appropriate respond_* action to respond.
@@ -507,7 +509,7 @@ You cannot vote in the World Congress. For technical reasons it was not possible
 
 What you can do is plan around it:
 - The World Congress section of `get_full_game_state` says how many turns are left until the next session, and announces the turn at whose end it is held. The resolutions are not known before the session.
-- On your next turn the same section lists the resolutions now in effect, with the option and target that passed and every player's votes. The turn rollover report also says that the session was held and what passed.
+- On your next turn the same section lists the resolutions now in effect, with the option and target that passed and every player's votes. The changes at the top of your first `get_full_game_state` also say that the session was held and what passed.
 - Read the resolutions in effect: they change the rules for everyone until the next session (for example double or no Great Person points of one class, or a combat bonus for one religion).
 - Favor you want to use yourself (trades, alliances) is safest spent before the session turn.
 
@@ -524,7 +526,7 @@ What you can do is plan around it:
 
 All victories trigger immediately when the condition is met — they do not wait for a turn boundary or WC session. A rival reaching 20 DVP wins before your next turn. DVP can only be stripped at a World Congress, where you have no vote of your own.
 
-`end_turn` runs a victory proximity scan every turn and warns when a rival is close to winning. The warnings will be part of the turn rollover report next turn when you fetch the game state. These warnings are the primary signal for invisible victories — worth paying attention to. Full standings are in the Victory Progress section of `get_full_game_state`.
+The Victory Progress section of `get_full_game_state` gives every player's standing on each victory type. Check it every turn: it is the only signal for the victories you cannot see on the map, such as a rival's diplomatic points or space projects.
 
 ## Additional getters
 Some parts of the game state were deemed rarely needed and kept in separate getters:

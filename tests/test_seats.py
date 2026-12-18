@@ -55,20 +55,16 @@ class TestResetAfterSaveLoad:
             spatial=types.SimpleNamespace(),
         )
 
-    def test_seat_keeps_its_claim_and_drops_report_and_timer(self):
+    def test_seat_keeps_its_claim_and_drops_its_timer(self):
         seat = self._seat()
         seat.token = "p1-abc"
         seat.client_name = "client"
-        seat.pending_report = seats_mod.PendingTurnReport(
-            snapshot=object(), turn_before=33
-        )
         seat.timer_start = 123.0
         seat.timer_turn = 33
 
         seat.reset_after_save_load()
 
         assert seat.token == "p1-abc" and seat.client_name == "client"
-        assert seat.pending_report is None
         assert seat.timer_start is None and seat.timer_turn is None
 
     def test_game_state_goes_back_to_a_fresh_one(self):
@@ -80,15 +76,12 @@ class TestResetAfterSaveLoad:
         gs = seat.game
         gs._game_identity = ("zulu", 42)
         gs._local_player_id = 1
-        gs._last_snapshot = object()
         gs._end_turn_blocked = True
         gs._pending_end_turn = True
         gs._pending_end_turn_from = 33
         gs._last_game_over = object()
         gs._agent_turn = 33
-        gs._diplo_state_watch = {0: "DENOUNCED"}
-        gs._diplo_watch_seeded = True
-        gs._diplo_auto_notes = ["WAR"]
+        gs._change_notes = ["World Congress: a note"]
         gs._effect_seq = 512
         gs._congress_due_turn = 33
         gs._wc_auto_turn = 33

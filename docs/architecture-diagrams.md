@@ -337,8 +337,7 @@ flowchart TD
     L --> L4["CHOOSE_PANTHEON → use choose_pantheon"]
     L --> L5["GIVE_INFLUENCE → use send_envoy"]
 
-    J -->|None| M[Take pre-turn snapshot]
-    M --> N[UI.RequestAction ENDTURN]
+    J -->|None| N[UI.RequestAction ENDTURN]
     N --> O[Poll for turn advancement<br/>1.0s + 7×0.5s]
     O --> P{Turn advanced?}
 
@@ -346,17 +345,8 @@ flowchart TD
     Q --> Q1[Check diplomacy → dismiss popup → retry]
     Q --> P
 
-    P -->|Yes| R[Take post-turn snapshot]
-    R --> S[Diff snapshots → TurnEvents]
-    S --> T[Query notifications]
-    T --> U[Check pending deals]
-    U --> V[Threat scan]
-    V --> W[Victory proximity check]
-    W --> X[Growth alerts]
-    X --> Y{Diary mode?}
-    Y -->|Yes| Z[Capture GameOverview + write JSONL]
-    Y -->|No| AA
-    Z --> AA[Return formatted turn report]
+    P -->|Yes| AA[Return "turn ended"]
+    AA -.next turn.-> AB[get_full_game_state:<br/>change tracker reports what changed]
 ```
 
 The flow breaks down into three phases:
@@ -371,17 +361,13 @@ Then it queries *all* blocking notifications at once. Some are "soft" — the se
 
 ### Phase 2: Advance the turn
 
-Once all blockers are clear, the server takes a snapshot of the current game state (unit positions, city production, research progress), then fires `UI.RequestAction(ActionTypes.ACTION_ENDTURN)`. This is asynchronous — the AI players need time to take their turns.
+Once all blockers are clear, the server fires `UI.RequestAction(ActionTypes.ACTION_ENDTURN)`. This is asynchronous — the AI players need time to take their turns.
 
 The server polls for turn advancement: an initial 1-second wait, then up to 7 checks at 0.5-second intervals. If the turn still hasn't advanced (common when AI players trigger diplomacy encounters or the game shows popup notifications during the AI turn), it enters an extended retry loop — checking for new diplomacy sessions, dismissing popups, and re-sending the end-turn action up to 5 more times.
 
 ### Phase 3: Report what happened
 
-After the turn advances, the server takes a second snapshot and diffs it against the first. This produces a list of `TurnEvent` objects: units that died, units that took damage, cities that grew, production that completed, techs that finished. It also queries fresh notifications (new encounters, new blockers), scans for visible enemy units near our cities, checks if any civilization is close to winning, and flags cities with growth stagnation.
-
-If diary mode is enabled, it captures a `GameOverview` snapshot (score, yields, era score) and writes a JSONL entry combining the score data with the agent's five reflection fields (tactical, strategic, tooling, planning, hypothesis).
-
-All of this is returned as a single formatted text block — the agent's "what happened during the AI turn" briefing.
+`end_turn` itself reports nothing about the turn. The change tracker (`change_tracker.py`) keeps a baseline of the seat's view of the world inside the game, and every read reports what changed since the previous one, whether it runs around a command batch or at the top of `get_full_game_state`. So the seat's first read of its next turn reports what happened during the other players' turns and the rollover: tiles revealed, hostile units that came into or went out of view, civs met, units gained, lost, damaged or healed, cities founded, lost, grown or shrunk, techs and civics completed, and the game's own feedback (popups, floating text, completed production).
 
 ---
 

@@ -63,7 +63,7 @@ The game-over checks in `src/civ_mcp/lua/overview.py` use `Game.GetWinningTeam()
 
 ### `GetStats():GetMilitaryStrength()` fails in GameCore
 
-Seen in the server log on 2026-12-10: `Players[me]:GetStats():GetMilitaryStrength()` sent to GameCore ended in a Lua runtime error (the message was cut off in the log, so which call is missing is not known). Every other read of it runs in InGame and works. The own-strength read for the military disparity warning in `end_turn._check_empire_warnings` was the one GameCore call; it failed silently every fifth turn, so that warning never appeared. It now runs in InGame and logs a warning when it fails. Not yet verified live.
+Seen in the server log on 2026-12-10: `Players[me]:GetStats():GetMilitaryStrength()` sent to GameCore ended in a Lua runtime error (the message was cut off in the log, so which call is missing is not known). Every other read of it runs in InGame and works. The own-strength read for the military disparity warning in `end_turn._check_empire_warnings` was the one GameCore call; it failed silently every fifth turn, so that warning never appeared. (That warning was removed on 2026-12-18 with the turn report; the Victory Progress section shows every player's military strength.)
 
 ### `DiplomacyManager` is nil in GameCore
 
@@ -286,7 +286,7 @@ Verified at T32 on 2026-12-07 (Zulu), by giving each order through `unit_action`
 
 Verified at T85 on 2026-12-02. `PlayersVisibility[me]:IsUnitVisible(unit)` is a function in InGame and nil in GameCore. The game's UI uses it together with tile visibility to decide whether to show a foreign unit (`MapSearchPanel.lua`, `WorldInput.lua`). In the test game it agreed with tile visibility for all 37 foreign units; no stealth unit was present, so the filtering of an unseen unit is not yet observed.
 
-The Foreign Units section (`foreign_units.lua`), the map lines (`tile_describe.lua`) and the shared attack rules (`attack_rules.lua`, so also the city and district strike targets) use it. The GameCore queries cannot: the threat scan (`build_threat_scan_query`) still goes by tile visibility alone, and `world_watch.lua` relies on `world_watch.py` dropping tiles that the InGame describer shows no foreign unit on.
+The Foreign Units section (`foreign_units.lua`), the map lines (`tile_describe.lua`) and the shared attack rules (`attack_rules.lua`, so also the city and district strike targets) use it. The GameCore queries cannot: `world_watch.lua` goes by tile visibility alone and relies on `change_tracker.py` dropping tiles that the InGame describer shows no foreign unit on. Its "no longer in view" list can therefore name a stealth unit that was never visible.
 
 ### Player and city operations land asynchronously
 
@@ -296,16 +296,31 @@ A unit created by such a request (a recruited Great Person, a purchased unit, a 
 
 `found_city` describes the city itself: once the city is verified it is described with `cities.lua` limited to its id (`build_cities_query(only_city_ids=...)`). Live-verified at T86 on 2026-12-06: a Maya city founded 4 tiles from the capital was fully readable (yields, production options) on the round-trip after verification, and its free Builder appeared within 0.75 s.
 
-### World watch: what a command batch changed
+### Change tracker: what changed since the seat last looked
 
-`execute_commands` reports revealed tiles, foreign units that came into view, civilizations and city-states met, and units of ours gained or lost for the batch as a whole, whichever command caused them (a move, an envoy that makes us Suzerain, a tribal village, a purchase, a levy, a lost fight). No command looks for these itself.
+One tracker (`change_tracker.py`) reports what changed, the same way wherever it is read: before and after each `execute_commands` batch, and at the top of every `get_full_game_state` ("=== CHANGES SINCE YOUR LAST COMMAND ==="). There is no turn report: the first read of a turn reports what happened since the seat's last read on its previous turn, that is the other players' turns and the turn rollover. No command looks for these changes itself. The tracker has three sources:
 
-- **One GameCore query does it.** `world_watch.lua` compares the local player's revealed/visible plots and unit ids with the baseline in the global `__civmcp_watch`, prints the differences and makes the current state the new baseline. `command_executor` runs it before the batch and again after the feedback settle wait (`world_watch.collect_world_changes`).
-- **The baseline lasts for the turn.** It is valid only for the same player and game turn, so the first read of a turn reports nothing and what happened during the turn rollover is left to the turn report. A change that lands after a batch has returned (a unit arriving late, an auto-explore move still under way) is reported by the next batch under "Since your last command".
-- **A save load needs no reset.** The global lives in the GameCore tuner state, the same one as the handoff hook, and the keeper detects a load by that state being gone.
-- **Details come from InGame.** Revealed tiles are described with the map dump's describer and new units with `units.lua` limited to their ids (`build_units_query(only_unit_ids=...)`), retried once because InGame can learn of a unit a moment after GameCore. A lost unit is listed by type and id with the position the baseline had for it.
-- **Known limits.** A foreign unit that comes into view and leaves again within one batch is not reported. A unit that lands late after the last batch of a turn is not reported by the watch (the turn changes the baseline). Units that are used up (a Settler founding a city, a Builder's last charge) are listed as no longer on the map.
-- **Live-verified at T32-T38 on 2026-12-09 (Zulu) through `execute_commands`:**
+- **The world watch** (`world_watch.lua`, one GameCore query): revealed tiles, hostile units that came into view or went out of view, civilizations and city-states met, units of ours gained, lost, damaged or healed, cities of ours founded, lost, grown or shrunk, techs and civics completed. It compares against the baseline it keeps in the global `__civmcp_changes[player]`, prints the differences and makes the current state the new baseline.
+- **The game feedback log** (`effect_log.lua`, see "Game feedback" below): notifications, popups and floating text since the seat's last read. With the full state, notifications are left out (its Notifications section lists the open ones; the game raises them again at the start of a turn).
+- **Notes** only server code can produce, kept in `GameState._change_notes`: the default World Congress votes cast for the seat, and the outcome of a session held after it ended its turn (`end_turn.congress_outcome_notes`).
+
+How the world watch works:
+
+- **The baseline is per player and lasts across turns.** Every seat shares the GameCore state, so the baseline is keyed by player. Until 2026-12-18 it was valid only for the turn it was taken in (global `__civmcp_watch`), and the turn rollover was left to a separate turn report built from snapshots taken at `end_turn` and on the next turn; that report, its threat scan and its warnings were removed.
+- **A save load needs no reset.** The global lives in the GameCore tuner state, the same one as the handoff hook, and the keeper detects a load by that state being gone. The first read after a load only records a baseline. A server restart keeps the baseline.
+- **Hostile units** are every unit of a barbarian or of a player `IsAtWarWith` says we are at war with, standing on a visible plot, keyed by owner and unit id. Keying by unit, not plot, means an enemy that walks into a tile already in view is reported (the plot-based check it replaced missed that). A unit still in view whose owner is no longer at war is not reported as gone. Diplomacy state can lag in GameCore (see "Which context has fresh state"), so the units of a civ that just declared war may come one read late. Units in view of a player at peace are not reported at all.
+- **Details come from InGame.** Revealed tiles and the tiles of hostile units that came into view are described with the map dump's describer, and new units with `units.lua` limited to their ids (`build_units_query(only_unit_ids=...)`), retried once because InGame can learn of a unit a moment after GameCore. Everything else is printed as finished `TXT|` lines by the Lua: units lost (type, id, last recorded position), hostile units out of view, HP changes, cities, completed techs and civics. The world part of one read is capped at 12000 characters.
+- **Own units' HP comes from the units.** The damage and heal floaters on the seat's own units are always dropped from the feedback, as the UI only raises them for units in view of the local player of the moment (see below).
+- **Known limits.** A hostile unit that comes into view and leaves again between two reads is not reported. Units that are used up (a Settler founding a city, a Builder's last charge) are listed as no longer on the map.
+- **Live-verified at T122 to T125 on 2026-12-18 (Maya P1 at war with the human's Cree P0), through `get_full_game_state`:**
+  - The first read of each turn began with the changes block covering the human's turn and the rollover; the read on T122 right after a server restart only set the baseline. `Locale.Lookup` of unit, civ, tech and civic names works in GameCore.
+  - A Cree Archer and Horseman that came onto already explored tiles were listed under "Hostile units now in view" (the plot-based check would have missed both); the Horseman moved back into fog the next round and was listed under "no longer in view" with its last position. Cree units that moved between tiles in view were not listed.
+  - "Unit HP changes" gave damage (100 -> 79 from an Archer's shot, whose floater was dropped; 100 -> 56 from a barbarian with no floater at all) and healing (79 -> 94). A Hul'che killed by a barbarian and one killed by the Cree were listed under "Units no longer on the map".
+  - "Coba grew to population 10", "Research complete: Military Tactics", "Civic complete: Civil Service", and a Great Scientist granted at the rollover under "New unit:".
+  - **Peace.** After a peace deal the Cree units still in view were not listed as gone.
+  - A city's damage and healing floaters are labelled with the unit standing in the city (`-79 Defenses at (19,16) [your Hul'che]`), as already noted under "Theological combat".
+- Not yet seen: a city shrinking, founded or lost.
+- **Live-verified at T32-T38 on 2026-12-09 (Zulu) through `execute_commands`**, with the per-turn baseline and the plot-based foreign-unit check:
   - Two scout moves in one batch gave one block of 6 revealed tiles, and the barbarian Spearman at a camp that came into view was listed under "Foreign units now in view".
   - A Scout bought with gold as the only command was listed under "New unit:" with its id and 0/3 moves.
   - `UNITOPERATION_AUTOMATE_EXPLORE` on a Warrior reported its move and 3 revealed tiles in the same batch; the next batch had nothing late to add, so the "Since your last command" path for world changes is not yet seen live.
@@ -331,11 +346,10 @@ Live-verified at T97 on 2026-12-12 (Rome), through `execute_commands`:
 - **The block is complete on the turn of meeting**, except that the capital is not revealed: "Cities: 1 (all in fog)".
 - **The capital is revealed only when the human goes through the first-meeting screen.** When the project owner closed the leader screen by hand, the seven tiles around Rio de Janeiro were revealed and came under "Since your last command" in the next batch. In the two runs where the server closed the session (`EXIT`), no tiles were revealed, also not in later batches. Which choice on the screen causes the reveal was not recorded; it is assumed to be the exchange of capital information.
 - **Diplomacy works on the same turn once the first-meeting session is closed.** Meeting a new civ opens a leader session. `send_diplomatic_action` with `DIPLOMATIC_DELEGATION` to the id from the block answered `NO_ANSWER` while that session was still open. The command's own cleanup then removed the session, and the same command was accepted on the second try.
-- **The batch now closes the session itself.** `execute_commands` ends with `end_turn.clear_diplomacy_after_batch` (the clean-up of `_auto_clear_diplomacy`: state watch, pending deals declined, sessions closed), after the settle wait and before the world read. With that, the delegation sent in the batch after the meeting was accepted on the first try, with nobody touching the UI. A diplomatic action in the same batch as the move that causes the meeting is still sent while the session is open.
-- The clean-up's WAR and DENOUNCED notes are printed in the batch as `Diplomacy: ...` lines (not yet seen live). A meeting gets no note there, since the block above covers it, and is recorded in the state watch, so the turn report does not announce it again (not yet checked live).
+- **The batch now closes the session itself.** `execute_commands` ends with `end_turn.clear_diplomacy_after_batch` (the clean-up of `_auto_clear_diplomacy`: pending deals declined, sessions closed), after the settle wait and before the world read. With that, the delegation sent in the batch after the meeting was accepted on the first try, with nobody touching the UI. A diplomatic action in the same batch as the move that causes the meeting is still sent while the session is open.
 - The game's own notification ("You have met a new civilization") arrived under the command that caused the meeting, in the same batch.
 
-Not yet seen live: a city-state met (this game has none), two players met in one batch, a managed civ met, and the fallback line. The turn rollover report still prints its "MET" note for a meeting that happens while the seat is off the clock (`end_turn._auto_clear_diplomacy`).
+Not yet seen live: a city-state met (this game has none), two players met in one batch, a managed civ met, and the fallback line. A meeting while the seat is off the clock is reported by the seat's first read of its next turn, like any other change; until 2026-12-18 a Python diplomatic-state watch in `_auto_clear_diplomacy` reported it, and also wars and denouncements, which now reach the agent only as the game's notifications.
 
 ### Loyalty warnings of the settler lens
 
@@ -387,7 +401,7 @@ Read diplomacy outcomes through InGame, as `_await_diplo_ai_answer` and `build_d
 
 ## Game feedback: notifications, popups and floating text
 
-Verified live on 2026-12-04 in two handoff games (Maya T85 to T89, Arabia T1 to T3), with listeners added from the InGame context. Used by `lua/effect_log.lua`, `lua/effects.py` and `effect_feed.py`, which list this feedback under each command of `execute_commands` and in the turn rollover report.
+Verified live on 2026-12-04 in two handoff games (Maya T85 to T89, Arabia T1 to T3), with listeners added from the InGame context. Used by `lua/effect_log.lua`, `lua/effects.py` and `change_tracker.py`, which list this feedback under each command of `execute_commands` and among the changes at the top of the game state.
 
 The game tells a human what an action did in three ways. Each is an engine event that a script in InGame can listen to with `Events.<name>.Add`, alongside the game's own handlers:
 
@@ -413,7 +427,7 @@ Details that the implementation depends on:
 
 - **Popups are worded for the local player.** When the human attacked an agent's unit, the popup read "Your Warrior attacked an enemy Warrior" from the human's side. No "your unit was attacked" text is produced for the other player. So a popup is only shown to the seat that was the local player when it was raised.
 - **Floating text has no perspective**, only a tile, and it is raised for fights anywhere on the map, including ones the seat cannot see. The listener records which players could see the tile at that moment and the reader filters on it. In every case seen, the `visibility` argument was 0 and `targetID` was -1.
-- **Damage and heal floaters are not a complete record.** `UnitFlagManager.lua` only creates one when the unit's flag is visible to the local player of that moment. At the end of a turn the damage-changed event fired for a Cree and a barbarian unit, but floaters appeared only on the local player's own units. A unit hit during another player's turn, out of that player's sight, gets none. The rollover report therefore takes HP changes of the seat's own units from the snapshot diff and leaves those floaters out (`effects._covered_by_rollover_report`).
+- **Damage and heal floaters are not a complete record.** `UnitFlagManager.lua` only creates one when the unit's flag is visible to the local player of that moment. At the end of a turn the damage-changed event fired for a Cree and a barbarian unit, but floaters appeared only on the local player's own units. A unit hit during another player's turn, out of that player's sight, gets none. The change tracker therefore takes HP changes of the seat's own units from the world watch and always leaves those floaters out (`effects._own_unit_hp_floater`).
 - **The unit on a floater's tile may not be the unit the number belongs to.** The number appears a moment after the HP change. When the human killed an agent's warrior in melee, the `-36` on the dead warrior's tile arrived after the Cree warrior had moved in, and the attacker's own `-21` arrived on a tile it had already left (2026-12-04, T86). `Events.UnitDamageChanged` fires first, while the unit is still in place, so the listener remembers the damaged unit per tile and the floater with the same number takes its label from that.
 - **Damage floaters come from Lua, and still raise the event.** `UnitFlagManager.lua` creates them with `UI.AddWorldViewText` on `Events.UnitDamageChanged`; that call raises `WorldTextMessage` like the engine's own floaters (XP, yields, rewards). One listener covers both. Lua-raised ones carry `EventSubTypes.DAMAGE` as message type.
 - **The event arrives on a later frame.** A script that calls `UI.AddWorldViewText` does not see its own event before it returns. After a real command the feedback was in the log by the next round-trip, but `execute_commands` still reads once more after a short wait.
@@ -426,7 +440,7 @@ Details that the implementation depends on:
 
 Only one tribal village reward (population) was observed. Gold, units and boosts are expected to arrive the same way, because no Lua file in the install builds that text, but they are not yet seen.
 
-The capture of a civilian raises none of the three, so it is reported from the command result (`attack_unit`) on the capturing side. On the losing side the rollover report's snapshot diff calls the unit "killed".
+The capture of a civilian raises none of the three, so it is reported from the command result (`attack_unit`) on the capturing side. On the losing side the world watch lists the unit under "Units no longer on the map".
 
 ### Completed city production
 
@@ -437,13 +451,13 @@ Verified at T53 to T55 on 2026-12-10 (Sumeria), with a probe listener added thro
 - **It fires for every player's cities**, whoever is the local player (Russia, Inca and a city-state were seen from the Sumerian seat).
 - **A dropped item raises nothing.** Sippar had an Encampment under construction at (3,3). A barbarian Swordsman moved onto the tile (it captured a Builder standing there). At the start of Sippar's next turn `DistrictBuildProgressChanged` reported the progress going from 29 to 58 percent, and then the queue was empty. No `CityProductionCompleted`, `CityProductionChanged`, `CityProductionQueueChanged` or `DistrictRemovedFromMap` followed. The district stays on the map, incomplete.
 
-So a changed queue item does not prove a completion, and the event is the only reliable sign of one. `effect_log.lua` records it as kind `P` ("Sippar completed production of DISTRICT_ENCAMPMENT"), drops the repeat for a district, and the reader shows a seat its own cities' entries. The line appears under the command that completed the item (a chop or harvest) or in the rollover report. The snapshot diff (`GameState._diff_snapshots`) no longer reports production.
+So a changed queue item does not prove a completion, and the event is the only reliable sign of one. `effect_log.lua` records it as kind `P` ("Sippar completed production of DISTRICT_ENCAMPMENT"), drops the repeat for a district, and the reader shows a seat its own cities' entries. The line appears under the command that completed the item (a chop or harvest), or among the changes at the top of the seat's next `get_full_game_state` or batch. Nothing else reports production.
 
-Not reported: the first turn after a save load. A seat's first read of the log only marks its place, and the reload reset clears that place, so what completed at that turn start is skipped. That turn has no rollover report either.
+Not reported: the first turn after a save load. A seat's first read of the log only marks its place, and the reload reset clears that place, so what completed at that turn start is skipped.
 
 Live-verified at T55 to T57 on the same day, through `get_full_game_state` and `execute_commands` after a server restart:
 
-- **Rollover report.** The T55 to T56 report listed "Uruk completed production of UNIT_WARRIOR", the same for Sippar and Ur, and "Lagash completed production of BUILDING_LIGHTHOUSE". Cities that finished nothing had no line.
+- **Rollover report** (the turn report of the time). The T55 to T56 report listed "Uruk completed production of UNIT_WARRIOR", the same for Sippar and Ur, and "Lagash completed production of BUILDING_LIGHTHOUSE". Cities that finished nothing had no line.
 - **A chop.** `UNITOPERATION_REMOVE_FEATURE` on a forest gave "+35 Production at (6,3)" and "Adab completed production of UNIT_CATAPULT" under the command, and the Catapult was listed under "New unit:".
 
 Not yet seen: a project, a completed district through the new listener (the duplicate was only seen with the probe), and `canceled` being true.
@@ -458,12 +472,9 @@ Consequence (verified at T49): opening a diplomacy session with `DiplomacyManage
 
 The handoff hook (`__civmcp_handoff`) lives in the GameCore tuner state, which the game destroys when a save is loaded or the game restarts. `HandoffKeeper` polls for it every 10 seconds and re-installs it when it is gone. Seen in the server log when the human reloaded an earlier save while the server kept running (2026-12-08): the status queries failed during the load, then `Handoff installed` was logged about 18 seconds after the load began.
 
-The server has no other reload signal: seat tokens stay valid and each seat's `GameState` keeps what it remembered. So the keeper runs its reload callbacks (`add_reload_callback`) when a non-forced install reports `HANDOFF|installed`, which the install Lua prints only when it had to create the handler (`HANDOFF|updated` when it was there). The keeper's status query cannot be used for this: while the save loads it times out with a partial reply and no `HOOK|` line, the keeper installs on that, and by the next poll the hook is back (seen live the same day, where a check on the status reply missed the reload). The callback registered in `server.py` calls `Seat.reset_after_save_load` on every seat, clears `conn.last_autosave_turn` and empties the deal and diplomacy mailboxes (`DealMailbox.clear`, `DiploMailbox.clear`). A seat keeps its claim and drops its pending turn report and turn timer; its `GameState.reset_after_save_load` drops the turn-report baselines, the end-turn bookkeeping, the turn high-water mark, the diplomatic-state watch, the place in the feedback log and the World Congress bookkeeping. What this looked like before the reset existed (live, same day): a civ met again after a reload to before the meeting was not reported, and a replayed turn got a turn-timer warning from the turn played before the load.
+The server has no other reload signal: seat tokens stay valid and each seat's `GameState` keeps what it remembered. So the keeper runs its reload callbacks (`add_reload_callback`) when a non-forced install reports `HANDOFF|installed`, which the install Lua prints only when it had to create the handler (`HANDOFF|updated` when it was there). The keeper's status query cannot be used for this: while the save loads it times out with a partial reply and no `HOOK|` line, the keeper installs on that, and by the next poll the hook is back (seen live the same day, where a check on the status reply missed the reload). The callback registered in `server.py` calls `Seat.reset_after_save_load` on every seat, clears `conn.last_autosave_turn` and empties the deal and diplomacy mailboxes (`DealMailbox.clear`, `DiploMailbox.clear`). A seat keeps its claim and drops its turn timer; its `GameState.reset_after_save_load` drops the end-turn bookkeeping, the turn high-water mark, the pending change notes, the place in the feedback log and the World Congress bookkeeping. What this looked like before the reset existed (live, same day): a civ met again after a reload to before the meeting was not reported, and a replayed turn got a turn-timer warning from the turn played before the load.
 
-Two consequences of the reset:
-
-- **No rollover report on the first turn after a load.** The baseline it would be diffed against is from the abandoned game.
-- **The first diplomatic-state query after a load is silent.** It adopts what it sees as the standing state, as after a server restart. It runs when the seat ends its turn (or when its pending report is built), so a meeting, war or denouncement that lands before the seat's first end_turn after the load is not in a rollover report. Tested live with a denouncement by the human: reload, one full round, then the denouncement, and it was reported.
+The world watch's baseline needs no reset: it lives in the GameCore tuner state and is gone with the load. So the seat's first change-tracker read after a load reports nothing and only records a new baseline. (Until 2026-12-18 a turn report was built from snapshots in Python, and the reset dropped them, so the first turn after a load had no report either.)
 
 The mailboxes are emptied whole, also of proposals made before the save point: the server cannot tell those from later ones on the loaded turn itself, and a proposal accepted in a game where it was never made is the worse error. A proposal lost this way has to be made again.
 
@@ -650,7 +661,7 @@ Run with the shim itself on the same day (T86 to T88): composing, proposing and 
 
 1. Pending deals are rejected with `SendWorkingDeal` first. A deal is a session, and a bare `CloseSession` leaves its offers in limbo.
 2. Remaining sessions are closed silently.
-3. Only wars are reported, in the turn report.
+3. Nothing is reported from here. A war declaration or denouncement reaches the agent as the game's own notification (since 2026-12-18; before, a diplomatic-state watch here reported them in the turn report).
 
 The agent-facing `get_diplomacy_sessions`, `diplomacy_respond` and `respond_to_deal` tools were removed. The methods are internal.
 
@@ -793,16 +804,16 @@ Agents do not vote. Only the local player can, so with several agents one of the
 What the agent sees:
 
 - The World Congress section of the game state gives the turns until the next session, says on the session turn that the agent cannot vote and that the built-in AI may spend its favor, and afterwards lists the resolutions in effect with every player's votes.
-- `end_turn` notes the session turn (`_note_congress_due`), and the seat's next turn report says the session was held and what passed (`_congress_outcome_events`).
+- `end_turn` notes the session turn (`_note_congress_due`), and the change tracker's first read once the session has been held says so and what passed (`congress_outcome_notes`).
 
-The fallback: if a session opens for an agent seat all the same (the listener missing, or a session of a kind not seen yet), `end_turn` notices it the way it used to — the InGame probe sees an active turn with no request in flight, and during the GameCore-only wait `seat_turn_active.lua` sees the re-activated turn, which is the cue for the one InGame session check. It then casts one free vote for option A on the first target of each resolution, submits with `congress_submit.lua`, logs a warning and notes the votes for the turn report. This path ran live on 2026-12-05 when agents still voted themselves (default vote on Sovereignty, submit, play passed to P0 on T56).
+The fallback: if a session opens for an agent seat all the same (the listener missing, or a session of a kind not seen yet), `end_turn` notices it the way it used to — the InGame probe sees an active turn with no request in flight, and during the GameCore-only wait `seat_turn_active.lua` sees the re-activated turn, which is the cue for the one InGame session check. It then casts one free vote for option A on the first target of each resolution, submits with `congress_submit.lua`, logs a warning and notes the votes for the seat's next change report (`GameState._change_notes`). This path ran live on 2026-12-05 when agents still voted themselves (default vote on Sovereignty, submit, play passed to P0 on T56).
 
 An earlier design let the agent vote: `end_turn` returned the open session, the agent voted with a `vote_world_congress` command and the next `end_turn` submitted. It worked for one agent and was removed when a second agent made it unfair.
 
 Run through the tools on 2026-12-06 (Sumeria as the only agent, T55 to T57, the listener added to a running game by the keeper):
 
 - **T55, the session turn.** Sumeria's `end_turn` returned "Turn 55 ended" at once, and `get_seats` showed turn 55 with P0 on the clock. The session opened in the human's UI, and the human voted and submitted there.
-- **T56 report and state.** The rollover report began with "the session was held" and one line per resolution (Sovereignty and Patronage, both as option A), and the World Congress section read "next session in 20 turns" with every player's votes.
+- **T56 report and state.** The rollover report (the turn report of the time) began with "the session was held" and one line per resolution (Sovereignty and Patronage, both as option A), and the World Congress section read "next session in 20 turns" with every player's votes.
 - **T56, an ordinary turn.** After Sumeria's `end_turn`, `get_seats` showed turn 56 with P0 on the clock, and a moment later turn 57.
 - **The command is gone.** `vote_world_congress` was refused as an unknown action.
 
@@ -906,7 +917,7 @@ The fix is a per-tool annotation, with a hard ceiling of 500,000 characters:
 
 `city:GetGrowth():GetTurnsUntilGrowth()` returns -1 when the city is not growing, and `GetTurnsUntilStarvation()` returns -1 when it is not starving. Both can be -1 at once: the city is stagnant. The native UI (`CitySupport.lua`) combines them into one number: turns to growth when growing, minus the turns to starvation when starving, otherwise 0. It never shows the raw -1. An occupied city (`city:IsOccupied()`) shows an "occupied" label instead.
 
-`GetFoodSurplus()` is the raw surplus. `GetHousingGrowthModifier()` is the multiplier housing applies to it, so a city with a positive surplus can still report -1 turns to growth. The city list (`cities.lua`) prints the status and the multiplier this way. The turn snapshot (`cities_snapshot.lua`) carries the same fields, and the end-turn growth alerts (`_growth_alerts` in `end_turn.py`) use them: starving when turns to starvation is not -1, stagnant when both are -1, and no stagnation alert for an occupied city.
+`GetFoodSurplus()` is the raw surplus. `GetHousingGrowthModifier()` is the multiplier housing applies to it, so a city with a positive surplus can still report -1 turns to growth. The city list (`cities.lua`) prints the status and the multiplier this way. (The end-turn growth alerts that read the same fields were removed on 2026-12-18 with the turn report; the city list is where the agent sees growth.)
 
 ### Which city a tile is allocated to
 

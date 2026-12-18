@@ -13,27 +13,6 @@ class ScoreEntry:
 
 
 @dataclass
-class RivalSnapshot:
-    """Per-turn stats for a rival civ, for diary power curves."""
-
-    id: int
-    name: str
-    score: int
-    cities: int
-    pop: int
-    sci: float
-    cul: float
-    gold: float
-    mil: int
-    techs: int
-    civics: int
-    faith: float
-    sci_vp: int
-    diplo_vp: int
-    stockpiles: dict[str, int] = field(default_factory=dict)
-
-
-@dataclass
 class PlayerRow:
     """One row per player per turn for diary JSONL (long format)."""
 
@@ -427,55 +406,13 @@ class DiplomacySession:
 
     Minimal by design: the only consumer is end_turn's auto-resolve
     (_auto_clear_diplomacy), which closes sessions silently.  No
-    relationship/war flag — war and denounce *events* come from the
-    diplomatic-state watch instead (see build_diplo_state_watch_query).
+    relationship/war flag — war declarations and denouncements reach the
+    agent as the game's own notifications.
     """
 
     other_player_id: int
     other_civ_name: str
     other_leader_name: str
-
-
-@dataclass
-class CitySnapshot:
-    """Minimal city state for diffing between turns."""
-
-    city_id: int
-    name: str
-    population: int
-    currently_building: str
-    food_surplus: float = 0.0
-    # -1 when the city is not growing; turns_to_starve is -1 when it is not
-    # starving. Both are -1 for a stagnant city.
-    turns_to_grow: int = 0
-    loyalty: float = 100.0
-    loyalty_per_turn: float = 0.0
-    turns_to_starve: int = -1
-    # Multiplier housing applies to the food surplus: 1.0 with room to grow,
-    # lower near the cap (x0.25 seen live at population equal to housing).
-    housing_multiplier: float = 1.0
-    occupied: bool = False
-
-
-@dataclass
-class TurnSnapshot:
-    """Full game state snapshot taken before/after end_turn."""
-
-    turn: int
-    units: dict[int, UnitInfo]  # keyed by unit_id
-    cities: dict[int, CitySnapshot]  # keyed by city_id
-    current_research: str
-    current_civic: str
-    stockpiles: list[ResourceStockpile] = field(default_factory=list)
-
-
-@dataclass
-class TurnEvent:
-    """An event detected by diffing two snapshots."""
-
-    priority: int  # 1=critical, 2=important, 3=info
-    category: str  # "unit", "city", "research", "civic"
-    message: str
 
 
 @dataclass
@@ -608,24 +545,6 @@ class OwnedResource:
     improved: bool
     x: int
     y: int
-
-@dataclass
-class ThreatInfo:
-    """A hostile military unit spotted near our empire."""
-
-    unit_type: str
-    x: int
-    y: int
-    hp: int
-    max_hp: int
-    combat_strength: int
-    ranged_strength: int
-    distance: int
-    owner_id: int = 63
-    owner_name: str = "Barbarian"
-    is_city_state: bool = False
-    unit_id: int = 0  # engine per-player unit ID; unique only with owner_id
-
 
 @dataclass
 class VictoryPlayerProgress:

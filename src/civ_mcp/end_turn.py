@@ -1,4 +1,9 @@
-"""End-turn state machine — snapshot, blocker resolution, turn advancement."""
+"""End-turn state machine — blocker resolution, turn advancement.
+
+What changed during the turn rollover is not reported here: the change
+tracker (change_tracker.py) reports it on the seat's first read of its next
+turn.
+"""
 
 from __future__ import annotations
 
@@ -9,11 +14,8 @@ from typing import TYPE_CHECKING
 from civ_mcp import handoff, lua as lq
 from civ_mcp.connection import LuaError
 from civ_mcp.crash_dialogs import detect_crash_dialogs
-from civ_mcp.effect_feed import collect_effects
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
-
     from civ_mcp.game_state import GameState
     from civ_mcp.seats import Seat
 
@@ -67,7 +69,7 @@ async def _poll_advanced(
 # the local-player slot back to the human as soon as the first built-in AI
 # player starts its turn (lua/handoff_return_to_human.lua), so the session
 # opens for the human.  The agents get the built-in AI's votes and read the
-# outcome in the game state and in their next turn report.
+# outcome in the game state and in the change report of their next turn.
 #
 # If a session opens for an agent seat all the same, end_turn casts one free
 # vote for option A on each resolution and submits, so the game cannot stall.
@@ -82,7 +84,7 @@ async def _note_congress_due(gs: GameState, turn: int | None) -> None:
     """Remember that a session is held at the end of this turn.
 
     Called right before the end-turn request is sent, so that the seat's next
-    turn report can say what the session decided (_congress_outcome_events).
+    change report can say what the session decided (congress_outcome_notes).
     """
     try:
         status = await gs.get_world_congress()
@@ -139,7 +141,7 @@ async def _cast_default_votes(gs: GameState) -> None:
 
     The game's own screen does not let a player submit without a choice on
     every resolution, so nothing is left blank here either.  What was cast is
-    noted for the turn report.
+    noted for the seat's next change report.
     """
     try:
         status = await gs.get_world_congress()
@@ -157,12 +159,12 @@ async def _cast_default_votes(gs: GameState) -> None:
             continue
         log.info("Default World Congress vote on %s: %s", res.name, result)
         if result.startswith("Error"):
-            gs._diplo_auto_notes.append(
+            gs._change_notes.append(
                 f"World Congress: the session opened for your civ, and the "
                 f"automatic vote on {res.name} failed ({result})."
             )
         else:
-            gs._diplo_auto_notes.append(
+            gs._change_notes.append(
                 f"World Congress: the session opened for your civ, so one free "
                 f"vote was cast automatically on {res.name} for option A"
                 + (f" on {target}." if target else ".")
@@ -245,29 +247,26 @@ async def _congress_poll(
     return message
 
 
-async def _congress_outcome_events(gs: GameState) -> list[lq.TurnEvent]:
-    """Turn-report lines for a session held since this seat ended its turn."""
+async def congress_outcome_notes(gs: GameState) -> list[str]:
+    """Report lines for a session held since this seat ended its turn.
+
+    Read by the change tracker on every read; costs nothing unless a session
+    was due (``_note_congress_due``).
+    """
     if gs._congress_due_turn is None:
         return []
     try:
         status = await gs.get_world_congress()
     except Exception:
-        log.warning("World Congress read for the turn report failed", exc_info=True)
+        log.warning("World Congress read for the change report failed", exc_info=True)
         return []
     if status.is_in_session or status.turns_until_next == 0:
         # Not held yet (the turn did not advance); report it next time.
         return []
     gs._congress_due_turn = None
-    events = [
-        lq.TurnEvent(
-            priority=1,
-            category="diplomacy",
-            message=(
-                "World Congress: the session was held. The built-in AI voted "
-                "for your civ; every player's votes are in the World Congress "
-                "section."
-            ),
-        )
+    notes = [
+        "World Congress: the session was held. The built-in AI voted for your "
+        "civ; every player's votes are in the World Congress section."
     ]
     for res in status.resolutions:
         outcome = "A" if res.winner == 0 else "B" if res.winner == 1 else "?"
@@ -275,118 +274,50 @@ async def _congress_outcome_events(gs: GameState) -> list[lq.TurnEvent]:
             res.effect_a if res.winner == 0 else res.effect_b if res.winner == 1 else ""
         )
         chosen = f" ({res.chosen_thing})" if res.chosen_thing else ""
-        events.append(
-            lq.TurnEvent(
-                priority=1,
-                category="diplomacy",
-                message=f"World Congress: {res.name} passed as option {outcome}{chosen}: {effect}",
-            )
+        notes.append(
+            f"World Congress: {res.name} passed as option {outcome}{chosen}: {effect}"
         )
-    return events
+    return notes
 
 
-async def clear_diplomacy_after_batch(gs: GameState) -> list[str]:
+async def clear_diplomacy_after_batch(gs: GameState) -> None:
     """Diplomacy housekeeping at the end of a command batch.
 
     A command can leave a diplomacy session open that nothing of ours
     started: meeting a civilization opens a first-meeting session, and a
     diplomatic action sent to that civ while it is open gets no answer
     (live-verified, see docs/engine-and-project-notes.md). So the batch ends
-    with the same clean-up as end_turn. Returns the notes to show the agent:
-    wars and denouncements that began. A newly met civ is left out, because
-    the world watch describes it in full for the same batch.
+    with the same clean-up as end_turn.
 
     Never raises: a failure is logged and the batch result stands.
     """
     try:
-        _, notes = await _auto_clear_diplomacy(gs, report_met=False)
+        await _auto_clear_diplomacy(gs)
     except Exception:
         log.warning("Diplomacy auto-clear after a command batch failed", exc_info=True)
-        return []
-    return notes
 
 
-async def _auto_clear_diplomacy(
-    gs: GameState, report_met: bool = True
-) -> tuple[bool, list[str]]:
+async def _auto_clear_diplomacy(gs: GameState) -> bool:
     """Diplomacy housekeeping at every end_turn checkpoint and after every
-    command batch: watch diplomatic-state transitions, reject pending deals,
-    close open sessions.
-
-    With ``report_met`` False a newly met civ is recorded in the state watch
-    but gets no note (see ``clear_diplomacy_after_batch``).
+    command batch: reject pending deals, close open sessions.
 
     Built-in-AI proposals and deals toward a managed agent are rare (the
     agent is only a valid target while it holds the local-player slot) and
     the agent has no interactive path for them — so they are resolved
     automatically and SILENTLY: surfacing them would invite the agent to
-    hunt for a way to respond that does not exist.  The only things
-    returned as report lines are important events that expect no reaction:
-    war declarations and denunciations, detected by diffing each rival's
-    diplomatic state (``gs._diplo_state_watch``) — NOT from sessions, whose
-    at-war flag cannot distinguish "war declared" from "peace offer from a
-    wartime rival".  The state watch also catches wars/denouncements that
-    land with no session at all while the agent is off the clock.
+    hunt for a way to respond that does not exist.  What the agent should
+    know reaches it by other ways: a war declaration or denouncement as the
+    game's own notification, a meeting from the change tracker.
 
-    Returns ``(any_resolved, notes)`` — ``any_resolved`` is True when at
-    least one deal or session was found (and resolved), so callers can
-    distinguish "nothing to do" from "cleared a blocker".
+    Returns True when at least one deal or session was found (and
+    resolved), so callers can distinguish "nothing to do" from "cleared a
+    blocker".
 
     Ordering matters: a pending deal IS a session, and rejecting it via
     SendWorkingDeal is the clean decline — a bare CloseSession would leave
     the offer in limbo — so deals are always handled before the blanket
     session sweep.
     """
-    notes: list[str] = []
-
-    # 0. Diplomatic-state watch: report transitions into WAR or DENOUNCED,
-    # and newly met civilizations.  The first observation of each player is
-    # adopted silently so standing wars/denouncements are not replayed as
-    # fresh events after a server restart; our own declarations/denounces
-    # are pre-marked by GameState.send_diplomatic_action for the same
-    # reason.  Once the watch has been seeded by a first successful query, a
-    # player seen for the first time is reported as newly met.
-    try:
-        lines = await gs.conn.execute_write(
-            lq.build_diplo_state_watch_query(), perspective=False
-        )
-        for line in lines:
-            if not line.startswith("DIPLO_STATE|"):
-                continue
-            parts = line.split("|")
-            if len(parts) < 5:
-                continue
-            pid = int(parts[1])
-            civ, leader = parts[2], parts[3]
-            state = parts[4].upper()
-            prev = gs._diplo_state_watch.get(pid)
-            gs._diplo_state_watch[pid] = state
-            if prev is None:
-                # The query lists met civs only, so a player that appears
-                # after the first observation has just been met.
-                if gs._diplo_watch_seeded and report_met:
-                    notes.append(
-                        f"MET — {civ} ({leader}), a new civilization."
-                        " See the diplomacy state."
-                    )
-                continue
-            if prev == state:
-                continue
-            if "WAR" in state and "WAR" not in prev:
-                notes.append(
-                    f"WAR — {civ} ({leader}) is now at war with us!"
-                    " Reassess: check unit positions, city defenses, and"
-                    " military strength."
-                )
-            elif "DENOUNCED" in state and "DENOUNCED" not in prev:
-                notes.append(
-                    f"DENOUNCED by {civ} ({leader}) — expect relationship"
-                    " penalties; check grievances in the diplomacy state."
-                )
-        gs._diplo_watch_seeded = True
-    except Exception:
-        log.warning("Diplomatic-state watch failed", exc_info=True)
-
     # 1. Reject pending trade deals (also closes their sessions).
     any_resolved = False
     try:
@@ -411,13 +342,12 @@ async def _auto_clear_diplomacy(
 
     # 2. Close any remaining diplomacy sessions — silently.  (Whatever the
     # session carried — proposal, demand, peace offer — the agent cannot
-    # interact with it; wars and denounces are already reported by the
-    # state watch above.)
+    # interact with it; wars and denounces reach it as notifications.)
     try:
         sessions = await gs.get_diplomacy_sessions()
     except Exception:
         log.warning("Diplomacy session scan failed", exc_info=True)
-        return any_resolved, notes
+        return any_resolved
     for s in sessions:
         try:
             await gs.conn.execute_write(
@@ -439,7 +369,7 @@ async def _auto_clear_diplomacy(
         # human's display — dismiss it through the view's own Close(),
         # delayed and in the DiplomacyActionView context.
         asyncio.create_task(gs._cleanup_diplo_screen())
-    return any_resolved, notes
+    return any_resolved
 
 
 async def _check_mid_turn_diplomacy(
@@ -453,12 +383,10 @@ async def _check_mid_turn_diplomacy(
     Returns ``(message, advanced)``.  ``message`` is None unless the turn
     failed to advance after resolution (the caller tells the agent to
     re-invoke end_turn).  Proposals/deals are never surfaced to the agent —
-    only auto-resolved; wars land in the turn report via
-    ``gs._diplo_auto_notes``.
+    only auto-resolved.
     """
     try:
-        resolved, notes = await _auto_clear_diplomacy(gs)
-        gs._diplo_auto_notes.extend(notes)
+        resolved = await _auto_clear_diplomacy(gs)
         if not resolved:
             return None, False
 
@@ -472,7 +400,7 @@ async def _check_mid_turn_diplomacy(
             if advanced:
                 break
         if advanced:
-            return None, True  # turn advanced, caller handles snapshot
+            return None, True
         # Original ACTION_ENDTURN was consumed — next call must re-send
         gs._pending_end_turn = False
         gs._pending_end_turn_from = None
@@ -481,7 +409,7 @@ async def _check_mid_turn_diplomacy(
             "call end_turn again."
         ), False
     except Exception:
-        log.debug("Mid-turn diplomacy check failed", exc_info=True)
+        log.warning("Mid-turn diplomacy check failed", exc_info=True)
         return None, False
 
 
@@ -498,332 +426,8 @@ async def _get_turn_number(gs: GameState) -> int | None:
     return None
 
 
-async def _check_victory_proximity(gs: GameState) -> list[lq.TurnEvent]:
-    """Lightweight per-turn check for foreign victory threats."""
-    events: list[lq.TurnEvent] = []
-    lines = await gs.conn.execute_write(lq.build_victory_proximity_query())
-    enabled: set[str] = set()
-    for line in lines:
-        if line.startswith("VENABLED|"):
-            enabled.add(line.split("|", 1)[1])
-    for line in lines:
-        if line.startswith("REL_THREAT|"):
-            if enabled and "VICTORY_RELIGIOUS" not in enabled:
-                continue
-            parts = line.split("|")
-            if len(parts) >= 4:
-                civ_name, rel_name = parts[1], parts[2]
-                count, total = int(parts[3]), int(parts[4])
-                if count >= total:
-                    events.append(
-                        lq.TurnEvent(
-                            priority=1,
-                            category="victory",
-                            message=f"!!! RELIGIOUS VICTORY IMMINENT: {civ_name}'s {rel_name} is majority in ALL {total} civilizations!",
-                        )
-                    )
-                elif count >= total - 1:
-                    events.append(
-                        lq.TurnEvent(
-                            priority=1,
-                            category="victory",
-                            message=f"!! RELIGIOUS VICTORY THREAT: {civ_name}'s {rel_name} is majority in {count}/{total} civilizations!",
-                        )
-                    )
-        elif line.startswith("DIPLO_THREAT|"):
-            if enabled and "VICTORY_DIPLOMATIC" not in enabled:
-                continue
-            parts = line.split("|")
-            if len(parts) >= 3:
-                dvp = int(parts[2])
-                if dvp >= 20:
-                    events.append(
-                        lq.TurnEvent(
-                            priority=1,
-                            category="victory",
-                            message=f"!!! DIPLOMATIC VICTORY IMMINENT: {parts[1]} has {dvp}/20 DVP — wins immediately, does NOT wait for World Congress!",
-                        )
-                    )
-                elif dvp >= 18:
-                    events.append(
-                        lq.TurnEvent(
-                            priority=1,
-                            category="victory",
-                            message=f"!! DIPLOMATIC VICTORY THREAT: {parts[1]} has {dvp}/20 DVP — wins IMMEDIATELY at 20, does not wait for WC. Must strip DVP at next World Congress BEFORE they reach 20.",
-                        )
-                    )
-                elif dvp >= 15:
-                    events.append(
-                        lq.TurnEvent(
-                            priority=1,
-                            category="victory",
-                            message=f"!! DIPLOMATIC VICTORY THREAT: {parts[1]} has {dvp}/20 DVP!",
-                        )
-                    )
-                else:
-                    events.append(
-                        lq.TurnEvent(
-                            priority=2,
-                            category="victory",
-                            message=f"Diplomatic race: {parts[1]} has {dvp}/20 DVP.",
-                        )
-                    )
-        elif line.startswith("SCI_THREAT|"):
-            if enabled and "VICTORY_TECHNOLOGY" not in enabled:
-                continue
-            parts = line.split("|")
-            if len(parts) >= 4:
-                vp, needed = int(parts[2]), int(parts[3])
-                if vp >= needed - 1:
-                    events.append(
-                        lq.TurnEvent(
-                            priority=1,
-                            category="victory",
-                            message=f"!! SCIENCE VICTORY IMMINENT: {parts[1]} has {vp}/{needed} space race projects!",
-                        )
-                    )
-                elif vp >= 1:
-                    events.append(
-                        lq.TurnEvent(
-                            priority=2,
-                            category="victory",
-                            message=f"Science race: {parts[1]} has {vp}/{needed} space race projects.",
-                        )
-                    )
-    return events
-
-
-async def _check_empire_warnings(
-    gs: GameState,
-    snap: lq.TurnSnapshot | None,
-) -> tuple[list[lq.TurnEvent], int | None]:
-    """Lightweight alerts that compensate for the Sensorium Effect.
-
-    Surfaces information a human player would notice via passive visual cues:
-    scoreboard position, idle trade routes, resource caps, loyalty crises,
-    military imbalance, and gold deficits.
-
-    Returns (events, score) where score is the current game score if available.
-    """
-    events: list[lq.TurnEvent] = []
-    game_score: int | None = None
-
-    # --- Loyalty crisis (from snapshot cities) ---
-    if snap:
-        for cs in snap.cities.values():
-            if cs.loyalty_per_turn < -5:
-                turns_left = (
-                    int(cs.loyalty / abs(cs.loyalty_per_turn))
-                    if cs.loyalty_per_turn < 0
-                    else 99
-                )
-                events.append(
-                    lq.TurnEvent(
-                        priority=1,
-                        category="city",
-                        message=(
-                            f"LOYALTY CRISIS: {cs.name} losing {cs.loyalty_per_turn:+.1f}/t "
-                            f"(loyalty {cs.loyalty:.0f}) — will rebel in ~{turns_left} turns!"
-                        ),
-                    )
-                )
-            elif cs.loyalty < 30 and cs.loyalty_per_turn < 0:
-                events.append(
-                    lq.TurnEvent(
-                        priority=2,
-                        category="city",
-                        message=f"LOYALTY WARNING: {cs.name} at {cs.loyalty:.0f} loyalty ({cs.loyalty_per_turn:+.1f}/t)",
-                    )
-                )
-
-    # --- Resource cap (from snapshot stockpiles) ---
-    if snap:
-        for s in snap.stockpiles:
-            net = s.per_turn - s.demand + s.imported
-            if s.cap > 0 and s.amount >= s.cap and net > 0:
-                events.append(
-                    lq.TurnEvent(
-                        priority=3,
-                        category="economy",
-                        message=(
-                            f"RESOURCE CAP: {s.name} {s.amount}/{s.cap} ({net:+d}/t) "
-                            f"— excess is wasted. Trade surplus or spend it."
-                        ),
-                    )
-                )
-
-    # --- Gold deficit (quick overview query) ---
-    try:
-        ov_lines = await gs.conn.execute_write(lq.build_overview_query())
-        overview = lq.parse_overview_response(ov_lines)
-    except Exception:
-        log.debug("Overview query for warnings failed", exc_info=True)
-        overview = None
-
-    if overview:
-        game_score = overview.score
-        if (
-            overview.gold_per_turn < 0
-            and overview.gold < abs(overview.gold_per_turn) * 20
-        ):
-            turns_to_zero = (
-                int(overview.gold / abs(overview.gold_per_turn))
-                if overview.gold_per_turn < 0
-                else 99
-            )
-            events.append(
-                lq.TurnEvent(
-                    priority=2,
-                    category="economy",
-                    message=(
-                        f"DEFICIT: Gold {overview.gold_per_turn:+.0f}/t with {overview.gold:.0f} in treasury "
-                        f"— bankrupt in ~{turns_to_zero} turns."
-                    ),
-                )
-            )
-
-    # --- Idle trade routes (lightweight Lua query) ---
-    try:
-        tr_lines = await gs.conn.execute_write(lq.build_trade_capacity_check())
-        for line in tr_lines:
-            if line.startswith("TRCAP|"):
-                parts = line.split("|")
-                cap, active = int(parts[1]), int(parts[2])
-                idle = cap - active
-                if idle > 0:
-                    events.append(
-                        lq.TurnEvent(
-                            priority=2,
-                            category="economy",
-                            message=(
-                                f"IDLE TRADE ROUTE: {idle} unused route "
-                                f"{'capacity' if idle == 1 else 'capacities'} "
-                                f"({active}/{cap} active). Build a Trader or assign an idle one."
-                            ),
-                        )
-                    )
-                break
-    except Exception:
-        log.debug("Trade capacity check failed", exc_info=True)
-
-    # --- Scoreboard + military disparity (rival snapshot, every 5 turns) ---
-    turn = snap.turn if snap else 0
-    if turn > 0 and turn % 5 == 0:
-        try:
-            rival_lines = await gs.conn.execute_write(lq.build_rival_snapshot_query())
-            rivals = lq.parse_rival_snapshot_response(rival_lines)
-            if rivals and overview:
-                our_sci = overview.science_yield
-                # Compute science rankings
-                all_sci = [(r.name, r.sci) for r in rivals] + [("You", our_sci)]
-                all_sci.sort(key=lambda x: x[1], reverse=True)
-                our_rank = next(i + 1 for i, (n, _) in enumerate(all_sci) if n == "You")
-                leader_name, leader_sci = all_sci[0]
-                if our_rank > 1 and len(all_sci) > 2:
-                    events.append(
-                        lq.TurnEvent(
-                            priority=2,
-                            category="scoreboard",
-                            message=(
-                                f"SCOREBOARD: Your science ({our_sci:.1f}/t) ranks "
-                                f"{our_rank} of {len(all_sci)}. "
-                                f"Leader: {leader_name} at {leader_sci:.1f}/t."
-                            ),
-                        )
-                    )
-
-                # Military disparity. Read from InGame, like every other
-                # military strength read (the rival snapshot above included):
-                # the same line sent to GameCore failed with a Lua runtime
-                # error (seen in the server log, 2026-12-10).
-                our_mil = 0
-                try:
-                    our_mil_lines = await gs.conn.execute_write(
-                        "local me = Game.GetLocalPlayer(); "
-                        "print(Players[me]:GetStats():GetMilitaryStrength()); "
-                        'print("---END---")'
-                    )
-                    our_mil = int(float(our_mil_lines[0]))
-                except Exception:
-                    log.warning(
-                        "Own military strength read failed; no military "
-                        "disparity warning this turn",
-                        exc_info=True,
-                    )
-                if our_mil > 0:
-                    for r in rivals:
-                        if r.mil >= our_mil * 2:
-                            events.append(
-                                lq.TurnEvent(
-                                    priority=2,
-                                    category="military",
-                                    message=(
-                                        f"MILITARY WARNING: {r.name} has {r.mil} military "
-                                        f"({r.mil / our_mil:.1f}x ours at {our_mil})."
-                                    ),
-                                )
-                            )
-        except Exception:
-            log.warning("Rival snapshot for warnings failed", exc_info=True)
-
-    return events, game_score
-
-
-def _growth_alerts(cities: Iterable[lq.CitySnapshot]) -> list[lq.TurnEvent]:
-    """Growth alerts for the post-turn report.
-
-    The engine reports -1 for turns to growth when a city is not growing and
-    -1 for turns to starvation when it is not starving; both are -1 for a
-    stagnant city, which can still show a positive raw food surplus (see the
-    growth note in docs/engine-and-project-notes.md).
-    """
-    events: list[lq.TurnEvent] = []
-    for cs in cities:
-        if cs.turns_to_starve != -1 or cs.food_surplus < 0:
-            when = (
-                f"loses a citizen in {cs.turns_to_starve} turns"
-                if cs.turns_to_starve != -1
-                else "will lose population"
-            )
-            events.append(
-                lq.TurnEvent(
-                    priority=1,
-                    category="city",
-                    message=f"STARVING: {cs.name} ({cs.food_surplus:+.1f} food/t) — {when}!",
-                )
-            )
-        elif cs.occupied:
-            # An occupied city cannot grow until it is ceded or the war
-            # ends; repeating that every turn is not actionable.
-            continue
-        elif cs.turns_to_grow == -1:
-            if cs.food_surplus > 0:
-                reason = (
-                    f"{cs.food_surplus:+.1f} food/t but housing multiplier "
-                    f"x{cs.housing_multiplier:.2f} — needs housing"
-                )
-            else:
-                reason = "0 food surplus — needs farm, granary, or trade route"
-            events.append(
-                lq.TurnEvent(
-                    priority=2,
-                    category="city",
-                    message=f"STAGNANT: {cs.name} ({reason})",
-                )
-            )
-        elif cs.turns_to_grow > 15:
-            events.append(
-                lq.TurnEvent(
-                    priority=3,
-                    category="city",
-                    message=f"SLOW GROWTH: {cs.name} ({cs.turns_to_grow}t to next pop, {cs.food_surplus:+.1f}/t)",
-                )
-            )
-    return events
-
-
 # Start of the message returned when blockers stop the turn ending.  server.py
-# checks for it to tell a refusal from a turn report.
+# checks for it to tell a refusal from an ended turn.
 BLOCKERS_PREFIX = "Turn NOT ended"
 
 
@@ -888,12 +492,12 @@ _MAX_RESENDS = 3
 async def execute_end_turn(
     gs: GameState, seat: Seat | None = None, force: bool = False
 ) -> str:
-    """End the turn with snapshot-diff event detection.
+    """End the turn.
 
     ``seat`` is set in human-vs-agent handoff mode, where several agents share
     one game.  Ending a seat's turn does not advance the game turn — it hands
     the local-player slot to the next civ — so advancement is detected by the
-    seat losing the slot, and the turn report is deferred until it comes back.
+    seat losing the slot.
 
     Without ``force``, unresolved end-turn blockers are returned to the agent
     and the turn is not ended.  With ``force`` the turn is ended anyway as
@@ -944,11 +548,9 @@ async def execute_end_turn(
     # 1. Diplomacy sessions and pending deals block turn advancement.  The
     # agent has no interactive path for AI-initiated diplomacy (by design —
     # see _auto_clear_diplomacy), so resolve everything automatically:
-    # reject deals, close sessions, and stash informational notes (wars)
-    # for the turn report instead of blocking.
+    # reject deals and close sessions instead of blocking.
     try:
-        _, notes = await _auto_clear_diplomacy(gs)
-        gs._diplo_auto_notes.extend(notes)
+        await _auto_clear_diplomacy(gs)
     except Exception:
         log.warning("Pre-end-turn diplomacy auto-clear failed", exc_info=True)
 
@@ -1404,7 +1006,7 @@ async def execute_end_turn(
                         turn_at_entry,
                         turn_now,
                     )
-                    break  # fall through to snapshot/diff flow
+                    break  # fall through to the end-turn request
 
                 # Unfinished business is reported to the agent, who decides
                 # whether to deal with it or to end the turn anyway with
@@ -1442,40 +1044,8 @@ async def execute_end_turn(
             log.warning("Blocking check failed, proceeding anyway", exc_info=True)
             break
 
-    # Take pre-turn snapshot.
-    # When re-entering after mid-turn diplomacy (_pending_end_turn=True),
-    # the turn may have already advanced. Use the previous call's snapshot
-    # as the baseline so the diff captures what changed across the turn.
-    threats_before: list[lq.ThreatInfo] = []
-    if wc_resume:
-        # The turn was ended by an earlier call: the last snapshot is the
-        # nearest thing to a baseline from before the other civs moved.
-        snap_before = gs._last_snapshot
-    elif gs._pending_end_turn and gs._last_snapshot is not None:
-        snap_before = gs._last_snapshot
-        log.debug(
-            "Using previous snapshot (turn %s) as baseline for pending end-turn",
-            snap_before.turn,
-        )
-    else:
-        try:
-            snap_before = await gs._take_snapshot()
-        except Exception:
-            log.debug("Pre-turn snapshot failed", exc_info=True)
-            snap_before = gs._last_snapshot
-
-    # Pre-turn threat scan (for fog-of-war direction tracking)
-    if not wc_resume:
-        try:
-            pre_threat_lines = await gs.conn.execute_read(lq.build_threat_scan_query())
-            threats_before = lq.parse_threat_scan_response(pre_threat_lines)
-        except Exception:
-            log.debug("Pre-turn threat scan failed", exc_info=True)
-
-    if wc_resume:
-        turn_before = turn_at_entry
-    else:
-        turn_before = snap_before.turn if snap_before else await _get_turn_number(gs)
+    # With a congress session open the turn was ended by an earlier call.
+    turn_before = turn_at_entry if wc_resume else await _get_turn_number(gs)
 
     # Request end turn — but skip if a previous ACTION_ENDTURN is still in flight.
     # This prevents duplicate requests that cause turns to skip (e.g. 412 → 415).
@@ -1520,7 +1090,7 @@ async def execute_end_turn(
             turn_before = gs._pending_end_turn_from
     else:
         # A World Congress session held at the end of this turn goes into the
-        # seat's next turn report.
+        # seat's next change report.
         await _note_congress_due(gs, turn_before)
         await gs.conn.execute_write(lua)
         gs._pending_end_turn = True
@@ -1881,18 +1451,10 @@ async def execute_end_turn(
 
     # Seated (handoff) mode: the agent has handed the human slot on, but the
     # round is not over — the human and the other agents still have to play,
-    # and the game turn has not incremented.  Querying now would report a
-    # half-finished round, and hammering the InGame context while other civs
-    # process is what stalls the AI.  So stash the baseline and build the
-    # report when this seat gets the slot back (see wait_for_turn).
+    # and the game turn has not incremented.  What changes meanwhile is
+    # reported by the change tracker on the seat's first read of its next
+    # turn (change_tracker.py).
     if seat is not None:
-        from civ_mcp.seats import PendingTurnReport
-
-        seat.pending_report = PendingTurnReport(
-            snapshot=snap_before,
-            turn_before=turn_before,
-            threats_before=threats_before,
-        )
         return (
             f"Turn {turn_before} ended for P{seat.player_id}. "
             "Play has passed to the next civ.\n"
@@ -1922,136 +1484,7 @@ async def execute_end_turn(
                 f"GAME OVER — VICTORY! You won a {vtype} victory! The game has ended."
             )
 
-    return await build_post_turn_report(
-        gs, snap_before, turn_before, turn_after, threats_before
-    )
-
-
-async def build_post_turn_report(
-    gs: GameState,
-    snap_before: lq.TurnSnapshot | None,
-    turn_before: int | None,
-    turn_after: int | None,
-    threats_before: list[lq.ThreatInfo] | None = None,
-) -> str:
-    """Build the post-turn report: snapshot diff and warnings.
-
-    Split out of :func:`execute_end_turn` so the handoff path can defer it.
-    A seated agent ends its turn mid-round, so its report is built later —
-    when the human slot comes back to it and the game is idle again.
-    """
-    threats_before = threats_before or []
-    # Take post-turn snapshot and diff
-    snap_after = None
-    try:
-        snap_after = await gs._take_snapshot()
-        gs._last_snapshot = snap_after
-    except Exception:
-        log.warning("Post-turn snapshot failed — events will be limited", exc_info=True)
-
-    events: list[lq.TurnEvent] = []
-    if snap_before and snap_after:
-        events = gs._diff_snapshots(snap_before, snap_after)
-
-    # What the game showed since this seat last looked, from the end of its
-    # turn and from the other players' turns: the floating text on tiles it
-    # could see (effect_feed.py). Its notifications are in the game state's
-    # Notifications section, and its own units' HP changes come from the
-    # snapshot diff above.
-    for line in await collect_effects(gs, rollover=True) or []:
-        events.append(lq.TurnEvent(priority=3, category="feedback", message=line))
-
-    # Auto-resolve any diplomacy that arrived in the meantime (deals are
-    # declined, sessions closed — silently), then drain the informational
-    # notes (e.g. war declarations) stashed during end_turn into the report.
-    try:
-        _, notes = await _auto_clear_diplomacy(gs)
-        gs._diplo_auto_notes.extend(notes)
-    except Exception:
-        log.warning("Post-turn diplomacy auto-clear failed", exc_info=True)
-    for note in gs._diplo_auto_notes:
-        events.append(
-            lq.TurnEvent(priority=1, category="diplomacy", message=note)
-        )
-    gs._diplo_auto_notes = []
-
-    # A World Congress session held since this seat ended its turn.
-    events.extend(await _congress_outcome_events(gs))
-
-    # Threat scan — check for hostile units near cities
-    threats: list[lq.ThreatInfo] = []
-    try:
-        threat_lines = await gs.conn.execute_read(lq.build_threat_scan_query())
-        threats = lq.parse_threat_scan_response(threat_lines)
-        for t in threats:
-            rs_str = f" RS:{t.ranged_strength}" if t.ranged_strength > 0 else ""
-            events.append(
-                lq.TurnEvent(
-                    priority=2,
-                    category="unit",
-                    message=f"THREAT: {t.owner_name} {t.unit_type} CS:{t.combat_strength}{rs_str} HP:{t.hp}/{t.max_hp} spotted {t.distance} tiles away at ({t.x},{t.y})",
-                )
-            )
-    except Exception:
-        log.debug("Threat scan failed", exc_info=True)
-
-    # Fog-of-war direction tracking — diff pre/post threats
-    if threats_before:
-        try:
-            disappeared, _, _ = lq.diff_threats(threats_before, threats)
-            if disappeared:
-                positions = [(t.x, t.y) for t in disappeared]
-                fog_lines = await gs.conn.execute_read(
-                    lq.build_fog_neighbor_query(positions)
-                )
-                fog_dirs = lq.parse_fog_neighbor_response(fog_lines)
-                for t in disappeared:
-                    dirs = fog_dirs.get((t.x, t.y), [])
-                    if dirs:
-                        dir_str = "/".join(dirs)
-                        msg = (
-                            f"LOST CONTACT: {t.owner_name} {t.unit_type} "
-                            f"HP:{t.hp}/{t.max_hp} last seen at ({t.x},{t.y}) "
-                            f"— likely moved {dir_str} into fog"
-                        )
-                    else:
-                        msg = (
-                            f"VANISHED: {t.owner_name} {t.unit_type} "
-                            f"HP:{t.hp}/{t.max_hp} last at ({t.x},{t.y}) "
-                            f"— no adjacent fog (killed or garrisoned?)"
-                        )
-                    events.append(
-                        lq.TurnEvent(priority=1, category="unit", message=msg)
-                    )
-        except Exception:
-            log.debug("Fog direction tracking failed", exc_info=True)
-
-    events.sort(key=lambda e: e.priority)
-
-    # Victory proximity check (every turn — lightweight)
-    try:
-        victory_events = await _check_victory_proximity(gs)
-        events.extend(victory_events)
-    except Exception:
-        log.warning("Victory proximity check failed", exc_info=True)
-
-    # Growth alerts from post-turn city state
-    if snap_after:
-        events.extend(_growth_alerts(snap_after.cities.values()))
-
-    # Empire-wide warnings (scoreboard, idle trade, loyalty, military, gold)
-    game_score = None
-    try:
-        warning_events, game_score = await _check_empire_warnings(gs, snap_after)
-        events.extend(warning_events)
-    except Exception:
-        log.debug("Empire warnings failed", exc_info=True)
-
-    events.sort(key=lambda e: e.priority)
-    return gs._build_turn_report(
-        turn_before,
-        turn_after,
-        events,
-        stockpiles=snap_after.stockpiles if snap_after else None,
-        score=game_score,
+    return (
+        f"Turn {turn_before} -> {turn_after}. Call get_full_game_state: it "
+        "begins with what changed since your last command."
     )

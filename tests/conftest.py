@@ -24,6 +24,6 @@ def _no_diplomacy_clear_after_batches(monkeypatch):
     from civ_mcp import command_executor
 
     async def nothing(gs):
-        return []
+        return None
 
     monkeypatch.setattr(command_executor, "clear_diplomacy_after_batch", nothing)

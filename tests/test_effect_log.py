@@ -10,8 +10,8 @@ import asyncio
 import json
 
 from civ_mcp import command_executor, lua as lq
+from civ_mcp.change_tracker import collect_feedback, mark_effects
 from civ_mcp.command_executor import execute_commands
-from civ_mcp.effect_feed import collect_effects, mark_effects
 from civ_mcp.lua._helpers import SENTINEL
 
 
@@ -30,9 +30,14 @@ class _FakeConn:
 
 
 class _FakeGame:
+    """The fake connection has no execute_read, so the world watch of the
+    change tracker fails and the batches run with the feedback log alone."""
+
     def __init__(self, responses: list[list[str]]):
         self.conn = _FakeConn(responses)
         self._effect_seq: int | None = None
+        self._change_notes: list[str] = []
+        self._congress_due_turn = None
 
     async def unit_action(self, unit_id: int, unit_action: str) -> str:
         return f"ACTION|{unit_action} done"
@@ -107,33 +112,42 @@ def test_parse_and_format_each_kind():
     ]
 
 
-def test_rollover_leaves_out_what_the_report_covers_elsewhere():
-    """Lines taken from the live T85 -> T86 rollover."""
-    _, effects = lq.parse_effect_log(
-        [
-            "FX|1|85|F|10|20|[COLOR_GREEN]+10[ENDCOLOR]|Cree Warrior|",
-            "FX|2|85|F|23|20|[COLOR_GREEN]+15[ENDCOLOR]|your Warrior|",
-            "FX|3|86|F|10|20|[COLOR_LIGHTBLUE]+4XP[ENDCOLOR]|Cree Warrior|",
-            "FX|4|86|F|10|19|[COLOR_RED]-36[ENDCOLOR]|your Warrior|",
-            "FX|5|86|F|10|20|[COLOR_RED]-21[ENDCOLOR]|Cree Warrior|",
-            "FX|6|86|N|-1|-1|Choose a Civic|NOTIFICATION_CHOOSE_CIVIC|Choose one.",
-            "FX|7|86|F|17|17|+54 [ICON_Faith]||",
-            "FX|8|86|F|14|13|+5XP|your Scout|",
-            "FX_SEQ|8",
-        ]
-    )
-    assert lq.format_effects(effects, rollover=True) == [
+_ROLLOVER = [  # lines taken from the live T85 -> T86 rollover
+    "FX|1|85|F|10|20|[COLOR_GREEN]+10[ENDCOLOR]|Cree Warrior|",
+    "FX|2|85|F|23|20|[COLOR_GREEN]+15[ENDCOLOR]|your Warrior|",
+    "FX|3|86|F|10|20|[COLOR_LIGHTBLUE]+4XP[ENDCOLOR]|Cree Warrior|",
+    "FX|4|86|F|10|19|[COLOR_RED]-36[ENDCOLOR]|your Warrior|",
+    "FX|5|86|F|10|20|[COLOR_RED]-21[ENDCOLOR]|Cree Warrior|",
+    "FX|6|86|N|-1|-1|Choose a Civic|NOTIFICATION_CHOOSE_CIVIC|Choose one.",
+    "FX|7|86|F|17|17|+54 [ICON_Faith]||",
+    "FX|8|86|F|14|13|+5XP|your Scout|",
+    "FX_SEQ|8",
+]
+
+
+def test_own_unit_hp_floaters_are_left_to_the_world_watch():
+    """The world watch reports our units' HP from the units themselves; the
+    floaters are not raised for units out of the local player's view."""
+    _, effects = lq.parse_effect_log(_ROLLOVER)
+    assert lq.format_effects(effects) == [
         "+10 at (10,20) [Cree Warrior]",
         "+4XP at (10,20) [Cree Warrior]",
         "-21 at (10,20) [Cree Warrior]",
+        "Notification: Choose a Civic - Choose one.",
         "+54 Faith at (17,17)",
         "+5XP at (14,13) [your Scout]",
     ]
-    # Under a command nothing is left out.
-    assert len(lq.format_effects(effects)) == 8
 
 
-def test_completed_production_is_reported_under_a_command_and_at_rollover():
+def test_with_the_state_notifications_are_left_out():
+    """The Notifications section of the full game state lists them."""
+    _, effects = lq.parse_effect_log(_ROLLOVER)
+    lines = lq.format_effects(effects, with_state=True)
+    assert len(lines) == 5
+    assert not any(line.startswith("Notification:") for line in lines)
+
+
+def test_completed_production_is_reported_with_and_without_the_state():
     """Line shape from the live T54 -> T55 rollover."""
     _, effects = lq.parse_effect_log(
         [
@@ -143,27 +157,7 @@ def test_completed_production_is_reported_under_a_command_and_at_rollover():
     )
     expected = ["Adab completed production of DISTRICT_HOLY_SITE"]
     assert lq.format_effects(effects) == expected
-    assert lq.format_effects(effects, rollover=True) == expected
-
-
-def test_snapshot_diff_does_not_claim_completed_production():
-    """Seen live at T55: an enemy unit stepped on a district under
-    construction and the engine emptied the city's queue without finishing
-    it. A changed queue item is not a completion; the feedback log reports
-    those."""
-    from civ_mcp.game_state import GameState
-
-    def snap(building: str) -> lq.TurnSnapshot:
-        city = lq.CitySnapshot(
-            city_id=1, name="Sippar", population=6, currently_building=building
-        )
-        return lq.TurnSnapshot(
-            turn=55, units={}, cities={1: city}, current_research="None",
-            current_civic="None",
-        )
-
-    events = GameState._diff_snapshots(snap("DISTRICT_ENCAMPMENT"), snap("nothing"))
-    assert events == []
+    assert lq.format_effects(effects, with_state=True) == expected
 
 
 def test_notifications_section_shows_the_summary_of_news_only():
@@ -241,15 +235,15 @@ def test_parse_reports_a_missing_sequence_and_skips_bad_lines():
 
 def test_first_read_only_marks_the_place():
     gs = _FakeGame([["FX_SEQ|40"]])
-    assert asyncio.run(collect_effects(gs)) == []
+    assert asyncio.run(collect_feedback(gs)) == []
     assert gs._effect_seq == 40
     assert gs.conn.since == [lq.EFFECT_MARK_ONLY]
 
 
 def test_later_reads_ask_for_what_is_newer():
-    gs = _FakeGame([["FX_SEQ|40"], ["FX|41|9|F|1|2|-7|your Scout|", "FX_SEQ|41"]])
+    gs = _FakeGame([["FX_SEQ|40"], ["FX|41|9|F|1|2|+5XP|your Scout|", "FX_SEQ|41"]])
     asyncio.run(mark_effects(gs))
-    assert asyncio.run(collect_effects(gs)) == ["-7 at (1,2) [your Scout]"]
+    assert asyncio.run(collect_feedback(gs)) == ["+5XP at (1,2) [your Scout]"]
     assert gs.conn.since == [lq.EFFECT_MARK_ONLY, 40]
     assert gs._effect_seq == 41
 
@@ -257,7 +251,7 @@ def test_later_reads_ask_for_what_is_newer():
 def test_a_failed_read_returns_none_and_keeps_the_place():
     gs = _FakeGame([])  # no responses: execute_write raises IndexError
     gs._effect_seq = 12
-    assert asyncio.run(collect_effects(gs)) is None
+    assert asyncio.run(collect_feedback(gs)) is None
     assert gs._effect_seq == 12
 
 

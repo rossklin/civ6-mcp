@@ -33,6 +33,7 @@ from civ_mcp.game_store import (
     save_store,
 )
 from civ_mcp import narrate as nr
+from civ_mcp.change_tracker import collect_changes
 from civ_mcp.connection import GameConnection, LuaError
 from civ_mcp.game_state import GameState
 from civ_mcp.handoff import HandoffConfig, HandoffKeeper, TurnOwnership
@@ -2344,9 +2345,9 @@ async def _turn_timer_warning(seat: Seat, conn: GameConnection) -> str | None:
     )
 
 
-# Serialized although it only reads the game: it consumes the seat's pending
-# turn report and replaces its snapshot baseline.  It is also turn-gated,
-# see _TURN_GATED_READS.
+# Serialized although it only reads the game: it renews the seat's change
+# tracker baselines (change_tracker.py).  It is also turn-gated, see
+# _TURN_GATED_READS, so the tracker only reads on the seat's own turn.
 @seat_tool(
     serialized=True,
     annotations={"readOnlyHint": True},
@@ -2373,7 +2374,18 @@ async def get_full_game_state(ctx: Context) -> str:
 
     async def _run():
         app = _app(ctx)
+        # What changed since this seat's last read, read before the state so
+        # that the state is not older than the changes. On the first call of
+        # a turn this covers the other players' turns and the rollover.
+        changes = await collect_changes(gs, with_state=True)
         text = await gs.get_full_game_state(app.handoff_config.managed_ids)
+        if changes.lines:
+            text = (
+                "=== CHANGES SINCE YOUR LAST COMMAND ===\n"
+                + "\n".join(changes.lines)
+                + "\n\n"
+                + text
+            )
         status: TurnOwnership = await handoff.get_ownership(gs.conn)
         logger = _get_logger(ctx)
         if status is not None:
@@ -2387,48 +2399,6 @@ async def get_full_game_state(ctx: Context) -> str:
                 gs.spatial = spatial
             except Exception:
                 log.warning("Could not bind the logs to the game", exc_info=True)
-
-        # Prepend the deferred post-turn report (snapshot diff, threats,
-        # warnings) stashed when this seat ended its last turn. Built once —
-        # on the first get_full_game_state call after the seat is back on the
-        # clock — then consumed, so subsequent calls this turn don't re-diff
-        # against a stale baseline. Only built when we actually hold the
-        # local-player slot; otherwise the snapshot is mid-round and querying
-        # stalls the AI processing the turn.
-        try:
-            seat = _get_seat(ctx)
-            pending = seat.pending_report
-            if pending is not None:
-                own = await handoff.try_ownership(gs.conn)
-                if own.local_player == seat.player_id:
-                    # Consume before building so a build failure can't loop.
-                    seat.pending_report = None
-                    from civ_mcp.end_turn import build_post_turn_report
-
-                    try:
-                        report = await build_post_turn_report(
-                            gs,
-                            pending.snapshot,
-                            pending.turn_before,
-                            own.turn,
-                            pending.threats_before,
-                        )
-                        text = (
-                            "\n=== TURN ROLLOVER REPORT ===\n" + report + "\n\n" + text
-                        )
-                    except Exception:
-                        log.warning(
-                            "Deferred turn report failed", exc_info=True
-                        )
-                        text = (
-                            "=== TURN REPORT ===\n"
-                            "Turn report failed to build; query state "
-                            "directly.\n\n" + text
-                        )
-        except Exception:
-            log.warning(
-                "Failed to prepend deferred turn report", exc_info=True
-            )
 
         # Append mailbox deals (managed civ proposals).
         try:
@@ -2574,7 +2544,7 @@ async def execute_commands(ctx: Context, commands_json: str) -> str:
             # Diplomacy & trade.  No diplomacy_respond/get_diplomacy_sessions
             # or engine respond_to_deal: AI-initiated diplomacy toward an
             # agent is auto-resolved by end_turn (_auto_clear_diplomacy) —
-            # silent decline/dismiss, wars reported in the turn report.
+            # silent decline/dismiss; wars arrive as notifications.
             "send_diplomatic_action", "propose_peace",
             "form_alliance", "propose_trade",
             "respond_to_trade", "respond_to_diplo_action",

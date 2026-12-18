@@ -13,7 +13,7 @@ from civ_mcp import handoff
 from civ_mcp.connection import apply_perspective
 from civ_mcp.handoff import HandoffConfig, TurnOwnership
 from civ_mcp.lua import build_units_query
-from civ_mcp.seats import PendingTurnReport, view_as
+from civ_mcp.seats import view_as
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -424,8 +424,8 @@ class TestDescribeOwnership:
 # ---------------------------------------------------------------------------
 
 
-def _fake_seat(player_id: int, pending=None):
-    return types.SimpleNamespace(player_id=player_id, pending_report=pending)
+def _fake_seat(player_id: int):
+    return types.SimpleNamespace(player_id=player_id)
 
 
 def _fake_gs():
@@ -470,27 +470,14 @@ class TestWaitForTurn:
         assert "not installed" in result
         assert "reinstall_handoff" in result
 
-    def test_leaves_the_deferred_report_for_get_full_game_state(self, monkeypatch):
-        """wait_for_turn no longer builds the report — it leaves the stashed
-        baseline on the seat for get_full_game_state to consume next turn."""
-
-        async def fake_report(*a, **k):
-            raise AssertionError(
-                "wait_for_turn must not build the post-turn report"
-            )
-
+    def test_points_at_get_full_game_state_for_what_changed(self, monkeypatch):
+        """wait_for_turn reads nothing itself: the change tracker reports the
+        round on the seat's first get_full_game_state."""
         monkeypatch.setattr(handoff, "get_ownership", self._owner(1, turn=10))
-        monkeypatch.setattr("civ_mcp.end_turn.build_post_turn_report", fake_report)
-
-        seat = _fake_seat(
-            1, PendingTurnReport(snapshot="snap", turn_before=9, threats_before=["t"])
-        )
-        result = self._run(_fake_gs(), seat, timeout_seconds=1)
-        # Status points the agent at get_full_game_state for the report.
+        result = self._run(_fake_gs(), _fake_seat(1), timeout_seconds=1)
         assert "Your turn" in result
         assert "get_full_game_state" in result
-        # NOT consumed — get_full_game_state still has a baseline to diff against.
-        assert seat.pending_report is not None
+        assert "what changed" in result
 
     def test_polls_until_the_slot_arrives(self, monkeypatch):
         owners = [0, 2, 2, 1]

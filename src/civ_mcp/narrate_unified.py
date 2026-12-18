@@ -36,7 +36,7 @@ def narrate_full_state(
     # ── Units ──────────────────────────────────────────────────────
     if state.units:
         parts.append("\n## Units\n")
-        parts.append(nr.narrate_units(state.units, None, state.trade_routes))
+        parts.append(nr.narrate_units(state.units, state.trade_routes))
 
     # ── City and District Strikes ──────────────────────────────────
     if state.district_strikes:
@@ -59,7 +59,7 @@ def narrate_full_state(
 
     # NOTE: no "Pending Diplomacy"/"Pending Trades" sections — AI-initiated
     # diplomacy toward the agent is auto-resolved by end_turn (silently
-    # declined/dismissed; wars reported in the turn report), and surfacing
+    # declined/dismissed; wars arrive as notifications), and surfacing
     # pending items here would invite the agent to hunt for an interaction
     # path that does not exist.
 

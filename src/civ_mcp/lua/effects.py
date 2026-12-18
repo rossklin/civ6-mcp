@@ -141,21 +141,14 @@ def format_effect(effect: GameEffect) -> str | None:
 _PLAIN_NUMBER_RE = re.compile(r"[+-]\d+")
 
 
-def _covered_by_rollover_report(effect: GameEffect) -> bool:
-    """True for entries the turn rollover report already has a better
-    source for.
+def _own_unit_hp_floater(effect: GameEffect) -> bool:
+    """True for damage or healing of the seat's own units: a bare ``-36`` or
+    ``+15`` on a tile with one of its units.
 
-    Notifications: the Notifications section of the game state lists the
-    open ones with their text.
-
-    Damage and healing of the seat's own units (a bare ``-36`` or ``+15`` on
-    a tile with one of its units): the snapshot diff reports these from the
-    units' real HP. The floating text is not a complete record, because the
-    game's UI only raises it when the unit is in view of whoever is the
-    local player at that moment.
+    The world watch reports these from the units' real HP. The floating text
+    is not a complete record, because the game's UI only raises it when the
+    unit is in view of whoever is the local player at that moment.
     """
-    if effect.kind == "N":
-        return True
     return (
         effect.kind == "F"
         and _PLAIN_NUMBER_RE.fullmatch(effect.text) is not None
@@ -163,14 +156,17 @@ def _covered_by_rollover_report(effect: GameEffect) -> bool:
     )
 
 
-def format_effects(effects: list[GameEffect], rollover: bool = False) -> list[str]:
+def format_effects(effects: list[GameEffect], with_state: bool = False) -> list[str]:
     """Text lines for a batch of entries, without repeats or hidden ones.
 
-    ``rollover`` leaves out what the turn rollover report covers elsewhere.
+    ``with_state`` is for lines shown with the full game state, whose
+    Notifications section lists the open notifications: they are left out.
     """
     out: list[str] = []
     for effect in effects:
-        if rollover and _covered_by_rollover_report(effect):
+        if _own_unit_hp_floater(effect):
+            continue
+        if with_state and effect.kind == "N":
             continue
         text = format_effect(effect)
         if text and text not in out:

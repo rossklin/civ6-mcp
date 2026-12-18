@@ -34,10 +34,15 @@ import math
 import re
 from typing import TYPE_CHECKING, Any
 
-from civ_mcp.effect_feed import collect_effects
+from civ_mcp.change_tracker import (
+    cap_text,
+    collect_changes,
+    collect_feedback,
+    collect_world_changes,
+    feedback_lines,
+)
 from civ_mcp.end_turn import clear_diplomacy_after_batch
 from civ_mcp.lua._helpers import FreeText
-from civ_mcp.world_watch import collect_world_changes
 
 if TYPE_CHECKING:
     from civ_mcp.game_state import GameState
@@ -64,27 +69,9 @@ _MAX_RESULT_CHARS = 4000
 _FEEDBACK_SETTLE_SECONDS = 0.3
 
 
-# Longest world-change report (revealed tiles, new and lost units) a batch
-# may carry. It covers the whole batch, so it is larger than one command's
-# share: several scout moves can reveal fifty tiles at about 200 characters
-# each.
-_MAX_WORLD_CHARS = 12000
-
-
 def _cap_result(result: str, limit: int = _MAX_RESULT_CHARS) -> str:
-    """Bound a command result, cutting at a line break and saying so.
-
-    A cut never lands mid-line, and the note tells the agent how many lines
-    are missing so a shortened list is not mistaken for a complete one.
-    """
-    if len(result) <= limit:
-        return result
-    kept = result[:limit]
-    cut = kept.rfind("\n")
-    if cut > 0:
-        kept = kept[:cut]
-    dropped = result[len(kept) :].count("\n")
-    return f"{kept}\n... ({dropped} more line(s) not shown)"
+    """Bound a command result (see ``change_tracker.cap_text``)."""
+    return cap_text(result, limit)
 
 
 class ParamError(ValueError):
@@ -299,25 +286,19 @@ async def execute_commands(gs: GameState, commands_json: str, already_counted: i
     results: list[str] = []
     total = len(commands) + already_counted
 
-    # Game feedback (notifications, popups, floating text): report what each
-    # command adds to the log. Some of it lands seconds late (a war
-    # declaration's notification, a ranged attack's popup), after the batch
-    # that caused it has returned, so what arrived since this seat's last
-    # read is listed first. If the log cannot be reached the batch runs
-    # without it.
-    earlier = await collect_effects(gs)
-    feedback_on = earlier is not None
-    # World changes (tiles revealed, foreign units in view, units of ours
-    # gained or lost) are diffed in the game against a baseline that this
-    # read renews, so the read after the batch reports what the batch
-    # changed, whichever command caused it. Like the feedback, a change can
-    # land after its batch has returned; this read reports those.
-    earlier_world = await collect_world_changes(gs)
-    world_on = earlier_world is not None
-    if earlier or earlier_world:
+    # What changed since this seat's last read (change_tracker.py): the
+    # game feedback (notifications, popups, floating text) and the world
+    # watch (tiles, hostile units, our units, cities, techs). Both renew
+    # their baseline on every read, so the read after the batch reports what
+    # the batch changed, whichever command caused it. Some of it lands after
+    # the batch that caused it has returned (a war declaration's
+    # notification, a ranged attack's popup); this read lists that first. A
+    # source that cannot be read is not asked again for this batch.
+    earlier = await collect_changes(gs)
+    feedback_on, world_on = earlier.feedback_ok, earlier.world_ok
+    if earlier.lines:
         results.append("Since your last command:")
-        results.extend(_feedback_block(earlier or []))
-        results.extend(_world_block(earlier_world or []))
+        results.extend(earlier.lines)
     ran_any = False
 
     for i, cmd in enumerate(commands):
@@ -386,7 +367,7 @@ async def execute_commands(gs: GameState, commands_json: str, already_counted: i
                 f"[{i + 1}/{total}] {action}: ERROR — {e}"
             )
         if feedback_on:
-            results.extend(_feedback_block(await collect_effects(gs) or []))
+            results.extend(feedback_lines(await collect_feedback(gs) or []))
 
     # Feedback lands on later frames than the command that caused it, so
     # look once more after a short wait. What turns up then cannot be tied
@@ -395,7 +376,7 @@ async def execute_commands(gs: GameState, commands_json: str, already_counted: i
     if ran_any and (feedback_on or world_on):
         await asyncio.sleep(_FEEDBACK_SETTLE_SECONDS)
         if feedback_on:
-            late = _feedback_block(await collect_effects(gs) or [])
+            late = feedback_lines(await collect_feedback(gs) or [])
             if late:
                 results.append("After the batch:")
                 results.extend(late)
@@ -403,21 +384,8 @@ async def execute_commands(gs: GameState, commands_json: str, already_counted: i
         # one) that would swallow the next diplomatic action, so close what
         # is open, as end_turn does. Before the world read, so that what
         # closing a session reveals can still land in this batch's report.
-        for note in await clear_diplomacy_after_batch(gs):
-            results.append(f"Diplomacy: {note}")
+        await clear_diplomacy_after_batch(gs)
         if world_on:
-            results.extend(_world_block(await collect_world_changes(gs) or []))
+            results.extend(await collect_world_changes(gs) or [])
 
     return "\n".join(results)
-
-
-def _feedback_block(lines: list[str]) -> list[str]:
-    """Indented result lines for a command's game feedback."""
-    return [f"    game: {line}" for line in lines]
-
-
-def _world_block(lines: list[str]) -> list[str]:
-    """Result lines for a world-change report, bounded as a whole."""
-    if not lines:
-        return []
-    return _cap_result("\n".join(lines), _MAX_WORLD_CHARS).split("\n")

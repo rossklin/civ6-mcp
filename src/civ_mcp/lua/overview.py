@@ -11,7 +11,6 @@ from civ_mcp.lua.models import (
     GameOverview,
     PlayerRow,
     ReligionInfo,
-    RivalSnapshot,
     ScoreEntry,
 )
 
@@ -626,97 +625,6 @@ def parse_overview_response(lines: list[str]) -> GameOverview:
         speed_cost_multiplier=speed_cost_multiplier,
         enabled_victories=enabled_victories,
     )
-
-
-def build_rival_snapshot_query() -> str:
-    """Lightweight per-rival stats for diary power curves. InGame context.
-
-    Output: one RIVAL| line per met major civ (excluding self).
-    Format: RIVAL|pid|name|score|cities|pop|sci|cul|gold|mil|techs|civics|faith|sciVP|diploVP|resources
-    resources: comma-separated RESOURCE:amount pairs for non-zero stockpiles, e.g. IRON:5,HORSES:2
-    """
-    return (
-        "local me = Game.GetLocalPlayer() "
-        "local pDiplo = Players[me]:GetDiplomacy() "
-        "for i = 0, 62 do "
-        "  if i ~= me and Players[i] and Players[i]:IsMajor() and Players[i]:IsAlive() and pDiplo:HasMet(i) then "
-        "    local cfg = PlayerConfigurations[i] "
-        "    local name = Locale.Lookup(cfg:GetCivilizationShortDescription()) "
-        "    local p = Players[i] "
-        "    local score = p:GetScore() "
-        "    local nCities, totalPop = 0, 0 "
-        "    for _, c in p:GetCities():Members() do nCities = nCities + 1; totalPop = totalPop + c:GetPopulation() end "
-        "    local sci = p:GetTechs():GetScienceYield() "
-        "    local cul = p:GetCulture():GetCultureYield() "
-        "    local gold = p:GetTreasury():GetGoldYield() - p:GetTreasury():GetTotalMaintenance() "
-        "    local st = p:GetStats() "
-        "    local mil = st:GetMilitaryStrength() "
-        "    local techs = st:GetNumTechsResearched() "
-        "    local civics = st:GetNumCivicsCompleted() "
-        "    local sciVP = st:GetScienceVictoryPoints() "
-        "    local diploVP = st:GetDiplomaticVictoryPoints() "
-        "    local faith = 0 "
-        "    pcall(function() faith = p:GetReligion():GetFaithBalance() end) "
-        '    local resStr = "" '
-        "    local pRes = p:GetResources() "
-        "    for row in GameInfo.Resources() do "
-        '      if row.ResourceClassType == "RESOURCECLASS_STRATEGIC" then '
-        "        local amt = 0 "
-        "        pcall(function() amt = pRes:GetResourceAmount(row.Index) end) "
-        "        if amt and amt > 0 then "
-        '          local rName = row.ResourceType:gsub("RESOURCE_", "") '
-        '          resStr = resStr .. (resStr ~= "" and "," or "") .. rName .. ":" .. amt '
-        "        end "
-        "      end "
-        "    end "
-        '    print("RIVAL|" .. i .. "|" .. name .. "|" .. score .. "|" .. nCities .. "|" .. totalPop '
-        '      .. "|" .. string.format("%.1f", sci) .. "|" .. string.format("%.1f", cul) '
-        '      .. "|" .. string.format("%.1f", gold) .. "|" .. mil .. "|" .. techs .. "|" .. civics '
-        '      .. "|" .. string.format("%.1f", faith) .. "|" .. sciVP .. "|" .. diploVP .. "|" .. resStr) '
-        "  end "
-        "end "
-        f'print("{SENTINEL}")'
-    )
-
-
-def parse_rival_snapshot_response(lines: list[str]) -> list[RivalSnapshot]:
-    """Parse RIVAL| lines from build_rival_snapshot_query."""
-    rivals = []
-    for line in lines:
-        if not line.startswith("RIVAL|"):
-            continue
-        p = line.split("|")
-        if len(p) < 15:
-            continue
-        stockpiles = {}
-        if len(p) > 15 and p[15]:
-            for pair in p[15].split(","):
-                if ":" in pair:
-                    k, v = pair.split(":", 1)
-                    try:
-                        stockpiles[k] = int(v)
-                    except ValueError:
-                        pass
-        rivals.append(
-            RivalSnapshot(
-                id=int(p[1]),
-                name=p[2],
-                score=_int(p[3]),
-                cities=_int(p[4]),
-                pop=_int(p[5]),
-                sci=round(float(p[6]), 1),
-                cul=round(float(p[7]), 1),
-                gold=round(float(p[8]), 1),
-                mil=_int(p[9]),
-                techs=_int(p[10]),
-                civics=_int(p[11]),
-                faith=round(float(p[12]), 1),
-                sci_vp=_int(p[13]),
-                diplo_vp=_int(p[14]),
-                stockpiles=stockpiles,
-            )
-        )
-    return rivals
 
 
 # ------------------------------------------------------------------

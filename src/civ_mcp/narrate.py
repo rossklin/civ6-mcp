@@ -25,6 +25,11 @@ def narrate_overview(ov: lq.GameOverview) -> str:
             f"Turn {ov.turn}{f'/{ov.max_turns}' if ov.max_turns else ''} | {ov.civ_name} ({ov.leader_name}) | Score: {ov.score}{diff_str}{speed_str}",
             f"Gold: {ov.gold:.0f} ({ov.gold_per_turn:+.0f}/turn)"
             + (
+                f" !! DEFICIT: treasury empty in ~{int(ov.gold // -ov.gold_per_turn)} turns"
+                if ov.gold_per_turn < 0
+                else ""
+            )
+            + (
                 f" | Income: {ov.gold_income:.0f} | Maintenance: -{ov.total_maintenance:.0f} (units: {ov.unit_maintenance})"
                 if ov.gold_income > 0 or ov.total_maintenance > 0
                 else ""
@@ -327,7 +332,6 @@ def _standing_order_tag(u: lq.UnitInfo) -> str:
 
 def narrate_units(
     units: list[lq.UnitInfo],
-    threats: list[lq.ThreatInfo] | None = None,
     trade_status: lq.TradeRouteStatus | None = None,
     heading: str | None = None,
 ) -> str:
@@ -465,34 +469,6 @@ def narrate_units(
                     shown.append(a.action_id + reason)
                 lines.append(
                     f"    >> not yet possible: {'; '.join(shown)}"
-                )
-    if threats:
-        lines.append("")
-        lines.append(f"Nearby threats ({len(threats)}):")
-        # Group threats by owner
-        from collections import defaultdict
-
-        by_owner: dict[int, list[lq.ThreatInfo]] = defaultdict(list)
-        for t in threats:
-            by_owner[t.owner_id].append(t)
-        # Sort: at-war/barbarian owners first, then by unit count
-        for owner_id in sorted(
-            by_owner.keys(),
-            key=lambda oid: (0 if oid == 63 else 1, -len(by_owner[oid])),
-        ):
-            owner_threats = by_owner[owner_id]
-            owner_name = owner_threats[0].owner_name
-            if owner_id == 63:
-                label = f"Barbarian ({len(owner_threats)} unit{'s' if len(owner_threats) != 1 else ''}):"
-            else:
-                cs_tag = " (city-state)" if owner_threats[0].is_city_state else ""
-                label = f"{owner_name}{cs_tag} ({len(owner_threats)} unit{'s' if len(owner_threats) != 1 else ''}):"
-            lines.append(f"  {label}")
-            for t in sorted(owner_threats, key=lambda t: t.distance):
-                rs_str = f" RS:{t.ranged_strength}" if t.ranged_strength > 0 else ""
-                lines.append(
-                    f"    {t.unit_type} at ({t.x},{t.y}) — CS:{t.combat_strength}{rs_str} "
-                    f"HP:{t.hp}/{t.max_hp} ({t.distance} tiles away)"
                 )
     return "\n".join(lines)
 
@@ -696,6 +672,8 @@ def narrate_empire_resources(
                 details.append(f"demand {s.demand}")
             if details:
                 parts.append(f" [{', '.join(details)}]")
+            if s.cap > 0 and s.amount >= s.cap and net + s.imported > 0:
+                parts.append(" !! AT CAP: the excess is wasted")
             lines.append("".join(parts))
     # Luxury summary
     if luxuries:
@@ -989,6 +967,8 @@ def narrate_religion_status(rs: lq.ReligionStatus) -> str:
 
 def narrate_trade_routes(status: lq.TradeRouteStatus) -> str:
     lines = [f"Trade Routes: {status.active_count}/{status.capacity} active"]
+    if status.capacity > status.active_count:
+        lines[0] += f" !! {status.capacity - status.active_count} unused"
     on_route = [t for t in status.traders if t.on_route]
     idle = [t for t in status.traders if not t.on_route]
     if on_route:

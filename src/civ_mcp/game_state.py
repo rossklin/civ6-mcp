@@ -92,7 +92,6 @@ class GameState:
     def __init__(self, connection: GameConnection):
         self.conn = connection
         self.spatial: SpatialTracker | None = None
-        self._last_snapshot: lq.TurnSnapshot | None = None
         self._game_identity: tuple[str, int] | None = None  # (civ_type, seed)
         # The turn this seat's agent is playing or last played: set when
         # wait_for_turn hands it a turn and when it ends one. update_diary
@@ -112,27 +111,17 @@ class GameState:
         self._last_game_over: lq.GameOverStatus | None = (
             None  # captured by execute_end_turn for server.py
         )
-        # Informational notes from auto-resolved diplomacy (e.g. war
-        # declarations) stashed during end_turn, drained into the turn
-        # report by build_post_turn_report.  Proposal sessions and pending
-        # deals are auto-resolved SILENTLY — they expect a reaction the
-        # agent has no path to give, and surfacing them invites hunting.
-        self._diplo_auto_notes: list[str] = []
+        # Notes for the seat's next change report that only server code can
+        # produce (World Congress votes cast for it), drained by the change
+        # tracker on its next read (change_tracker.py).
+        self._change_notes: list[str] = []
         # Last sequence number of the game feedback log (effect_log.lua)
         # already reported to this seat; None until it first asks. See
-        # effect_feed.py.
+        # change_tracker.py.
         self._effect_seq: int | None = None
-        # Diplomatic-state watch (pid -> last seen state name, e.g. "WAR"):
-        # transitions into WAR/DENOUNCED are reported as turn-report notes
-        # (end_turn._auto_clear_diplomacy).  Pre-marked by our own
-        # declarations so they are not announced as foreign events.
-        self._diplo_state_watch: dict[int, str] = {}
-        # True once the watch query has succeeded once.  From then on a
-        # player that is new to the watch is reported as a newly met civ.
-        self._diplo_watch_seeded: bool = False
         # World Congress (see end_turn.py).  The turn at whose end a session
         # is due, set by end_turn on that turn and cleared once the outcome
-        # has gone into a turn report.
+        # has gone into a change report.
         self._congress_due_turn: int | None = None
         # Fallback bookkeeping for a session that opened for this agent seat:
         # the turn it happened on and how often it was submitted.
@@ -150,18 +139,15 @@ class GameState:
         Kept: the connection, the spatial tracker, the game identity and the
         local player id, which a load of the same game does not change.
         """
-        # Baselines for the turn report and the end-turn bookkeeping.
-        self._last_snapshot = None
+        # The end-turn bookkeeping.
         self._end_turn_blocked = False
         self._pending_end_turn = False
         self._pending_end_turn_from = None
         self._last_game_over = None
         self._agent_turn = None
-        # Diplomatic-state watch: a civ this seat had met, or a war it was
-        # in, may be undone. The next query adopts the loaded state silently.
-        self._diplo_state_watch = {}
-        self._diplo_watch_seeded = False
-        self._diplo_auto_notes = []
+        # Notes from the abandoned game. (The world watch's baseline lives
+        # in the game and is gone with the load.)
+        self._change_notes = []
         # The feedback log lives in the game and starts again from zero, so
         # the old place in it would skip what the new log holds.
         self._effect_seq = None
@@ -192,7 +178,6 @@ class GameState:
                 new_id = (civ, seed)
                 if self._game_identity is not None and new_id != self._game_identity:
                     log.info("Game changed: %s → %s", self._game_identity, new_id)
-                    self._last_snapshot = None
                     self._agent_turn = None
                     self._last_game_over = None
                 self._game_identity = new_id
@@ -990,9 +975,6 @@ class GameState:
                 asyncio.create_task(
                     self._cleanup_war_diplomacy(other_player_id)
                 )
-                # Pre-mark the state watch so end_turn's diff does not
-                # announce OUR declaration as a foreign war event.
-                self._diplo_state_watch[other_player_id] = "WAR"
             else:
                 # One-way statement (denounce): the builder closes the
                 # session and restores the UI in the same chunk, but the
@@ -1001,11 +983,6 @@ class GameState:
                 # leaving the leader screen up. Dismiss in a separate,
                 # delayed round-trip.
                 asyncio.create_task(self._cleanup_diplo_screen())
-                if action.upper() == "DENOUNCE":
-                    # Their state toward us may sour after we denounce them —
-                    # pre-mark so the watcher does not report it as their
-                    # denouncement of us.
-                    self._diplo_state_watch[other_player_id] = "DENOUNCED"
 
         return result
 
@@ -1832,210 +1809,11 @@ class GameState:
         return _action_result(lines)
 
     # ------------------------------------------------------------------
-    # Snapshot-diff for turn event detection
-    # ------------------------------------------------------------------
-
-    async def _take_snapshot(
-        self, overview: lq.GameOverview | None = None
-    ) -> lq.TurnSnapshot:
-        """Capture current game state for diffing."""
-        if overview is None:
-            ov_lines = await self.conn.execute_write(lq.build_overview_query())
-            overview = lq.parse_overview_response(ov_lines)
-
-        unit_lines = await self.conn.execute_write(lq.build_units_query())
-        units = lq.parse_units_response(unit_lines)
-
-        city_lines = await self.conn.execute_write(
-            load_lua_template("cities_snapshot.lua").replace(
-                "__MCP_SENTINEL_TAG__", lq.SENTINEL
-            )
-        )
-        cities = lq.parse_city_snapshot_response(city_lines)
-
-        try:
-            stk_lines = await self.conn.execute_write(lq.build_stockpile_query())
-            stockpiles = lq.parse_stockpile_response(stk_lines)
-        except Exception:
-            log.debug("Stockpile query failed", exc_info=True)
-            stockpiles = []
-
-        return lq.TurnSnapshot(
-            turn=overview.turn,
-            units={u.unit_id: u for u in units},
-            cities={c.city_id: c for c in cities},
-            current_research=overview.current_research,
-            current_civic=overview.current_civic,
-            stockpiles=stockpiles,
-        )
-
-    @staticmethod
-    def _diff_snapshots(
-        before: lq.TurnSnapshot, after: lq.TurnSnapshot
-    ) -> list[lq.TurnEvent]:
-        """Compare two snapshots and generate events."""
-        events: list[lq.TurnEvent] = []
-
-        # --- Unit events ---
-        for uid, ub in before.units.items():
-            if uid not in after.units:
-                events.append(
-                    lq.TurnEvent(
-                        priority=1,
-                        category="unit",
-                        message=f"Your {ub.name} ({ub.unit_type}) was killed! Last seen at ({ub.x},{ub.y}).",
-                    )
-                )
-            else:
-                ua = after.units[uid]
-                dmg = ub.health - ua.health
-                if dmg > 0:
-                    events.append(
-                        lq.TurnEvent(
-                            priority=2,
-                            category="unit",
-                            message=f"Your {ua.name} ({ua.unit_type}) took {dmg} damage! HP: {ua.health}/{ua.max_health} at ({ua.x},{ua.y}).",
-                        )
-                    )
-                elif dmg < 0:
-                    events.append(
-                        lq.TurnEvent(
-                            priority=3,
-                            category="unit",
-                            message=f"Your {ua.name} ({ua.unit_type}) healed {-dmg} HP. HP: {ua.health}/{ua.max_health}.",
-                        )
-                    )
-
-        for uid, ua in after.units.items():
-            if uid not in before.units:
-                events.append(
-                    lq.TurnEvent(
-                        priority=3,
-                        category="unit",
-                        message=f"New unit: {ua.name} ({ua.unit_type}) at ({ua.x},{ua.y}).",
-                    )
-                )
-
-        # --- City events ---
-        for cid, cb in before.cities.items():
-            if cid not in after.cities:
-                events.append(
-                    lq.TurnEvent(
-                        priority=1,
-                        category="city",
-                        message=f"City {cb.name} was lost!",
-                    )
-                )
-            else:
-                ca = after.cities[cid]
-                if ca.population > cb.population:
-                    events.append(
-                        lq.TurnEvent(
-                            priority=3,
-                            category="city",
-                            message=f"{ca.name} grew to population {ca.population}.",
-                        )
-                    )
-                # Completed production is not reported here. A changed queue
-                # item does not prove it: the engine also drops an item
-                # without finishing it (an enemy unit on a district under
-                # construction). The feedback log reports real completions
-                # from the engine's own event (effect_log.lua, kind P).
-
-        for cid, ca in after.cities.items():
-            if cid not in before.cities:
-                events.append(
-                    lq.TurnEvent(
-                        priority=2,
-                        category="city",
-                        message=f"New city founded: {ca.name}!",
-                    )
-                )
-
-        # --- Research/civic events ---
-        if (
-            before.current_research != "None"
-            and after.current_research != before.current_research
-        ):
-            events.append(
-                lq.TurnEvent(
-                    priority=2,
-                    category="research",
-                    message=f"Research complete: {before.current_research}! Now: {after.current_research}.",
-                )
-            )
-
-        if (
-            before.current_civic != "None"
-            and after.current_civic != before.current_civic
-        ):
-            events.append(
-                lq.TurnEvent(
-                    priority=2,
-                    category="civic",
-                    message=f"Civic complete: {before.current_civic}! Now: {after.current_civic}.",
-                )
-            )
-
-        # --- Stockpile events ---
-        before_stk = {s.name: s for s in before.stockpiles}
-        after_stk = {s.name: s for s in after.stockpiles}
-        for name, sa in after_stk.items():
-            sb = before_stk.get(name)
-            if sb and sb.amount > 0 and sa.amount == 0:
-                net = sa.per_turn - sa.demand + sa.imported
-                events.append(
-                    lq.TurnEvent(
-                        priority=2,
-                        category="resources",
-                        message=f"DEPLETED: {name} stockpile hit 0 ({net:+d}/t) — units requiring {name} may be disbanded.",
-                    )
-                )
-
-        events.sort(key=lambda e: e.priority)
-        return events
-
-    @staticmethod
-    def _build_turn_report(
-        turn_before: int,
-        turn_after: int,
-        events: list[lq.TurnEvent],
-        stockpiles: list[lq.ResourceStockpile] | None = None,
-        score: int | None = None,
-    ) -> str:
-        """Format turn events and notifications into a scannable report."""
-        header = f"Turn {turn_before} -> {turn_after}"
-        if score is not None:
-            header += f" | Score: {score}"
-        lines = [header]
-
-        if stockpiles:
-            visible = [
-                s for s in stockpiles if s.amount > 0 or s.per_turn > 0 or s.demand > 0
-            ]
-            if visible:
-                parts = []
-                for s in visible:
-                    net = s.per_turn - s.demand + s.imported
-                    parts.append(f"{s.name} {s.amount}/{s.cap} ({net:+d}/t)")
-                lines.append(f"Resources: {', '.join(parts)}")
-
-        if events:
-            lines.append("")
-            lines.append("== Events ==")
-            icons = {1: "!!!", 2: ">>", 3: "--"}
-            for e in events:
-                icon = icons.get(e.priority, "--")
-                lines.append(f"  {icon} {e.message}")
-
-        return "\n".join(lines)
-
-    # ------------------------------------------------------------------
     # Turn management
     # ------------------------------------------------------------------
 
     async def end_turn(self, seat=None, force: bool = False) -> str:
-        """End the turn with snapshot-diff event detection.
+        """End the turn.
 
         ``seat`` is supplied in human-vs-agent handoff mode so end-of-turn is
         detected by handing off the local-player slot rather than by the game

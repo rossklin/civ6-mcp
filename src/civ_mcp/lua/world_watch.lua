@@ -4,90 +4,155 @@
 -- This file is a TEMPLATE loaded by build_world_watch_query() in units.py.
 --   __MCP_SENTINEL_TAG__  the response sentinel (see _helpers.SENTINEL)
 --
--- Compares the local player's visibility and units against the baseline kept
--- in the persistent global __civmcp_watch, then makes the current state the
--- new baseline. Run before and after a command batch, it reports what the
--- batch changed, whichever command caused it; what lands late is reported by
--- the next run. Diffing inside the game means no sight range has to be
--- assumed.
+-- Compares the local player's view of the world against the baseline kept
+-- for that player in the persistent global __civmcp_changes, then makes the
+-- current state the new baseline. The baseline lasts across turns, so the
+-- first run of a turn reports what happened since the player's last run on
+-- its previous turn (the other players' turns, the turn rollover). Run before
+-- and after a command batch, it reports what the batch changed, whichever
+-- command caused it. Diffing inside the game means no sight range has to be
+-- assumed. Read by change_tracker.py.
 --
 -- Emits:
---   WATCH_NONE              no usable baseline (first run of this turn for
---                           this player, or the Lua state was recycled);
+--   WATCH_NONE              no baseline for this player yet (first run, or
+--                           the Lua state was recycled by a save load);
 --                           nothing else is emitted
 --   VIS_NEW|x,y;x,y;...     plots revealed for the first time
---   VIS_UNITS|x,y;...       plots that were already explored but only now
---                           came into view AND hold a foreign unit
+--   VIS_UNITS|x,y;...       plots holding a hostile unit (at war with us, or
+--                           a barbarian) that was not in view at the last run;
+--                           plots already in VIS_NEW are left out
 --   UNIT_NEW|id|TYPE|x|y    one line per unit of ours that is new
---   UNIT_LOST|id|TYPE|x|y   one line per unit of ours that is gone, with the
---                           position the baseline had for it
 --   MET_NEW|pid|MAJOR       one line per player met since the baseline; MINOR
 --                           for a city-state
--- Either VIS list may be empty ("VIS_NEW|"). Keying on the plot's visibility
--- CHANGE means a foreign unit is reported once, when its plot comes into
--- view, and not again while it stays in view.
+--   TXT|text                a finished report line: units lost, hostile units
+--                           gone from view, HP changes of our units, cities
+--                           founded, lost, grown or shrunk, techs and civics
+--                           completed
+--   MCP_TRACE|world_watch|  a scan that failed; its part is left out
+-- Either VIS list may be empty ("VIS_NEW|").
 local me = Game.GetLocalPlayer()
 if me == nil or me < 0 or not Players[me] or not PlayersVisibility[me] then
     print("WATCH_NONE")
     print("__MCP_SENTINEL_TAG__")
     return
 end
-local turn = Game.GetCurrentGameTurn()
+local player = Players[me]
 local vis = PlayersVisibility[me]
-local snap = __civmcp_watch
-local valid = snap ~= nil and snap.player == me and snap.turn == turn
+if __civmcp_changes == nil then __civmcp_changes = {} end
+local snap = __civmcp_changes[me]
 
--- Plots holding a foreign unit, by plot index (only needed for a diff).
-local foreign = {}
-if valid then
-    for pid = 0, 63 do
-        if pid ~= me and Players[pid] and Players[pid]:IsAlive() then
-            local units = Players[pid]:GetUnits()
-            if units then
-                for _, u in units:Members() do
-                    local p = Map.GetPlot(u:GetX(), u:GetY())
-                    if p then foreign[p:GetIndex()] = true end
-                end
-            end
-        end
-    end
+local function loc(key)
+    if key == nil then return "" end
+    return Locale.Lookup(key)
 end
 
-local rev, seen = {}, {}
-local newTiles, unitTiles = {}, {}
+local function sortedKeys(t)
+    local keys = {}
+    for k in pairs(t) do keys[#keys + 1] = k end
+    table.sort(keys)
+    return keys
+end
+
+local function trace(what, err)
+    print("MCP_TRACE|world_watch|" .. what .. " failed: " .. tostring(err))
+end
+
+-- Revealed plots, by plot index.
+local rev = {}
+local newTiles, newSet = {}, {}
 for idx = 0, Map.GetPlotCount() - 1 do
     local p = Map.GetPlotByIndex(idx)
     local x, y = p:GetX(), p:GetY()
     if vis:IsRevealed(x, y) then
         rev[idx] = true
-        local visible = vis:IsVisible(x, y)
-        if visible then seen[idx] = true end
-        if valid then
-            if not snap.rev[idx] then
-                newTiles[#newTiles + 1] = x .. "," .. y
-            elseif visible and foreign[idx] and not snap.seen[idx] then
-                unitTiles[#unitTiles + 1] = x .. "," .. y
-            end
+        if snap and not snap.rev[idx] then
+            local key = x .. "," .. y
+            newTiles[#newTiles + 1] = key
+            newSet[key] = true
         end
     end
 end
 
+-- Hostile units in view, by "owner:id": every unit of a barbarian or of a
+-- player we are at war with that stands on a visible plot. GameCore has no
+-- IsUnitVisible, so a stealth unit counts as in view here; change_tracker.py
+-- drops a tile the InGame describer shows no foreign unit on. nil when the
+-- scan failed, so that a failure is never read as "nothing in view".
+local hostile = {}
+local okH, errH = pcall(function()
+    local diplo = player:GetDiplomacy()
+    for pid = 0, 63 do
+        local p = Players[pid]
+        if pid ~= me and p and p:IsAlive() and (p:IsBarbarian() or diplo:IsAtWarWith(pid)) then
+            local owner = "Barbarian"
+            if not p:IsBarbarian() then
+                local cfg = PlayerConfigurations[pid]
+                owner = cfg and loc(cfg:GetCivilizationShortDescription()) or ("player " .. pid)
+            end
+            for _, u in p:GetUnits():Members() do
+                local x, y = u:GetX(), u:GetY()
+                if x ~= -9999 and vis:IsVisible(x, y) then
+                    local info = GameInfo.Units[u:GetType()]
+                    hostile[pid .. ":" .. u:GetID()] = {
+                        pid = pid, id = u:GetID(), owner = owner,
+                        type = info and info.UnitType or "UNKNOWN", x = x, y = y,
+                    }
+                end
+            end
+        end
+    end
+end)
+if not okH then
+    hostile = nil
+    trace("hostile unit scan", errH)
+end
+
 -- Our units that are on the map, by id.
 local units = {}
-for _, u in Players[me]:GetUnits():Members() do
+for _, u in player:GetUnits():Members() do
     local x, y = u:GetX(), u:GetY()
     if x ~= -9999 then
         local info = GameInfo.Units[u:GetType()]
-        units[u:GetID()] = { type = info and info.UnitType or "UNKNOWN", x = x, y = y }
+        units[u:GetID()] = {
+            type = info and info.UnitType or "UNKNOWN", x = x, y = y,
+            hp = u:GetMaxDamage() - u:GetDamage(), maxHp = u:GetMaxDamage(),
+        }
     end
 end
 
+-- Our cities, by id.
+local cities = {}
+local okC, errC = pcall(function()
+    for _, c in player:GetCities():Members() do
+        cities[c:GetID()] = { name = loc(c:GetName()), pop = c:GetPopulation(), x = c:GetX(), y = c:GetY() }
+    end
+end)
+if not okC then
+    cities = nil
+    trace("city scan", errC)
+end
+
+-- Techs and civics we have, by "T"/"C" .. index, with their names.
+local done = {}
+local okD, errD = pcall(function()
+    local techs, culture = player:GetTechs(), player:GetCulture()
+    for row in GameInfo.Technologies() do
+        if techs:HasTech(row.Index) then done["T" .. row.Index] = loc(row.Name) end
+    end
+    for row in GameInfo.Civics() do
+        if culture:HasCivic(row.Index) then done["C" .. row.Index] = loc(row.Name) end
+    end
+end)
+if not okD then
+    done = nil
+    trace("tech and civic scan", errD)
+end
+
 -- The players we have met, by id: "MAJOR" for a civilization, "MINOR" for a
--- city-state. Barbarians and the Free Cities player (62) are left out. nil
--- when the scan failed, so that a failure is never read as "met nobody".
+-- city-state. Barbarians and the Free Cities player (62) are left out.
 local met = {}
 local okMet, errMet = pcall(function()
-    local diplo = Players[me]:GetDiplomacy()
+    local diplo = player:GetDiplomacy()
     for pid = 0, 61 do
         local p = Players[pid]
         if pid ~= me and p and p:IsAlive() and not p:IsBarbarian() and diplo:HasMet(pid) then
@@ -97,19 +162,33 @@ local okMet, errMet = pcall(function()
 end)
 if not okMet then
     met = nil
-    print("MCP_TRACE|world_watch|met scan failed: " .. tostring(errMet))
+    trace("met scan", errMet)
 end
 
-__civmcp_watch = { player = me, turn = turn, rev = rev, seen = seen, units = units, met = met }
+__civmcp_changes[me] = {
+    rev = rev, hostile = hostile, units = units, cities = cities, done = done, met = met,
+}
 
-if not valid then
+if not snap then
     print("WATCH_NONE")
     print("__MCP_SENTINEL_TAG__")
     return
 end
+
+-- Hostile units that came into view, by plot.
+local unitTiles, unitSet = {}, {}
+if hostile and snap.hostile then
+    for key, h in pairs(hostile) do
+        local xy = h.x .. "," .. h.y
+        if not snap.hostile[key] and not newSet[xy] and not unitSet[xy] then
+            unitTiles[#unitTiles + 1] = xy
+            unitSet[xy] = true
+        end
+    end
+end
 print("VIS_NEW|" .. table.concat(newTiles, ";"))
 print("VIS_UNITS|" .. table.concat(unitTiles, ";"))
--- A baseline written before this scan existed has no met table.
+
 if met and snap.met then
     for pid, kind in pairs(met) do
         if not snap.met[pid] then
@@ -122,9 +201,86 @@ for id, u in pairs(units) do
         print("UNIT_NEW|" .. id .. "|" .. u.type .. "|" .. u.x .. "|" .. u.y)
     end
 end
-for id, u in pairs(snap.units) do
+
+-- Units of ours that left the map: killed, captured, disbanded or used up.
+local lost = {}
+for _, id in ipairs(sortedKeys(snap.units)) do
     if not units[id] then
-        print("UNIT_LOST|" .. id .. "|" .. u.type .. "|" .. u.x .. "|" .. u.y)
+        local u = snap.units[id]
+        lost[#lost + 1] = "  " .. u.type .. " [id:" .. id .. "] (last recorded at (" .. u.x .. "," .. u.y .. "))"
+    end
+end
+if #lost > 0 then
+    print("TXT|Units no longer on the map:")
+    for _, line in ipairs(lost) do print("TXT|" .. line) end
+end
+
+-- Hostile units that were in view and are not any more. A unit that is
+-- still in view but no longer hostile (peace was made) is left out.
+if hostile and snap.hostile then
+    local gone = {}
+    for _, key in ipairs(sortedKeys(snap.hostile)) do
+        local h = snap.hostile[key]
+        if not hostile[key] then
+            local stillSeen = false
+            local p = Players[h.pid]
+            if p and p:IsAlive() then
+                local u = p:GetUnits():FindID(h.id)
+                if u and u:GetID() == h.id and u:GetX() ~= -9999 and vis:IsVisible(u:GetX(), u:GetY()) then
+                    stillSeen = true
+                end
+            end
+            if not stillSeen then
+                gone[#gone + 1] = "  " .. h.owner .. " " .. h.type .. " [id:" .. h.id .. "] last seen at (" .. h.x .. "," .. h.y .. ")"
+            end
+        end
+    end
+    if #gone > 0 then
+        print("TXT|Hostile units no longer in view (moved into fog, or destroyed):")
+        for _, line in ipairs(gone) do print("TXT|" .. line) end
+    end
+end
+
+-- HP changes of our units.
+local hpLines = {}
+for _, id in ipairs(sortedKeys(units)) do
+    local u, b = units[id], snap.units[id]
+    if b and b.hp ~= nil and b.hp ~= u.hp then
+        hpLines[#hpLines + 1] = "  " .. u.type .. " [id:" .. id .. "] at (" .. u.x .. "," .. u.y .. "): HP " .. b.hp .. " -> " .. u.hp .. "/" .. u.maxHp
+    end
+end
+if #hpLines > 0 then
+    print("TXT|Unit HP changes:")
+    for _, line in ipairs(hpLines) do print("TXT|" .. line) end
+end
+
+-- Our cities.
+if cities and snap.cities then
+    for _, id in ipairs(sortedKeys(cities)) do
+        local c, b = cities[id], snap.cities[id]
+        if not b then
+            print("TXT|City founded or gained: " .. c.name .. " (id:" .. id .. ") at (" .. c.x .. "," .. c.y .. "), population " .. c.pop)
+        elseif c.pop > b.pop then
+            print("TXT|" .. c.name .. " grew to population " .. c.pop)
+        elseif c.pop < b.pop then
+            print("TXT|" .. c.name .. " shrank to population " .. c.pop)
+        end
+    end
+    for _, id in ipairs(sortedKeys(snap.cities)) do
+        if not cities[id] then
+            local b = snap.cities[id]
+            print("TXT|City lost: " .. b.name .. " (id:" .. id .. ") at (" .. b.x .. "," .. b.y .. ")")
+        end
+    end
+end
+
+-- Techs and civics completed.
+if done and snap.done then
+    for _, key in ipairs(sortedKeys(done)) do
+        if not snap.done[key] then
+            local kind = key:sub(1, 1) == "T" and "Research complete: " or "Civic complete: "
+            print("TXT|" .. kind .. done[key])
+        end
     end
 end
 print("__MCP_SENTINEL_TAG__")

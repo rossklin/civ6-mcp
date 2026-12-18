@@ -32,7 +32,6 @@ from civ_mcp.lua.cities import (  # noqa: F401
     build_resolve_city_capture,
     build_set_yield_focus,
     build_verify_production,
-    parse_city_snapshot_response,
 )
 from civ_mcp.lua.district_strikes import (  # noqa: F401
     build_district_strikes_query,
@@ -46,7 +45,6 @@ from civ_mcp.lua.diplomacy import (  # noqa: F401
     build_diplomacy_choices_query,
     build_diplomacy_respond,
     build_diplomacy_session_query,
-    build_diplo_state_watch_query,
     build_form_alliance,
     build_own_abilities_query,
     build_diplomacy_overview_query,
@@ -74,7 +72,6 @@ from civ_mcp.lua.congress import (  # noqa: F401
 )
 from civ_mcp.lua.economy import (  # noqa: F401
     build_make_trade_route,
-    build_trade_capacity_check,
     build_trade_destinations_query,
     build_trade_routes_query,
     parse_trade_destinations_response,
@@ -139,7 +136,6 @@ from civ_mcp.lua.models import (  # noqa: F401
     DiarySnapshot,
     BeliefInfo,
     CityReligionInfo,
-    CitySnapshot,
     CityStateInfo,
     CombatEstimate,
     DistrictStrike,
@@ -174,21 +170,17 @@ from civ_mcp.lua.models import (  # noqa: F401
     ReligionStatus,
     ReligionSummary,
     ResourceStockpile,
-    RivalSnapshot,
     ScoreEntry,
     SettleCandidate,
     SpyInfo,
     StaticMapDump,
     StaticMapTile,
     StrategicMapData,
-    ThreatInfo,
     TradeableCity,
     TradeDestination,
     TraderInfo,
     TradeRouteStatus,
     TraitInfo,
-    TurnEvent,
-    TurnSnapshot,
     UnclaimedResource,
     UnitActionInfo,
     UnitInfo,
@@ -217,11 +209,9 @@ from civ_mcp.lua.overview import (  # noqa: F401
     build_diary_full_query,
     build_gameover_check,
     build_overview_query,
-    build_rival_snapshot_query,
     parse_diary_full_response,
     parse_gameover_response,
     parse_overview_response,
-    parse_rival_snapshot_response,
 )
 from civ_mcp.lua.religion import (  # noqa: F401
     build_choose_pantheon,
@@ -254,19 +244,14 @@ from civ_mcp.lua.units import (  # noqa: F401
     build_move_unit,
     build_skip_remaining_units,
     build_skip_unit,
-    build_fog_neighbor_query,
     build_foreign_units_query,
-    build_threat_scan_query,
     build_unit_action,
     build_unit_position_query,
     build_units_query,
-    diff_threats,
     parse_attack_outcome,
     parse_blocked_diagnostic,
     parse_builder_tasks,
     parse_capture_outcome,
-    parse_fog_neighbor_response,
-    parse_threat_scan_response,
     parse_units_response,
 )
 from civ_mcp.lua.effects import (  # noqa: F401
@@ -279,6 +264,5 @@ from civ_mcp.lua.effects import (  # noqa: F401
 )
 from civ_mcp.lua.victory import (  # noqa: F401
     build_victory_progress_query,
-    build_victory_proximity_query,
     parse_victory_progress_response,
 )

@@ -195,7 +195,7 @@ class _FakeGame:
         self._congress_due_turn = None
         self._wc_auto_turn = None
         self._wc_auto_submits = 0
-        self._diplo_auto_notes: list[str] = []
+        self._change_notes: list[str] = []
         self._pending_end_turn = True
         self._pending_end_turn_from = 55
 
@@ -234,8 +234,8 @@ class TestSessionOpenedForAnAgent:
         assert asyncio.run(end_turn._auto_resolve_congress(gs, 55)) is None
         assert gs.votes == [(-1311232414, 1, 0, 1), (1549938231, 1, 0, 1)]
         assert gs.submits == 1
-        assert len(gs._diplo_auto_notes) == 2
-        assert "World Religion for option A on Eastern Orthodoxy" in gs._diplo_auto_notes[0]
+        assert len(gs._change_notes) == 2
+        assert "World Religion for option A on Eastern Orthodoxy" in gs._change_notes[0]
 
     def test_a_second_stage_is_submitted_without_voting_again(self):
         gs = _FakeGame(_IN_SESSION)
@@ -265,28 +265,27 @@ class TestSessionOpenedForAnAgent:
         assert asyncio.run(end_turn._auto_resolve_congress(gs, 75)) is None
 
 
-class TestOutcomeInTheTurnReport:
+class TestOutcomeInTheChangeReport:
     def test_nothing_without_a_session(self):
         gs = _FakeGame(_AFTER)
-        assert asyncio.run(end_turn._congress_outcome_events(gs)) == []
+        assert asyncio.run(end_turn.congress_outcome_notes(gs)) == []
 
     def test_outcome_after_the_session(self):
         gs = _FakeGame(_AFTER)
         gs._congress_due_turn = 55
-        events = asyncio.run(end_turn._congress_outcome_events(gs))
-        messages = [e.message for e in events]
+        messages = asyncio.run(end_turn.congress_outcome_notes(gs))
         assert "the session was held" in messages[0]
         assert messages[1].startswith(
             "World Congress: World Religion passed as option A (Eastern Orthodoxy):"
         )
         # Reported once.
         assert gs._congress_due_turn is None
-        assert asyncio.run(end_turn._congress_outcome_events(gs)) == []
+        assert asyncio.run(end_turn.congress_outcome_notes(gs)) == []
 
     def test_held_back_until_the_session_has_happened(self):
         gs = _FakeGame(_BEFORE)
         gs._congress_due_turn = 55
-        assert asyncio.run(end_turn._congress_outcome_events(gs)) == []
+        assert asyncio.run(end_turn.congress_outcome_notes(gs)) == []
         assert gs._congress_due_turn == 55
 
 

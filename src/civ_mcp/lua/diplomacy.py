@@ -214,10 +214,9 @@ def build_diplomacy_session_query() -> str:
     Emits one minimal line per session — ``SESSION|<pid>|<civ>|<leader>`` —
     the only consumer being end_turn's auto-resolve, which closes sessions
     silently.  No relationship/war flag: it cannot distinguish "war
-    declared" from "peace offer from a wartime rival" — war and denounce
-    *events* come from the diplomatic-state watch
-    (:func:`build_diplo_state_watch_query`) instead.  Must run in the
-    InGame context — ``DiplomacyManager`` is nil in GameCore.
+    declared" from "peace offer from a wartime rival" — war declarations
+    and denouncements reach the agent as the game's own notifications.
+    Must run in the InGame context — ``DiplomacyManager`` is nil in GameCore.
     """
     return f"""
 local me = Game.GetLocalPlayer()
@@ -261,41 +260,6 @@ def build_diplomacy_overview_query(
         .replace("__MCP_ONLY_IDS_TAG__", only)
         .replace("__MCP_SENTINEL_TAG__", SENTINEL)
     )
-
-
-def build_diplo_state_watch_query() -> str:
-    """One line per met major civ: their diplomatic state toward the local
-    player (InGame context — GetDiplomaticAI access).
-
-    ``DIPLO_STATE|<pid>|<civ>|<leader>|<STATE>`` where STATE is the same
-    mapping as diplomacy.lua (ALLIED, DECLARED_FRIEND, FRIENDLY,
-    NEUTRAL, UNFRIENDLY, DENOUNCED, WAR).  Consumed by end_turn's
-    diplomatic-state watch: transitions into WAR or DENOUNCED are reported
-    to the agent as important, response-free information — regardless of
-    whether a session accompanied them, since AI war declarations and
-    denunciations also land while the agent is off the clock with no
-    session at all.
-    """
-    return f"""
-local me = Game.GetLocalPlayer()
-local pDiplo = Players[me]:GetDiplomacy()
-local states = {{"ALLIED","DECLARED_FRIEND","FRIENDLY","NEUTRAL","UNFRIENDLY","DENOUNCED","WAR"}}
-for i = 0, 62 do
-    if i ~= me and Players[i] and Players[i]:IsAlive() and Players[i]:IsMajor() and pDiplo:HasMet(i) then
-        local okS, st = pcall(function()
-            return Players[i]:GetDiplomaticAI():GetDiplomaticStateIndex(me)
-        end)
-        if okS and st then
-            local cfg = PlayerConfigurations[i]
-            local civName = Locale.Lookup(cfg:GetCivilizationShortDescription())
-            local leaderName = Locale.Lookup(cfg:GetLeaderName())
-            print("DIPLO_STATE|" .. i .. "|" .. civName:gsub("|","/") .. "|"
-                .. leaderName:gsub("|","/") .. "|" .. (states[st + 1] or tostring(st)))
-        end
-    end
-end
-print("{SENTINEL}")
-"""
 
 
 def build_diplomacy_choices_query(other_player_id: int) -> str:

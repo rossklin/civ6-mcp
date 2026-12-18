@@ -41,6 +41,7 @@ import types
 import pytest
 
 from civ_mcp import game_state, handoff, server, seats as seats_mod
+from civ_mcp.change_tracker import Changes
 from civ_mcp.diplo_mailbox import DiploMailbox, PendingDiploProposal
 from civ_mcp.handoff import HandoffConfig
 from civ_mcp.lua import diplomacy as diplo_lua
@@ -1181,9 +1182,28 @@ class TestFullGameStateDiploMailbox:
                 turn=turn, local_player=1, handler_installed=True
             )
 
+        async def no_changes(gs, with_state=False):
+            return Changes()
+
         monkeypatch.setattr(handoff, "get_ownership", fake_ownership)
         monkeypatch.setattr(server, "_logged", _passthrough_logged)
+        monkeypatch.setattr(server, "collect_changes", no_changes)
         return ctx, app, seat
+
+    def test_changes_since_the_last_command_come_first(self, monkeypatch):
+        ctx, app, seat = self._ctx(monkeypatch)
+        asked: list[bool] = []
+
+        async def changes(gs, with_state=False):
+            asked.append(with_state)
+            return Changes(lines=["Research complete: Mining"])
+
+        monkeypatch.setattr(server, "collect_changes", changes)
+        result = asyncio.run(server.get_full_game_state(ctx))
+        assert result.startswith(
+            "=== CHANGES SINCE YOUR LAST COMMAND ===\nResearch complete: Mining\n\nSTATE"
+        )
+        assert asked == [True]  # notifications are left to the state
 
     def test_outgoing_proposal_does_not_break_the_turn_timer(self, monkeypatch):
         """Regression: the status text of an outgoing proposal used to
