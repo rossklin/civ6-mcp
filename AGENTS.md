@@ -6,7 +6,7 @@ To run the full test suite, target the tests directory, otherwise it will run ot
 Powershell: uv run python -m pytest .\tests -q 2>&1
 Or bash equivalent.
 ## Live testing
-After implementing the solution and running the test suite, we should also live test the code. We always do this by restarting the server and testing the actual tools as written, rather than printing lua snippets into run_lua. When live testing you can ignore the turn timer, it won't actually do anything. You do not need to follow the manager + turn agent structure, you can claim a seat and call tools yourself. However when calling get_full_game_state you should always use a sub agent to avoid filling up your context, unless explicitly asked to do otherwise.
+After implementing the solution and running the test suite, we should also live test the code. We always do this by restarting the server and testing the actual tools as written, rather than printing lua snippets into run_lua. The human is responsible for starting the game and mcp server, ask them if the mcp tools are not connected in your session. When live testing you can ignore the turn timer, it won't actually do anything. You do not need to follow the manager + turn agent structure, you can claim a seat and call tools yourself. However when calling get_full_game_state you should always use a sub agent to avoid filling up your context, unless explicitly asked to do otherwise.
 ## User interaction
 Do not use the AskUserQuestion tool, just ask the question in plain text. Its popup blocks the user from reading the chat.
 ## Editing files
@@ -36,7 +36,7 @@ Everything an agent sends is untrusted, and anything interpolated into Lua sourc
 - Params of execute_commands are validated in src/civ_mcp/command_executor.py: strings may only contain letters, digits and underscores, and each param must match the type annotation of the GameState method. So annotate every parameter of a new command method.
 - A param that needs free text must be added to FREE_TEXT_PARAMS there. Its value then arrives as a FreeText object (civ_mcp.lua._helpers), not a str: call .quoted() to embed it in Lua and .raw() for anything that is not Lua. Lua builders that take free text should require a FreeText argument.
 - A tool that takes a string outside execute_commands must also embed it with lua_quote.
-- run_lua is only registered when CIV_MCP_ENABLE_LUA is set. Set it for development sessions only, never for a real game.
+- run_lua only works while it is switched on in the server window (off at every start). Ask the human to switch it on if you need it.
 ## How to read files
 Bash and PowerShell tools for reading are disabled so use the file read tools like glob, grep and read instead.
 ## Reading the Civ 6 source code Lua files

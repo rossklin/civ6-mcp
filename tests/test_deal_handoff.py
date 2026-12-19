@@ -394,47 +394,47 @@ class TestClearDealFlagLua:
 
 class TestNotificationHandlerLua:
     def test_registers_on_notification_activated(self):
-        lua = handoff.build_notification_handler_lua((1, 2))
+        lua = handoff.build_notification_handler_lua()
         assert "Events.NotificationActivated.Add(__MCP_note_handler)" in lua
 
     def test_checks_by_user(self):
-        lua = handoff.build_notification_handler_lua((1,))
+        lua = handoff.build_notification_handler_lua()
         assert "if not byUser then return end" in lua
 
     def test_checks_local_player(self):
-        lua = handoff.build_notification_handler_lua((1,))
+        lua = handoff.build_notification_handler_lua()
         assert "if pid ~= Game.GetLocalPlayer()" in lua
 
     def test_extracts_proposal_id(self):
-        lua = handoff.build_notification_handler_lua((1,))
+        lua = handoff.build_notification_handler_lua()
         assert 'msg:match("MCP%a+:(.*)")' in lua
 
     def test_matches_deal_and_diplo_markers(self):
-        lua = handoff.build_notification_handler_lua((1,))
+        lua = handoff.build_notification_handler_lua()
         assert 'msg:find("MCPDEAL:")' in lua
         assert 'msg:find("MCPDIPLO:")' in lua
         assert '"MCPDEAL_CLICK"' in lua
         assert '"MCPDIPLO_CLICK"' in lua
 
     def test_dismisses_notification(self):
-        lua = handoff.build_notification_handler_lua((1,))
+        lua = handoff.build_notification_handler_lua()
         assert "NotificationManager.Dismiss(pid, nid)" in lua
 
     def test_prints_click_with_verb(self):
-        lua = handoff.build_notification_handler_lua((1,))
+        lua = handoff.build_notification_handler_lua()
         assert 'print(verb .. "|" .. tostring(proposalId)' in lua
 
     def test_replaces_previous_handler(self):
         """Always removes any previously installed handler before
         re-installing, so an upgraded handler version (e.g. one that only
         matched MCPDEAL:) does not linger alongside the new one."""
-        lua = handoff.build_notification_handler_lua((1,))
+        lua = handoff.build_notification_handler_lua()
         assert "if __MCP_note_handler ~= nil then" in lua
         assert "Events.NotificationActivated.Remove(__MCP_note_handler)" in lua
         assert 'print("NOTE_HANDLER|installed")' in lua
 
     def test_sentinel_present(self):
-        lua = handoff.build_notification_handler_lua((1,))
+        lua = handoff.build_notification_handler_lua()
         assert "---END---" in lua
 
 

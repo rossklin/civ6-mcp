@@ -21,35 +21,40 @@ from civ_mcp.seats import view_as
 
 
 class TestHandoffConfig:
-    def test_unset_agent_players_is_an_error(self):
-        with pytest.raises(ValueError, match="CIV_MCP_AGENT_PLAYERS"):
-            HandoffConfig.from_env({})
-
-    def test_single_agent(self):
-        cfg = HandoffConfig.from_env({"CIV_MCP_AGENT_PLAYERS": "1"})
+    def test_starts_with_the_human_alone(self):
+        """The operator makes agent seats in the server window."""
+        cfg = HandoffConfig()
         assert cfg.human_id == 0
-        assert cfg.agent_ids == (1,)
+        assert cfg.agent_ids == ()
+        assert cfg.managed_ids == (0,)
+
+    def test_add_and_remove_agents(self):
+        cfg = HandoffConfig()
+        cfg.add_agent(3)
+        cfg.add_agent(1)
+        assert cfg.agent_ids == (1, 3)
+        assert cfg.managed_ids == (0, 1, 3)
+        cfg.remove_agent(3)
         assert cfg.managed_ids == (0, 1)
 
-    def test_multiple_agents_with_spaces(self):
-        cfg = HandoffConfig.from_env({"CIV_MCP_AGENT_PLAYERS": "1, 2 ,3"})
-        assert cfg.agent_ids == (1, 2, 3)
-        assert cfg.managed_ids == (0, 1, 2, 3)
+    def test_holders_see_a_change(self):
+        """Everything that needs the set holds the one shared config."""
+        cfg = HandoffConfig()
+        watch = handoff.HumanTurnWatch(cfg)
+        cfg.add_agent(2)
+        assert watch.observe(TurnOwnership(turn=5, local_player=2)) is False
+        assert watch._agent_seen
 
-    def test_custom_human_slot(self):
-        cfg = HandoffConfig.from_env(
-            {"CIV_MCP_AGENT_PLAYERS": "0,2", "CIV_MCP_HUMAN_PLAYER": "1"}
-        )
-        assert cfg.human_id == 1
-        assert cfg.managed_ids == (1, 0, 2)
+    def test_add_rejects_the_human_a_duplicate_and_out_of_range(self):
+        cfg = HandoffConfig(agent_ids=(1,))
+        for pid, match in ((0, "also listed"), (1, "duplicate"), (62, "out of range")):
+            with pytest.raises(ValueError, match=match):
+                cfg.add_agent(pid)
+        assert cfg.agent_ids == (1,)
 
-    def test_blank_agent_players_is_an_error(self):
-        with pytest.raises(ValueError, match="CIV_MCP_AGENT_PLAYERS"):
-            HandoffConfig.from_env({"CIV_MCP_AGENT_PLAYERS": "   "})
-
-    def test_at_least_one_agent_required(self):
-        with pytest.raises(ValueError, match="at least one agent"):
-            HandoffConfig()
+    def test_remove_rejects_a_player_that_is_not_an_agent(self):
+        with pytest.raises(ValueError, match="not an agent"):
+            HandoffConfig().remove_agent(1)
 
     def test_human_cannot_also_be_an_agent(self):
         with pytest.raises(ValueError, match="also listed as an agent"):
@@ -116,7 +121,7 @@ class TestInstallLua:
             handoff.build_uninstall_lua(),
             handoff.build_status_lua(),
             handoff.build_log_lua(),
-            handoff.build_roster_lua((0, 1)),
+            handoff.build_roster_lua(),
             handoff.build_diplomacy_ui_fix_lua(),
         ):
             assert "---END---" in lua
@@ -163,7 +168,7 @@ class TestReturnToHumanLua:
         assert "h.fn ~= nil" in lua
         assert "h.return_fn ~= nil" in lua
 
-    def test_install_runs_it_after_the_handler(self):
+    def test_install_all_runs_it_after_the_handler(self):
         sent: list[str] = []
 
         class Conn:
@@ -172,13 +177,22 @@ class TestReturnToHumanLua:
                 sent.append(lua)
                 if "RETURN_TO_HUMAN" in lua:
                     return ["RETURN_TO_HUMAN|installed"]
-                return ["HANDOFF|installed"]
+                if "HANDOFF|" in lua:
+                    return ["HANDOFF|installed"]
+                return []
+
+            async def execute_write(self, lua, perspective=True):
+                return []
 
             async def execute_in_named_state(self, state, lua):
                 return []
 
-        assert asyncio.run(handoff.install(Conn(), self.CFG)) == "installed"
-        assert len(sent) == 2
+            async def state_index_for(self, name):
+                return None
+
+        report = asyncio.run(handoff.install_all(Conn(), self.CFG))
+        assert report[handoff.HOOK_STEP] == "installed"
+        assert report["Return to human"] == "installed"
         assert "h.players[1] = true" in sent[0]
         assert "h.return_fn = function(pid)" in sent[1]
 
@@ -334,10 +348,10 @@ class TestKeeperReloadCallback:
 
         async def fake_install(conn, cfg, force=False):
             calls.append("install")
-            return install_state
+            return {handoff.HOOK_STEP: install_state}
 
         monkeypatch.setattr(handoff, "get_ownership", fake_ownership)
-        monkeypatch.setattr(handoff, "install", fake_install)
+        monkeypatch.setattr(handoff, "install_all", fake_install)
         keeper = handoff.HandoffKeeper(object(), self.cfg)
         keeper.add_reload_callback(lambda: calls.append("reload"))
         asyncio.run(keeper.ensure_installed(force=force))
@@ -376,17 +390,84 @@ class TestKeeperReloadCallback:
             return handoff.parse_status(["HOOK|false"])
 
         async def fake_install(conn, cfg, force=False):
-            return "installed"
+            return {handoff.HOOK_STEP: "installed"}
 
         def boom():
             raise RuntimeError("boom")
 
         monkeypatch.setattr(handoff, "get_ownership", fake_ownership)
-        monkeypatch.setattr(handoff, "install", fake_install)
+        monkeypatch.setattr(handoff, "install_all", fake_install)
         keeper = handoff.HandoffKeeper(object(), self.cfg)
         keeper.add_reload_callback(boom)
         own = asyncio.run(keeper.ensure_installed())
         assert own.handler_installed is False  # returned, did not raise
+
+    def test_keeps_the_report_for_the_server_window(self, monkeypatch):
+        async def fake_ownership(conn):
+            return handoff.parse_status(["HOOK|false"])
+
+        async def fake_install(conn, cfg, force=False):
+            return {handoff.HOOK_STEP: "updated", "Deal shim": "absent"}
+
+        monkeypatch.setattr(handoff, "get_ownership", fake_ownership)
+        monkeypatch.setattr(handoff, "install_all", fake_install)
+        keeper = handoff.HandoffKeeper(object(), self.cfg)
+        asyncio.run(keeper.ensure_installed())
+        assert keeper.last_report == {handoff.HOOK_STEP: "updated", "Deal shim": "absent"}
+
+
+class TestUninstallShims:
+    def test_each_shim_is_removed_in_its_own_context(self):
+        sent: list[tuple[str, str]] = []
+
+        class Conn:
+            async def execute_in_named_state(self, state, lua):
+                sent.append((state, lua))
+                if state == handoff.CHAT_SHIM_STATE:
+                    return []  # context not loaded
+                if state == handoff.DIPLO_SHIM_STATE:
+                    raise ConnectionError("gone")
+                return ["DEALSHIM|removed"]
+
+        report = asyncio.run(handoff.uninstall_shims(Conn()))
+        assert report == {
+            "Deal shim": "removed",
+            "Diplomacy shim": "failed: gone",
+            "Chat shim": "absent",
+        }
+        assert [s for s, _ in sent] == [
+            handoff.DEAL_SHIM_STATE,
+            handoff.DIPLO_SHIM_STATE,
+            handoff.CHAT_SHIM_STATE,
+        ]
+        assert "DealManager.SendWorkingDeal = __MCP_orig_SWD" in sent[0][1]
+
+
+class TestInstallAll:
+    def test_a_failing_step_is_reported_and_the_rest_still_run(self, monkeypatch):
+        async def ok(*args, **kwargs):
+            return "installed"
+
+        async def boom(*args, **kwargs):
+            raise ConnectionError("state gone")
+
+        for name in (
+            "install_hook",
+            "install_return_to_human",
+            "install_diplomacy_ui_fix",
+            "install_government_screen_fix",
+            "install_diplo_shim",
+            "install_chat_shim",
+            "unhide_chat_panel",
+            "install_unit_operation_bridge",
+            "install_notification_handler",
+        ):
+            monkeypatch.setattr(handoff, name, ok)
+        monkeypatch.setattr(handoff, "install_deal_shim", boom)
+        report = asyncio.run(handoff.install_all(object(), HandoffConfig()))
+        assert report["Deal shim"] == "failed: state gone"
+        assert report["Notification handler"] == "installed"
+        assert len(report) == 10
 
 
 # ---------------------------------------------------------------------------
@@ -470,7 +551,7 @@ class TestWaitForTurn:
         monkeypatch.setattr(handoff, "get_ownership", self._owner(0, hook=False))
         result = self._run(_fake_gs(), _fake_seat(1), timeout_seconds=30)
         assert "not installed" in result
-        assert "reinstall_handoff" in result
+        assert "server window" in result
 
     def test_points_at_get_full_game_state_for_what_changed(self, monkeypatch):
         """wait_for_turn reads nothing itself: the change tracker reports the

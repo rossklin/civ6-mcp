@@ -204,7 +204,7 @@ The rewrite applies to `run_lua` too, which is a trap worth knowing: an agent
 running `print(Game.GetLocalPlayer())` gets *its own seat id* back, not whoever
 actually holds the slot. Consistent with the rule ("reads answer as your civ")
 and correct for gameplay queries, but useless for introspecting the handoff.
-`get_turn_status` and `reinstall_handoff` report the truth.
+`get_turn_status` and the server window report the truth.
 
 Caveat: a few InGame APIs are local-player-only (`UI.*`,
 `NotificationManager`), so tools depending on them are degraded while off the
@@ -222,7 +222,7 @@ Every tool call passes through `_check_turn_gate` in `server.py`:
 | `get_full_game_state` | refused with the current turn owner | allowed |
 | Write (everything else) | refused with the current turn owner | allowed |
 | Seat / turn tools | always allowed | always allowed |
-| `run_lua` (only exists with `CIV_MCP_ENABLE_LUA`) | allowed, even without a seat | allowed |
+| `run_lua` (only while switched on in the server window) | allowed, even without a seat | allowed |
 
 The write set is derived from the absence of `readOnlyHint`, so a newly added
 write tool is gated by default rather than by remembering to list it.
@@ -296,8 +296,8 @@ through the game's own menus.
 The handler lives in the tuner Lua state and is destroyed whenever a save loads
 or the game restarts — which would silently drop every agent out of the game.
 Rather than chase every load path, `HandoffKeeper` polls ownership every 10s and
-re-arms the hook whenever it goes missing. `reinstall_handoff()` forces it
-immediately and dumps the diagnostic ring buffer.
+runs every install again (`handoff.install_all`) whenever the hook goes missing
+or the local player changes. The server window shows the last install report.
 
 The install script is idempotent: re-running updates the managed player set
 without stacking duplicate listeners, and it never calls `RemoveAll()` (that
@@ -315,31 +315,40 @@ check.
 
 Play at least the first turn yourself so the game is fully loaded.
 
-### 2. Start the server
-
-```powershell
-# PowerShell — human is P0, agents play P1 and P2
-$env:CIV_MCP_AGENT_PLAYERS="1,2"; uv run civ-mcp
-```
+### 2. Start the server and connect it
 
 ```bash
-# bash / zsh
-CIV_MCP_AGENT_PLAYERS=1,2 uv run civ-mcp
+uv run civ-mcp
 ```
 
-The server serves `streamable-http` on `http://127.0.0.1:8765/mcp`. It does not
-touch the game yet: because the MCP lifespan is per session, the connection is
-opened and the hook armed when the **first agent connects**, and torn down when
-the last one leaves. So `Handoff armed (hook=True, …)` appears in the log at
-first connection, not at startup.
+This opens the server window and serves `streamable-http` on
+`http://127.0.0.1:8765/mcp` at once, but the server does not touch the game
+until you press **Connect** (`server.connect_game`). Connect installs the
+handoff hook and the shims in the running game. The window then shows each
+install step with a light: green when it is in place, amber when its screen
+has not been opened yet in this session, red when it failed. Until Connect,
+and after Disconnect, the seat tools are refused.
+
+The players table lists the major civs with their control: Human (always P0),
+Built-in AI or Managed. On Connect no civ is managed. **Make managed** turns a
+built-in AI civ into an agent seat and **Return to built-in AI** turns it back
+(if its turn is in progress the built-in AI finishes it, and its seat token
+stops working). Both re-run the installs, because the hook and the shims keep
+their own copy of the managed set. A managed civ shows whether its seat is
+claimed, and **Release seat** frees a seat whose agent lost its token.
+
+**Allow run_lua** switches the `run_lua` tool on, for development only: an
+agent with `run_lua` can run arbitrary Lua, which bypasses every game rule, and
+the tool is exempt from turn gating. It is off at every start.
+
+Disconnect, or closing the window, disarms the hook, hands the slot back to
+the human and removes the deal, diplomacy and chat shims, so the game is plain
+single-player again.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `CIV_MCP_AGENT_PLAYERS` | *(required)* | Comma-separated agent player ids. The server refuses to start without it. |
-| `CIV_MCP_HUMAN_PLAYER` | `0` | Player id of the human. |
 | `CIV_MCP_HTTP_HOST` | `127.0.0.1` | Bind host. |
 | `CIV_MCP_HTTP_PORT` | `8765` | Bind port. |
-| `CIV_MCP_ENABLE_LUA` | *(unset)* | Registers the `run_lua` tool. Development only: an agent with `run_lua` can run arbitrary Lua, which bypasses every game rule, and the tool is exempt from turn gating. `CIV_MCP_DISABLE_LUA`, if set, still wins. |
 
 ### 3. Point one agent at each seat
 
@@ -360,11 +369,9 @@ the running server**. Copy [`docs/mcp-http.json`](mcp-http.json):
 > tuner port, so one works and the other reports "Cannot connect to Civ 6 at
 > 127.0.0.1:4318". The `type`/`url` form above is the fix.
 
-Both agents should stay connected for the whole game. The context is torn down
-when the last session disconnects, which disarms the hook and hands the slot
-back — deliberate, so the human is never stuck waiting on an agent that has
-gone away, but it means the game reverts to ordinary single-player if every
-agent quits.
+The game waits on each managed civ's turn until its agent plays it, whether or
+not an agent is connected. If an agent goes away for good, return its civ to
+the built-in AI in the server window.
 
 Then start each agent with its seat:
 

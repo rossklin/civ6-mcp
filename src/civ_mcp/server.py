@@ -15,7 +15,7 @@ import re
 import sys
 import time
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, AsyncIterator, Awaitable, Callable, Optional
@@ -87,6 +87,25 @@ class AppContext:
     # Message mailbox — free-text chat between managed players and the human.
     # See message_mailbox.py and docs/managed-player-messaging.md.
     message_mailbox: MessageMailbox
+    # Shared by the three notify loops: their notifications expire at the end
+    # of the turn, so they are sent only on the human's own turn.
+    human_turn: handoff.HumanTurnWatch
+    # Every telemetry emitter: the default seat's and one per agent seat.
+    emitters: list[TelemetryEmitter]
+    # Whether the operator has connected the server to the game (the Connect
+    # button in the server window). Tools are refused while it is not.
+    connected: bool = False
+    # Whether run_lua may be used: a switch in the server window, off at start.
+    lua_enabled: bool = False
+    # The major civs, {pid: (civ, leader, alive)}. Read on Connect, after a
+    # save load and when the operator asks.
+    roster: dict[int, tuple[str, str, bool]] = field(default_factory=dict)
+    # Background tasks started on Connect and stopped on Disconnect.
+    tasks: list[asyncio.Task] = field(default_factory=list)
+
+    @property
+    def conn(self) -> GameConnection:
+        return self.game.conn
 
 
 def _build_emitter(run_id: str | None = None) -> TelemetryEmitter:
@@ -101,16 +120,20 @@ def _build_emitter(run_id: str | None = None) -> TelemetryEmitter:
     return emitter
 
 
-@asynccontextmanager
-async def _open_app_context() -> AsyncIterator[AppContext]:
-    """Build the process-wide server context: connection, seats, background services.
+def build_app_context() -> AppContext:
+    """Build the process-wide server context without touching the game.
 
-    Entered once per process — see :func:`lifespan`.
+    The server window (gui.py) builds it once at start and every MCP session
+    shares it, so there is one connection and one seat registry. The game is
+    reached only when the operator presses Connect (:func:`connect_game`).
+    There are no agent seats until the operator makes some
+    (:func:`set_player_managed`).
     """
     conn = GameConnection()
 
     # Telemetry emitter — routes events to the local JSONL logs
     emitter = _build_emitter()
+    emitters = [emitter]
 
     logger = GameLogger(emitter)
     spatial = SpatialTracker(emitter)
@@ -118,19 +141,13 @@ async def _open_app_context() -> AsyncIterator[AppContext]:
     gs.spatial = spatial
     log.info("Game logger session: %s", logger.session_id)
 
-    # Human-vs-agent handoff: one server, one connection, several agent seats
-    # alongside a human playing in the game UI. main() has already checked
-    # that the configuration is valid.
-    cfg = HandoffConfig.from_env()
-    gs.managed_ids = cfg.managed_ids
-    seat_emitters: list[TelemetryEmitter] = []
+    # The human is always P0.
+    cfg = HandoffConfig()
 
     def _seat_factory(player_id: int) -> Seat:
         seat_emitter = _build_emitter(f"{emitter.run_id}_p{player_id}")
-        seat_emitters.append(seat_emitter)
-        seat = seats_mod.build_seat(player_id, conn, seat_emitter)
-        seat.game.managed_ids = cfg.managed_ids
-        return seat
+        emitters.append(seat_emitter)
+        return seats_mod.build_seat(player_id, conn, seat_emitter)
 
     registry = SeatRegistry(
         default=Seat(
@@ -144,100 +161,212 @@ async def _open_app_context() -> AsyncIterator[AppContext]:
         human_id=cfg.human_id,
         factory=_seat_factory,
     )
-    log.info(
-        "Handoff: human=P%d, agent seats=%s",
-        cfg.human_id,
-        ", ".join(f"P{p}" for p in cfg.agent_ids),
+
+    app = AppContext(
+        game=gs,
+        logger=logger,
+        # PopupWatcher has no background task — it only schedules
+        # dismissals on demand; stop() cancels pending ones.
+        popup_watcher=PopupWatcher(conn, cfg),
+        spatial=spatial,
+        seats=registry,
+        handoff_config=cfg,
+        keeper=HandoffKeeper(conn, cfg),
+        mailbox=DealMailbox(),
+        diplo_mailbox=DiploMailbox(),
+        message_mailbox=MessageMailbox(),
+        human_turn=handoff.HumanTurnWatch(cfg),
+        emitters=emitters,
     )
+    _sync_managed_ids(app)
+    _register_game_events(app)
+    app.keeper.add_reload_callback(lambda: _on_save_load(app))
+    return app
 
-    # PopupWatcher has no background task — it only schedules dismissals
-    # on demand (see spectator.PopupWatcher); stop() cancels pending ones.
-    popup_watcher = PopupWatcher(conn, cfg)
 
-    # Whether the game was reachable at start. If not, the keeper's first
-    # install once it is reports a created hook and runs the reload
-    # callbacks, which attach the game store.
-    armed_at_start = False
-    keeper = HandoffKeeper(conn, cfg)
+def _sync_managed_ids(app: AppContext) -> None:
+    """Give every seat's GameState the current managed set (the diplomacy
+    text hides these civs' attitude)."""
+    for seat in app.seats.all_seats():
+        seat.game.managed_ids = app.handoff_config.managed_ids
+
+
+def _forget_game_past(app: AppContext) -> None:
+    """Drop what the server remembers about the game's past.
+
+    A loaded save may be from an earlier point than the server has seen,
+    so every seat forgets it. Deal and diplomacy proposals are dropped too:
+    one could otherwise be accepted in a game where it was never made.
+    """
+    for seat in app.seats.all_seats():
+        seat.reset_after_save_load()
+    app.mailbox.clear()
+    app.diplo_mailbox.clear()
+    app.human_turn.reset()
+
+
+def _on_save_load(app: AppContext) -> None:
+    """Keeper reload callback: a save was loaded or the game restarted."""
+    _forget_game_past(app)
+    asyncio.ensure_future(_refresh_after_save_load(app))
+
+
+async def _refresh_after_save_load(app: AppContext) -> None:
+    # The game store (diaries, chat messages) drops what is filed under the
+    # loaded turn and later, and the loaded save may be another game.
+    await _attach_game_store(app.game, app.message_mailbox, after_load=True)
+    app.roster = await handoff.get_roster(app.conn)
+
+
+async def connect_game(app: AppContext) -> dict[str, str]:
+    """Connect to the game and install everything (the Connect button).
+
+    Raises ConnectionError, with nothing started, when the game cannot be
+    reached. Returns the install report.
+    """
+    if app.connected:
+        return app.keeper.last_report
+    conn = app.conn
+    cfg = app.handoff_config
+    # The human may have loaded another save since the last Connect.
+    _forget_game_past(app)
+    own = await app.keeper.ensure_installed(force=True)
+    app.connected = True
+    log.info(
+        "Connected to the game (hook=%s, local=P%s, turn=%s)",
+        own.handler_installed,
+        own.local_player,
+        own.turn,
+    )
+    await _attach_game_store(app.game, app.message_mailbox, after_load=False)
+    app.roster = await handoff.get_roster(conn)
+
+    await conn.start_deal_monitor()
+    notified_proposals: set[str] = set()
+    app.tasks = [
+        # Notify the human about pending deals at turn start.
+        asyncio.create_task(
+            _deal_notify_loop(
+                conn, app.mailbox, cfg, notified_proposals, app.human_turn
+            ),
+            name="deal-notify",
+        ),
+        # At the human's turn start, notify about pending agent→human diplo
+        # proposals and drain answered human-proposed ones.
+        asyncio.create_task(
+            _diplo_notify_loop(conn, app.diplo_mailbox, cfg, app.game, app.human_turn),
+            name="diplo-notify",
+        ),
+        # During the human's turn, send a clickable notification for chat
+        # messages from agents that have none yet.
+        asyncio.create_task(
+            _chat_notify_loop(conn, app.message_mailbox, cfg, app.human_turn),
+            name="chat-notify",
+        ),
+    ]
+    app.keeper.start()
+    return app.keeper.last_report
+
+
+async def disconnect_game(app: AppContext) -> None:
+    """Give the game back to the human and stop using it (the Disconnect
+    button, and closing the server window).
+
+    Leaving the hook armed with nobody driving the agent civs would halt the
+    game on their turn, so it is disarmed and the slot handed to the human.
+    The shims are removed too, so the human's trades, proposals and chat go
+    to the built-in AI again instead of to a mailbox nobody reads.
+    """
+    if not app.connected:
+        return
+    app.connected = False
+    # Stopped first, so it cannot re-arm what is removed below.
+    await app.keeper.stop()
     try:
-        own = await keeper.ensure_installed(force=True)
-        armed_at_start = True
-        log.info(
-            "Handoff armed (hook=%s, local=P%s, turn=%s)",
-            own.handler_installed,
-            own.local_player,
-            own.turn,
+        await handoff.hand_back(app.conn, app.handoff_config)
+    except Exception:
+        log.warning("Handoff teardown failed", exc_info=True)
+    await handoff.uninstall_shims(app.conn)
+    await app.popup_watcher.stop()
+    for task in app.tasks:
+        task.cancel()
+    for task in app.tasks:
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+    app.tasks = []
+    await app.conn.stop_deal_monitor()
+    await app.conn.disconnect()
+    log.info("Disconnected from the game")
+
+
+async def close_app(app: AppContext) -> None:
+    """Disconnect and close the telemetry files (the server is stopping)."""
+    await disconnect_game(app)
+    for emitter in app.emitters:
+        await emitter.close()
+
+
+async def set_player_managed(app: AppContext, player_id: int, managed: bool) -> None:
+    """Switch a major civ between the built-in AI and an agent seat (the
+    server window's buttons).
+
+    Raises ValueError when the switch is not possible.
+    """
+    if not app.connected:
+        raise ValueError("Connect to the game first")
+    cfg = app.handoff_config
+    if managed:
+        if player_id not in app.roster:
+            raise ValueError(f"P{player_id} is not a major civ in this game")
+        cfg.add_agent(player_id)
+        seat = app.seats.add(player_id)
+        civ, leader, _alive = app.roster[player_id]
+        seat.label = f"{civ} ({leader})"
+    else:
+        cfg.remove_agent(player_id)
+        app.seats.remove(player_id)
+        # Its proposals cannot be answered by anyone now.
+        for mb in (app.mailbox, app.diplo_mailbox):
+            for p in mb.all_pending():
+                if player_id in (p.from_player, p.to_player):
+                    mb.expire(p.proposal_id)
+    _sync_managed_ids(app)
+    log.info(
+        "P%d is now %s; agent seats: %s",
+        player_id,
+        "an agent seat" if managed else "played by the built-in AI",
+        ", ".join(f"P{p}" for p in cfg.agent_ids) or "none",
+    )
+    # The hook and the shims hold their own copy of the managed set.
+    await app.keeper.install()
+    if not managed:
+        # If its turn is in progress, the built-in AI finishes it.
+        result = await handoff.return_slot_to_human(
+            app.conn, cfg.human_id, (player_id,)
         )
-    except Exception:
-        log.warning(
-            "Could not arm the handoff hook yet — the keeper will retry "
-            "once the game is reachable",
-            exc_info=True,
-        )
+        log.info("P%d unmanaged: %s", player_id, result)
 
-    # Deal mailbox — intercepts trades with managed civs.
-    mailbox = DealMailbox()
-    # Diplomacy mailbox — intercepts response-able diplo actions to managed civs.
-    diplo_mailbox = DiploMailbox()
-    # Message mailbox — free-text chat between managed players and the human.
-    message_mailbox = MessageMailbox()
-    if armed_at_start:
-        await _attach_game_store(gs, message_mailbox, after_load=False)
-    # Install the DiplomacyDealView shim (idempotent).
-    try:
-        shim_status = await handoff.install_deal_shim(conn, cfg.managed_ids)
-        log.info("Deal shim: %s", shim_status)
-    except Exception:
-        log.warning("Deal shim install failed", exc_info=True)
 
-    # Install the DiplomacyActionView diplo shim (idempotent) —
-    # intercepts the human's friendship/delegation/embassy proposals to
-    # managed civs and reports the human's answers to presented ones.
-    try:
-        diplo_shim_status = await handoff.install_diplo_shim(conn, cfg.managed_ids)
-        log.info("Diplo shim: %s", diplo_shim_status)
-    except Exception:
-        log.warning("Diplo shim install failed", exc_info=True)
+def release_seat_by_operator(app: AppContext, player_id: int) -> bool:
+    """Release a claimed seat without its token (the server window's
+    button). True if the seat was claimed."""
+    seat = app.seats.release_player(player_id)
+    if seat is None:
+        return False
+    log.info("Seat P%d released by the operator", player_id)
+    return True
 
-    # Install the chat shim (ChatPanel state) and unhide the chat panel
-    # (WorldTracker state). Both are idempotent. The shim reroutes the
-    # human's typed messages to the message mailbox; the unhide force-shows
-    # the native chat panel in single-player.
-    try:
-        chat_status = await handoff.install_chat_shim(conn)
-        log.info("Chat shim: %s", chat_status)
-    except Exception:
-        log.warning("Chat shim install failed", exc_info=True)
-    try:
-        await conn.execute_in_named_state(
-            handoff.WORLDTRACKER_STATE,
-            handoff.build_unhide_chat_lua(),
-        )
-    except Exception:
-        log.warning("Chat panel unhide failed", exc_info=True)
 
-    # Install the unit operation bridge (GameCore): lets the units query
-    # in InGame read each unit's standing operation.
-    try:
-        await handoff.install_unit_operation_bridge(conn)
-    except Exception:
-        log.warning("Unit operation bridge install failed", exc_info=True)
-
-    # Register the notification click handler in InGame.
-    try:
-        note_lines = await conn.execute_write(
-            handoff.build_notification_handler_lua(cfg.managed_ids),
-            perspective=False,
-        )
-        note_status = next(
-            (l for l in note_lines if l.startswith("NOTE_HANDLER|")), "unknown"
-        )
-        log.info("Notification handler: %s", note_status)
-    except Exception:
-        log.warning("Notification handler install failed", exc_info=True)
-
-    # Register the deal event callback.
-    _notified_proposals: set[str] = set()
+def _register_game_events(app: AppContext) -> None:
+    """Route the deal and chat events the shims print to their handlers."""
+    conn = app.conn
+    cfg = app.handoff_config
+    gs = app.game
+    mailbox = app.mailbox
+    diplo_mailbox = app.diplo_mailbox
+    message_mailbox = app.message_mailbox
 
     def _on_deal_event(event_type: str, data: dict) -> None:
         if event_type == "proposed":
@@ -295,184 +424,48 @@ async def _open_app_context() -> AsyncIterator[AppContext]:
 
     conn.add_deal_callback(_on_chat_event)
 
-    # Start the background deal monitor.
-    await conn.start_deal_monitor()
 
-    # The three notify loops below send notifications that expire at the
-    # end of the turn, so they share one watch that tells the human's own
-    # turn from the other times the human holds the slot.
-    human_turn = handoff.HumanTurnWatch(cfg)
-
-    notify_tasks = [
-        # Notify the human about pending deals at turn start.
-        asyncio.create_task(
-            _deal_notify_loop(conn, mailbox, cfg, _notified_proposals, human_turn),
-            name="deal-notify",
-        ),
-        # At the human's turn start, notify about pending agent→human diplo
-        # proposals and drain answered human-proposed ones.
-        asyncio.create_task(
-            _diplo_notify_loop(conn, diplo_mailbox, cfg, gs, human_turn),
-            name="diplo-notify",
-        ),
-        # During the human's turn, send a clickable notification for chat
-        # messages from agents that have none yet.
-        asyncio.create_task(
-            _chat_notify_loop(conn, message_mailbox, cfg, human_turn),
-            name="chat-notify",
-        ),
-    ]
-
-    # Re-arm the deal shim and notification handler on every keeper cycle
-    # (UI contexts are rebuilt on save load and lose their wrappers).
-    async def _rearm_deal_shim():
-        await handoff.install_deal_shim(conn, cfg.managed_ids)
-
-    async def _rearm_note_handler():
-        try:
-            lines = await conn.execute_write(
-                handoff.build_notification_handler_lua(cfg.managed_ids),
-                perspective=False,
-            )
-            status = next(
-                (l for l in lines if l.startswith("NOTE_HANDLER|")),
-                "unknown",
-            )
-            log.debug("Notification handler re-armed: %s", status)
-        except Exception:
-            log.warning("Notification handler re-arm failed", exc_info=True)
-
-    keeper.add_post_install_hook(_rearm_deal_shim)
-    keeper.add_post_install_hook(_rearm_note_handler)
-
-    # A loaded save may be from an earlier point than the server has
-    # seen, so every seat forgets the game's past. Deal and diplomacy
-    # proposals are dropped too: one could otherwise be accepted in a
-    # game where it was never made. The game store (diaries, chat
-    # messages) drops what is filed under the loaded turn and later.
-    def _reset_after_save_load():
-        for seat in [registry.default, *registry.seats]:
-            seat.reset_after_save_load()
-        mailbox.clear()
-        diplo_mailbox.clear()
-        human_turn.reset()
-        asyncio.ensure_future(
-            _attach_game_store(gs, message_mailbox, after_load=True)
-        )
-
-    keeper.add_reload_callback(_reset_after_save_load)
-
-    # Re-arm the diplo shim on every keeper cycle (the
-    # DiplomacyActionView context is rebuilt on save load).
-    async def _rearm_diplo_shim():
-        await handoff.install_diplo_shim(conn, cfg.managed_ids)
-
-    keeper.add_post_install_hook(_rearm_diplo_shim)
-
-    # Re-arm the chat shim and chat-panel unhide on every keeper cycle
-    # (the ChatPanel and WorldTracker contexts are rebuilt on save load).
-    async def _rearm_chat_shim():
-        await handoff.install_chat_shim(conn)
-
-    async def _rearm_chat_unhide():
-        try:
-            await conn.execute_in_named_state(
-                handoff.WORLDTRACKER_STATE,
-                handoff.build_unhide_chat_lua(),
-            )
-        except Exception:
-            log.debug("Chat unhide re-arm failed", exc_info=True)
-
-    keeper.add_post_install_hook(_rearm_chat_shim)
-    keeper.add_post_install_hook(_rearm_chat_unhide)
-
-    # Re-arm the unit operation bridge on every keeper cycle (the
-    # function it stores is lost on save load).
-    async def _rearm_unit_operation_bridge():
-        try:
-            await handoff.install_unit_operation_bridge(conn)
-        except Exception:
-            log.warning("Unit operation bridge re-arm failed", exc_info=True)
-
-    keeper.add_post_install_hook(_rearm_unit_operation_bridge)
-
-    # Started only now that its reload callback and hooks are in place: a
-    # game that becomes reachable during startup must not be installed
-    # with nobody listening (the game store would never be attached).
-    keeper.start()
-
-    try:
-        yield AppContext(
-            game=gs,
-            logger=logger,
-            popup_watcher=popup_watcher,
-            spatial=spatial,
-            seats=registry,
-            handoff_config=cfg,
-            keeper=keeper,
-            mailbox=mailbox,
-            diplo_mailbox=diplo_mailbox,
-            message_mailbox=message_mailbox,
-        )
-    finally:
-        await emitter.close()
-        for seat_emitter in seat_emitters:
-            await seat_emitter.close()
-        await keeper.stop()
-        # Leaving the hook armed with nobody driving the agent civs would
-        # halt the game on their turn with no way to continue. Disarm and
-        # give the slot back so the human's game keeps working.
-        try:
-            await handoff.hand_back(conn, cfg)
-        except Exception:
-            log.warning("Handoff teardown failed", exc_info=True)
-        await popup_watcher.stop()
-        for task in notify_tasks:
-            task.cancel()
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
-        await conn.stop_deal_monitor()
-        await conn.disconnect()
+# The process-wide context, set by the server window before it starts
+# serving (gui.py). The MCP SDK enters the lifespan once per client session,
+# which for streamable-http means once per connected agent, and every
+# session gets this one context. Connecting to the game and giving it back
+# are the operator's buttons, not the sessions' comings and goings.
+_app_ctx: AppContext | None = None
 
 
-# The MCP SDK enters the server lifespan once per *client session*, which for
-# streamable-http means once per connected agent. A shared game needs exactly
-# one connection and one seat registry, so the context is
-# built on the first session and reused, then torn down when the last one goes.
-_shared_ctx: AppContext | None = None
-_shared_stack: Any = None
-_shared_refs: int = 0
-_shared_lock: asyncio.Lock | None = None
+def set_app_context(app: AppContext | None) -> None:
+    global _app_ctx
+    _app_ctx = app
 
 
 @asynccontextmanager
 async def lifespan(server: FastMCP) -> AsyncIterator[AppContext]:
-    """Hand every client session the same process-wide context."""
-    global _shared_ctx, _shared_stack, _shared_refs, _shared_lock
-    from contextlib import AsyncExitStack
-
-    if _shared_lock is None:
-        _shared_lock = asyncio.Lock()
-    async with _shared_lock:
-        if _shared_ctx is None:
-            _shared_stack = AsyncExitStack()
-            _shared_ctx = await _shared_stack.enter_async_context(_open_app_context())
-        _shared_refs += 1
-        ctx = _shared_ctx
-        log.info("MCP session opened (%d active)", _shared_refs)
+    """Hand every client session the process-wide context."""
+    if _app_ctx is None:
+        raise RuntimeError(
+            "No server context: start the server with civ-mcp, which opens "
+            "the server window"
+        )
+    log.info("MCP session opened")
     try:
-        yield ctx
+        yield _app_ctx
     finally:
-        async with _shared_lock:
-            _shared_refs -= 1
-            log.info("MCP session closed (%d active)", _shared_refs)
-            if _shared_refs <= 0:
-                stack, _shared_stack = _shared_stack, None
-                _shared_ctx, _shared_refs = None, 0
-                if stack is not None:
-                    await stack.aclose()
+        log.info("MCP session closed")
+
+
+class _CivFastMCP(FastMCP):
+    """FastMCP that leaves run_lua out of the tool list while it is off.
+
+    The switch is in the server window. Hiding it is only a courtesy: a
+    client that cached the list still sees the old one. What enforces the
+    switch is run_lua itself, which refuses while it is off.
+    """
+
+    async def list_tools(self) -> list[mcp_types.Tool]:
+        tools = await super().list_tools()
+        if _app_ctx is not None and _app_ctx.lua_enabled:
+            return tools
+        return [t for t in tools if t.name != "run_lua"]
 
 
 _INSTRUCTIONS = (
@@ -483,7 +476,7 @@ _INSTRUCTIONS = (
     "you are a turn agent. Call get_turn_agent_reference to get the relevant instructions. "
 )
 
-mcp = FastMCP(
+mcp = _CivFastMCP(
     "Civilization VI",
     instructions=_INSTRUCTIONS,
     lifespan=lifespan,
@@ -573,6 +566,11 @@ def _get_seat(ctx: Context) -> Seat:
 
 _SEAT_TOKEN_PARAM = "seat_token"
 
+_NOT_CONNECTED = (
+    "the server is not connected to the game. The operator connects it with "
+    "the Connect button in the server window; try again later."
+)
+
 
 def seat_tool(
     *, serialized: bool = False, **tool_kwargs: Any
@@ -612,7 +610,10 @@ def seat_tool(
         async def wrapper(*args: Any, **kwargs: Any) -> Any:
             token = kwargs.pop(_SEAT_TOKEN_PARAM)
             seats_mod.set_seat_token(token)
-            registry = _app(kwargs["ctx"]).seats
+            app = _app(kwargs["ctx"])
+            if not app.connected:
+                return f"{fn.__name__} refused: {_NOT_CONNECTED}"
+            registry = app.seats
             if registry.for_token(token) is None:
                 log.warning("%s refused: unknown seat token", fn.__name__)
                 return (
@@ -694,11 +695,10 @@ _GATE_EXEMPT: frozenset[str] = frozenset(
         "get_seats",
         "get_turn_status",
         "wait_for_turn",
-        "reinstall_handoff",
         "update_diary",
-        # Debug escape hatch: only registered when the operator sets
-        # CIV_MCP_ENABLE_LUA (see main), and then usable at any time, with
-        # or without a seat, so engine calls can be probed mid-round.
+        # Debug escape hatch: only usable while the operator has switched it
+        # on in the server window, and then at any time, with or without a
+        # seat, so engine calls can be probed mid-round.
         "run_lua",
     }
 )
@@ -737,7 +737,9 @@ async def _check_turn_gate(
     if tool_name in _GATE_EXEMPT:
         return None
     if seat is app.seats.default:
-        available = ", ".join(f"P{p}" for p in app.handoff_config.agent_ids)
+        available = ", ".join(f"P{p}" for p in app.handoff_config.agent_ids) or (
+            "(none yet: the operator assigns them in the server window)"
+        )
         return (
             "You do not hold a seat. This game is shared between a "
             f"human player and the agent seats {available}. "
@@ -2858,6 +2860,8 @@ async def get_seats(ctx: Context) -> str:
     seats. Call this first, then claim_seat(player_id=N) to take a civ.
     """
     app = _app(ctx)
+    if not app.connected:
+        return f"No seats yet: {_NOT_CONNECTED}"
     cfg = app.handoff_config
     registry = app.seats
     conn = app.game.conn
@@ -2870,6 +2874,10 @@ async def get_seats(ctx: Context) -> str:
 
     lines = [f"Human player: P{cfg.human_id} {_name(cfg.human_id)} — plays in the UI"]
     lines.append("Agent seats:")
+    if not registry.seats:
+        lines.append(
+            "  none yet: the operator assigns civs to agents in the server window"
+        )
     for seat in registry.seats:
         held = "claimed" if seat.claimed else "FREE"
         client = f" by {seat.client_name}" if seat.claimed and seat.client_name else ""
@@ -2891,8 +2899,9 @@ async def get_seats(ctx: Context) -> str:
     lines.append(f"Turn {own.turn} — on the clock: {on_clock}")
     if not own.handler_installed:
         lines.append(
-            "WARNING: the turn-handoff hook is not armed. Turns will not pass "
-            "to agent seats until reinstall_handoff() is called."
+            "WARNING: the turn-handoff hook is not armed, so turns do not pass "
+            "to agent seats. The server installs it again within seconds; if "
+            "this persists, ask the operator to check the server window."
         )
     return "\n".join(lines)
 
@@ -2913,6 +2922,8 @@ async def claim_seat(ctx: Context, player_id: int) -> str:
     turn. The smaller read tools answer for that civ at any time.
     """
     app = _app(ctx)
+    if not app.connected:
+        return f"claim_seat refused: {_NOT_CONNECTED}"
     seat, message = app.seats.claim(player_id, seats_mod.client_name(ctx))
     if seat is None:
         return message
@@ -3483,9 +3494,9 @@ async def dismiss_popup(ctx: Context) -> str:
 async def run_lua(ctx: Context, code: str, context: str = "gamecore") -> str:
     """Run arbitrary Lua code in the game. Advanced escape hatch — prefer built-in tools.
 
-    Development only: registered only when the server is started with
-    CIV_MCP_ENABLE_LUA set. It is then exempt from turn gating — it works at
-    any time, with or without a claimed seat.
+    Development only: works only while the operator has switched it on in
+    the server window. It is then exempt from turn gating — it works at any
+    time, with or without a claimed seat.
 
     Args:
         code: Lua code to execute. Use print() for output, end with print("---END---").
@@ -3500,6 +3511,16 @@ async def run_lua(ctx: Context, code: str, context: str = "gamecore") -> str:
 
     Always use print() for output (not return).
     """
+    # run_lua executes arbitrary Lua in the game, which bypasses every rule
+    # the other tools enforce (it can grant resources, read any player's
+    # state, load saves and forge the human's UI events), so it is off unless
+    # the operator switches it on.
+    if not _app(ctx).lua_enabled:
+        log.warning("run_lua refused: switched off in the server window")
+        return (
+            "run_lua refused: it is switched off. Only the operator can switch "
+            "it on, in the server window."
+        )
     gs = _get_game(ctx)
     return await _logged(
         ctx, "run_lua", {"context": context}, lambda: gs.execute_lua(code, context)
@@ -3518,60 +3539,33 @@ async def _narrate(
 _WRITE_TOOLS: frozenset[str] = _write_tool_names()
 
 
-def main():
-    """Entry point for the MCP server."""
-    import signal
+def build_http_server():
+    """The uvicorn server for the MCP endpoint, not yet started.
 
-    logging.basicConfig(level=logging.INFO)
-
-    # Check the seat configuration before serving anything: without agent
-    # players there is nothing for the server to do. The lifespan reads it
-    # again from the same environment.
-    try:
-        HandoffConfig.from_env()
-    except ValueError as e:
-        log.error("Invalid handoff configuration: %s", e)
-        raise SystemExit(f"civ-mcp: {e}") from e
-
-    # Remap SIGTERM → SIGINT so asyncio's existing SIGINT handler triggers a
-    # graceful shutdown (cancels all tasks → lifespan finally block runs →
-    # conn.disconnect() closes the FireTuner TCP connection cleanly).
-    # Without this, SIGTERM kills the process immediately, leaving the game
-    # with an abrupt TCP RST which can cause it to crash.
-    # SIGTERM is not available on Windows, so skip the remap there.
-    if hasattr(signal, "SIGTERM"):
-        signal.signal(
-            signal.SIGTERM, lambda sig, frame: os.kill(os.getpid(), signal.SIGINT)
-        )
-
-    # run_lua executes arbitrary Lua in the game, which bypasses every rule
-    # the other tools enforce (it can grant resources, read any player's
-    # state, load saves and forge the human's UI events). It is therefore off
-    # unless the operator opts in; CIV_MCP_DISABLE_LUA still wins if set.
-    if os.environ.get("CIV_MCP_ENABLE_LUA") and not os.environ.get(
-        "CIV_MCP_DISABLE_LUA"
-    ):
-        log.warning(
-            "run_lua is ENABLED (CIV_MCP_ENABLE_LUA): connected agents can "
-            "run arbitrary Lua in the game. Use for development only."
-        )
-    else:
-        mcp._tool_manager.remove_tool("run_lua")
-        log.info("run_lua tool is disabled (set CIV_MCP_ENABLE_LUA=1 to enable)")
+    The server window (gui.py) runs it on its event loop thread and stops it
+    by setting ``should_exit``. Served over HTTP: several agents share one
+    server process, because the FireTuner protocol broadcasts print() output
+    to every connected client, so two server processes would each parse the
+    other's replies.
+    """
+    import uvicorn
 
     if PROFILE_ENABLED:
         _install_tool_profiler()
-
-    # Served over HTTP: several agents share one server process, because the
-    # FireTuner protocol broadcasts print() output to every connected client,
-    # so two server processes would each parse the other's replies.
     mcp.settings.host = os.environ.get("CIV_MCP_HTTP_HOST", "127.0.0.1")
     mcp.settings.port = int(os.environ.get("CIV_MCP_HTTP_PORT", "8765"))
+    config = uvicorn.Config(
+        mcp.streamable_http_app(),
+        host=mcp.settings.host,
+        port=mcp.settings.port,
+        log_level=mcp.settings.log_level.lower(),
+        # Agents' streams stay open; do not wait on them when stopping.
+        timeout_graceful_shutdown=3,
+    )
     log.info(
         "Serving MCP at http://%s:%d/mcp", mcp.settings.host, mcp.settings.port
     )
-
-    mcp.run(transport="streamable-http")
+    return uvicorn.Server(config)
 
 
 async def _mailbox_propose_trade(

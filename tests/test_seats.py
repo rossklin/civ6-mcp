@@ -241,6 +241,8 @@ def _ctx(registry: SeatRegistry, cfg: HandoffConfig, claims: int | None = None):
         handoff_config=cfg,
         game=registry.default.game,
         keeper=None,
+        connected=True,
+        lua_enabled=False,
     )
     ctx = types.SimpleNamespace(
         request_context=types.SimpleNamespace(lifespan_context=app),
@@ -495,54 +497,121 @@ class TestSeatTool:
 
 class TestSharedLifespan:
     """The MCP SDK enters the server lifespan once per client session. Over
-    HTTP that means once per connected agent, so the context — connection,
-    seat registry, web dashboard — must be built once and shared."""
+    HTTP that means once per connected agent, so every session gets the one
+    context the server window built."""
 
-    def _patch(self, monkeypatch, opened, closed):
-        from contextlib import asynccontextmanager
-
-        @asynccontextmanager
-        async def fake_open():
-            opened.append(1)
-            try:
-                yield object()
-            finally:
-                closed.append(1)
-
-        monkeypatch.setattr(server, "_open_app_context", fake_open)
-        monkeypatch.setattr(server, "_shared_ctx", None)
-        monkeypatch.setattr(server, "_shared_stack", None)
-        monkeypatch.setattr(server, "_shared_refs", 0)
-        monkeypatch.setattr(server, "_shared_lock", None)
-
-    def test_concurrent_sessions_share_one_context(self, monkeypatch):
-        opened, closed = [], []
-        self._patch(monkeypatch, opened, closed)
+    def test_every_session_gets_the_window_context(self, monkeypatch):
+        app = object()
+        monkeypatch.setattr(server, "_app_ctx", app)
 
         async def scenario():
             async with server.lifespan(None) as a:
                 async with server.lifespan(None) as b:
-                    assert a is b
-                    assert len(opened) == 1
-                    assert closed == []
-                # first session gone, second still open — context must survive
-                assert closed == []
-            return True
+                    return a, b
 
-        assert asyncio.run(scenario())
-        assert len(opened) == 1
-        assert len(closed) == 1
+        a, b = asyncio.run(scenario())
+        assert a is app and b is app
 
-    def test_context_is_rebuilt_after_everyone_disconnects(self, monkeypatch):
-        opened, closed = [], []
-        self._patch(monkeypatch, opened, closed)
+    def test_without_a_context_sessions_are_refused(self, monkeypatch):
+        monkeypatch.setattr(server, "_app_ctx", None)
 
         async def scenario():
             async with server.lifespan(None):
                 pass
-            async with server.lifespan(None):
-                pass
 
-        asyncio.run(scenario())
-        assert len(opened) == 2
-        assert len(closed) == 2
+        try:
+            asyncio.run(scenario())
+        except RuntimeError as e:
+            assert "civ-mcp" in str(e)
+        else:
+            raise AssertionError("expected a RuntimeError")
+
+
+# ---------------------------------------------------------------------------
+# Seats changed by the operator
+# ---------------------------------------------------------------------------
+
+
+class TestOperatorSeats:
+    def test_add_makes_a_free_seat(self):
+        reg = _registry(())
+        seat = reg.add(3)
+        assert reg.agent_ids == (3,)
+        assert reg.get(3) is seat and not seat.claimed
+
+    def test_remove_invalidates_the_token(self):
+        reg = _registry((1, 2))
+        seat, _ = reg.claim(1)
+        token = seat.token
+        reg.remove(1)
+        assert reg.agent_ids == (2,)
+        assert reg.get(1) is None
+        assert reg.resolve(token) is reg.default
+        msg = reg.claim(1)[1]
+        assert "not an agent seat" in msg
+
+    def test_a_seat_that_comes_back_is_the_same_seat(self):
+        """Its telemetry files carry on; what it remembered is dropped."""
+        from civ_mcp.game_state import GameState
+
+        def factory(pid):
+            seat = _stub_seat(pid)
+            seat.game = GameState(object())
+            return seat
+
+        reg = SeatRegistry(
+            default=_stub_seat(0), agent_ids=(1,), human_id=0, factory=factory
+        )
+        first = reg.get(1)
+        first.timer_turn = 40
+        reg.remove(1)
+        reg.add(1)
+        assert reg.get(1) is first
+        assert first.timer_turn is None
+
+    def test_operator_release(self):
+        reg = _registry((1,))
+        seat, _ = reg.claim(1, client_name="claude")
+        token = seat.token
+        assert reg.release_player(1) is seat
+        assert not seat.claimed
+        assert reg.resolve(token) is reg.default
+        assert reg.release_player(1) is None  # not claimed any more
+        assert reg.release_player(5) is None  # not a seat
+
+
+class TestNotConnected:
+    """Until the operator presses Connect, and after Disconnect, the hook is
+    not armed, so seats cannot play."""
+
+    def test_seat_tools_are_refused(self):
+        reg = _registry()
+        seat, _ = reg.claim(1)
+        ctx = _ctx(reg, HandoffConfig(human_id=0, agent_ids=(1, 2)))
+        ctx.request_context.lifespan_context.connected = False
+        msg = _call_tool("release_seat", ctx, seat_token=seat.token)
+        assert "not connected" in msg
+        assert reg.get(1).claimed
+
+    def test_claim_is_refused(self):
+        reg = _registry()
+        ctx = _ctx(reg, HandoffConfig(human_id=0, agent_ids=(1, 2)))
+        ctx.request_context.lifespan_context.connected = False
+        assert "not connected" in _call_tool("claim_seat", ctx, player_id=1)
+        assert not reg.get(1).claimed
+
+
+class TestRunLuaSwitch:
+    def test_refused_while_switched_off(self):
+        ctx = _ctx(_registry(), HandoffConfig(human_id=0, agent_ids=(1, 2)))
+        msg = _call_tool("run_lua", ctx, code='print("hi")')
+        assert "switched off" in msg
+
+    def test_hidden_from_the_tool_list_while_switched_off(self, monkeypatch):
+        app = types.SimpleNamespace(lua_enabled=False)
+        monkeypatch.setattr(server, "_app_ctx", app)
+        names = {t.name for t in asyncio.run(server.mcp.list_tools())}
+        assert "run_lua" not in names and "get_seats" in names
+        app.lua_enabled = True
+        names = {t.name for t in asyncio.run(server.mcp.list_tools())}
+        assert "run_lua" in names

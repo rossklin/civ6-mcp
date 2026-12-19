@@ -26,9 +26,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from pathlib import Path
 
 from civ_mcp.connection import GameConnection
 from civ_mcp.lua._helpers import (
@@ -45,9 +44,17 @@ log = logging.getLogger(__name__)
 _LOG_LIMIT = 64
 
 
-@dataclass(frozen=True)
+@dataclass
 class HandoffConfig:
-    """Which player is the human and which players external agents drive."""
+    """Which player is the human and which players external agents drive.
+
+    The operator changes the agent set while the server runs (the server
+    window, gui.py), so there is one shared instance and everything that
+    needs the set holds a reference to it rather than a copy. The installed
+    Lua keeps its own copy of the set (the hook's player table and the shims'
+    ``__MCP_managed_ids``), so after a change :func:`install_all` must run
+    again.
+    """
 
     human_id: int = 0
     agent_ids: tuple[int, ...] = ()
@@ -58,37 +65,31 @@ class HandoffConfig:
         return (self.human_id,) + self.agent_ids
 
     def __post_init__(self) -> None:
-        if not self.agent_ids:
-            raise ValueError("at least one agent player id is required")
-        if self.human_id in self.agent_ids:
+        self._validate(self.agent_ids)
+
+    def _validate(self, agent_ids: tuple[int, ...]) -> None:
+        if self.human_id in agent_ids:
             raise ValueError(
                 f"human_id {self.human_id} also listed as an agent player: "
-                f"{self.agent_ids}"
+                f"{agent_ids}"
             )
-        if len(set(self.agent_ids)) != len(self.agent_ids):
-            raise ValueError(f"duplicate agent player ids: {self.agent_ids}")
-        for pid in self.managed_ids:
+        if len(set(agent_ids)) != len(agent_ids):
+            raise ValueError(f"duplicate agent player ids: {agent_ids}")
+        for pid in (self.human_id, *agent_ids):
             if not 0 <= pid <= 61:
                 raise ValueError(f"player id out of range for a major civ: {pid}")
 
-    @classmethod
-    def from_env(cls, env: dict[str, str] | None = None) -> HandoffConfig:
-        """Build config from ``CIV_MCP_AGENT_PLAYERS`` / ``CIV_MCP_HUMAN_PLAYER``.
+    def add_agent(self, player_id: int) -> None:
+        """Make ``player_id`` an agent player. Raises ValueError if it cannot be."""
+        agent_ids = tuple(sorted((*self.agent_ids, player_id)))
+        self._validate(agent_ids)
+        self.agent_ids = agent_ids
 
-        ``CIV_MCP_AGENT_PLAYERS`` is a comma-separated list of player ids the
-        MCP agents control (e.g. ``"1,2"``) and is required.
-        ``CIV_MCP_HUMAN_PLAYER`` defaults to 0.
-        """
-        e = os.environ if env is None else env
-        raw = (e.get("CIV_MCP_AGENT_PLAYERS") or "").strip()
-        agent_ids = tuple(int(p) for p in raw.replace(" ", "").split(",") if p)
-        if not agent_ids:
-            raise ValueError(
-                "CIV_MCP_AGENT_PLAYERS is not set: give the player ids the "
-                'agents play as a comma-separated list, e.g. "1,2".'
-            )
-        human_id = int((e.get("CIV_MCP_HUMAN_PLAYER") or "0").strip() or 0)
-        return cls(human_id=human_id, agent_ids=agent_ids)
+    def remove_agent(self, player_id: int) -> None:
+        """Hand ``player_id`` back to the built-in AI."""
+        if player_id not in self.agent_ids:
+            raise ValueError(f"P{player_id} is not an agent player")
+        self.agent_ids = tuple(p for p in self.agent_ids if p != player_id)
 
 
 @dataclass
@@ -257,8 +258,9 @@ async def install_diplomacy_ui_fix(conn: GameConnection) -> str:
     """Install the turn-flag repair in each diplomacy UI context.
 
     Contexts are rebuilt on every save load, so this is re-applied by
-    :class:`HandoffKeeper` alongside the hook itself.  A context that does not
-    define ``g_bIsLocalPlayerTurn`` is simply skipped.
+    :func:`install_all` alongside the hook itself.  A context that does not
+    define ``g_bIsLocalPlayerTurn`` is simply skipped. Returns the contexts'
+    statuses, or "absent" when there were none.
     """
     results = []
     for state in DIPLOMACY_UI_STATES:
@@ -267,10 +269,10 @@ async def install_diplomacy_ui_fix(conn: GameConnection) -> str:
         )
         status = next((l[9:] for l in lines if l.startswith("DIPLOFIX|")), None)
         if status is not None:
-            results.append(f"{state}={status}")
+            results.append(status)
     if results:
         log.info("Diplomacy UI fix: %s", ", ".join(results))
-    return ", ".join(results) if results else "no diplomacy contexts"
+    return ", ".join(results) if results else "absent"
 
 
 #: UI contexts whose cached local-player state needs repairing after a handoff.
@@ -296,10 +298,11 @@ def build_government_screen_fix_lua() -> str:
 async def install_government_screen_fix(conn: GameConnection) -> str:
     """Install the cached-state repair in each government UI context.
 
-    Re-applied by :class:`HandoffKeeper` alongside the diplomacy fix, since UI
+    Re-applied by :func:`install_all` alongside the diplomacy fix, since UI
     contexts are rebuilt on every save load.  A context whose
     ``OnLocalPlayerTurnBegin`` is absent (e.g. the screen has never been opened
     and so is not registered yet) is simply skipped and retried next cycle.
+    Returns the contexts' statuses, or "absent" when there were none.
     """
     results = []
     for state in GOVERNMENT_UI_STATES:
@@ -308,10 +311,10 @@ async def install_government_screen_fix(conn: GameConnection) -> str:
         )
         status = next((l[7:] for l in lines if l.startswith("GOVFIX|")), None)
         if status is not None:
-            results.append(f"{state}={status}")
+            results.append(status)
     if results:
         log.info("Government UI fix: %s", ", ".join(results))
-    return ", ".join(results) if results else "no government contexts"
+    return ", ".join(results) if results else "absent"
 
 
 def build_unit_operation_bridge_lua() -> str:
@@ -365,25 +368,9 @@ def build_log_lua() -> str:
     )
 
 
-def build_roster_lua(player_ids: tuple[int, ...]) -> str:
-    """GameCore Lua naming each managed player's civ and leader."""
-    ids = ",".join(str(p) for p in player_ids)
-    return (
-        f"for _, pid in ipairs({{{ids}}}) do "
-        "  local cfg = PlayerConfigurations[pid] "
-        "  if cfg then "
-        '    local civ = "?" '
-        '    local leader = "?" '
-        "    pcall(function() civ = Locale.Lookup(cfg:GetCivilizationShortDescription()) end) "
-        "    pcall(function() leader = Locale.Lookup(cfg:GetLeaderName()) end) "
-        "    local alive = false "
-        "    pcall(function() alive = Players[pid]:IsAlive() end) "
-        '    print("CIV|" .. pid .. "|" .. tostring(civ) .. "|" '
-        '      .. tostring(leader) .. "|" .. tostring(alive)) '
-        "  end "
-        "end "
-        f'print("{SENTINEL}")'
-    )
+def build_roster_lua() -> str:
+    """GameCore Lua naming every major civ's civilization and leader."""
+    return load_lua_template("roster.lua").replace("__MCP_SENTINEL_TAG__", SENTINEL)
 
 
 def parse_roster(lines: list[str]) -> dict[int, tuple[str, str, bool]]:
@@ -403,17 +390,23 @@ def parse_roster(lines: list[str]) -> dict[int, tuple[str, str, bool]]:
 
 
 async def get_roster(
-    conn: GameConnection, player_ids: tuple[int, ...]
+    conn: GameConnection, player_ids: tuple[int, ...] | None = None
 ) -> dict[int, tuple[str, str, bool]]:
-    """Civ and leader names for the given players.  Empty dict on failure."""
-    if not player_ids:
+    """Civ and leader names of the major civs, or of ``player_ids`` among them.
+
+    Empty dict when the game cannot be read.
+    """
+    if player_ids is not None and not player_ids:
         return {}
     try:
-        lines = await conn.execute_read(build_roster_lua(player_ids), perspective=False)
+        lines = await conn.execute_read(build_roster_lua(), perspective=False)
     except Exception:
-        log.debug("Roster query failed", exc_info=True)
+        log.warning("Roster query failed", exc_info=True)
         return {}
-    return parse_roster(lines)
+    roster = parse_roster(lines)
+    if player_ids is None:
+        return roster
+    return {pid: roster[pid] for pid in player_ids if pid in roster}
 
 
 def _parse_int(raw: str) -> int | None:
@@ -451,39 +444,106 @@ def parse_status(lines: list[str]) -> TurnOwnership:
     )
 
 
-async def install(conn: GameConnection, cfg: HandoffConfig, force: bool = False) -> str:
+async def install_hook(
+    conn: GameConnection, cfg: HandoffConfig, force: bool = False
+) -> str:
     """Register the handoff handler in the GameCore state.
 
-    Safe to call repeatedly.  Returns a short status string.
+    Safe to call repeatedly. Returns "installed" when it had to create the
+    handler and "updated" when it was there.
     """
     lines = await conn.execute_read(
         build_install_lua(cfg, force=force), perspective=False
     )
-    state = next((l[8:] for l in lines if l.startswith("HANDOFF|")), "unknown")
-    back_lines = await conn.execute_read(
-        build_return_to_human_lua(cfg), perspective=False
+    state = next((l[8:] for l in lines if l.startswith("HANDOFF|")), None)
+    if state is None:
+        log.warning("Handoff hook: unexpected reply %r", lines)
+        return "unknown"
+    log.info(
+        "Handoff hook %s: human=P%d agents=%s",
+        state,
+        cfg.human_id,
+        ",".join(f"P{p}" for p in cfg.agent_ids) or "none",
     )
-    back = next(
-        (l[16:] for l in back_lines if l.startswith("RETURN_TO_HUMAN|")), None
-    )
-    if back != "installed":
+    return state
+
+
+async def install_return_to_human(conn: GameConnection, cfg: HandoffConfig) -> str:
+    """Register the return-to-human listener. Run after :func:`install_hook`."""
+    lines = await conn.execute_read(build_return_to_human_lua(cfg), perspective=False)
+    state = next((l[16:] for l in lines if l.startswith("RETURN_TO_HUMAN|")), None)
+    if state != "installed":
         log.warning(
             "Return-to-human listener not installed (%s): the last agent will "
             "stay local while the built-in AI players move",
-            back if back is not None else back_lines,
+            state if state is not None else lines,
         )
-    log.info(
-        "Handoff %s: human=P%d agents=%s return-to-human=%s",
-        state,
-        cfg.human_id,
-        ",".join(f"P{p}" for p in cfg.agent_ids),
-        back,
+    return state or "unknown"
+
+
+async def install_notification_handler(conn: GameConnection) -> str:
+    """Register the click handler for the server's notifications in InGame."""
+    lines = await conn.execute_write(
+        build_notification_handler_lua(), perspective=False
     )
-    # The hook and the UI contexts die together on a save load, so the screen
-    # repair is armed on the same path rather than on a schedule of its own.
-    await install_diplomacy_ui_fix(conn)
-    await install_government_screen_fix(conn)
-    return state
+    state = next((l[13:] for l in lines if l.startswith("NOTE_HANDLER|")), None)
+    if state is None:
+        log.warning("Notification handler: unexpected reply %r", lines)
+    return state or "unknown"
+
+
+async def unhide_chat_panel(conn: GameConnection) -> str:
+    """Show the native chat panel, which single-player hides."""
+    lines = await conn.execute_in_named_state(
+        WORLDTRACKER_STATE, build_unhide_chat_lua()
+    )
+    if not lines:
+        return "absent"
+    return "installed" if "CHATUNHID" in lines else "unknown"
+
+
+#: Name of the handoff hook's step in an install report.
+HOOK_STEP = "Handoff hook"
+
+
+async def install_all(
+    conn: GameConnection, cfg: HandoffConfig, force: bool = False
+) -> dict[str, str]:
+    """Run every install: the handoff hook and the shims and fixes in the UI.
+
+    Each step is idempotent. They are all lost when a save is loaded, and the
+    hook and the shims hold a copy of the managed player set, so this runs on
+    Connect, whenever the keeper sees the hook gone or the local player
+    change, and after the operator changes the managed set.
+
+    ``force`` removes the hook's handler before adding it again.
+
+    Returns ``{step: status}`` in install order. A status's first word is
+    "installed", "updated" or "present" when the step is in place, "absent"
+    when its UI context does not exist yet (a screen that has never been
+    opened), and anything else is a failure, which is also logged. A failing
+    step does not stop the later ones.
+    """
+    steps: list[tuple[str, Callable[[], Awaitable[str]]]] = [
+        (HOOK_STEP, lambda: install_hook(conn, cfg, force=force)),
+        ("Return to human", lambda: install_return_to_human(conn, cfg)),
+        ("Diplomacy screen fix", lambda: install_diplomacy_ui_fix(conn)),
+        ("Government screen fix", lambda: install_government_screen_fix(conn)),
+        ("Deal shim", lambda: install_deal_shim(conn, cfg.managed_ids)),
+        ("Diplomacy shim", lambda: install_diplo_shim(conn, cfg.managed_ids)),
+        ("Chat shim", lambda: install_chat_shim(conn)),
+        ("Chat panel", lambda: unhide_chat_panel(conn)),
+        ("Unit operation bridge", lambda: install_unit_operation_bridge(conn)),
+        ("Notification handler", lambda: install_notification_handler(conn)),
+    ]
+    report: dict[str, str] = {}
+    for name, step in steps:
+        try:
+            report[name] = await step()
+        except Exception as e:
+            log.warning("Install step %r failed", name, exc_info=True)
+            report[name] = f"failed: {e}"
+    return report
 
 
 async def uninstall(conn: GameConnection) -> str:
@@ -534,17 +594,59 @@ def build_hand_back_lua(human_id: int, agent_ids: tuple[int, ...]) -> str:
     )
 
 
+async def uninstall_shims(conn: GameConnection) -> dict[str, str]:
+    """Restore the functions the deal, diplomacy and chat shims wrap.
+
+    For Disconnect: without the server nobody answers what the shims divert,
+    so the human's trades, proposals and chat to the formerly managed civs
+    would go nowhere. A failing step is logged and does not stop the others.
+    Returns ``{shim: status}``; "absent" when its UI context does not exist.
+    """
+    steps = [
+        ("Deal shim", DEAL_SHIM_STATE, build_deal_shim_uninstall_lua(), "DEALSHIM|"),
+        ("Diplomacy shim", DIPLO_SHIM_STATE, build_diplo_shim_uninstall_lua(), "DIPLOSHIM|"),
+        ("Chat shim", CHAT_SHIM_STATE, build_chat_shim_uninstall_lua(), "CHATSHIM|"),
+    ]
+    report: dict[str, str] = {}
+    for name, state, lua, prefix in steps:
+        try:
+            lines = await conn.execute_in_named_state(state, lua)
+        except Exception as e:
+            log.warning("Uninstalling the %s failed", name, exc_info=True)
+            report[name] = f"failed: {e}"
+            continue
+        status = next((l[len(prefix):] for l in lines if l.startswith(prefix)), None)
+        if status is None:
+            status = "absent" if not lines else "unknown"
+            if lines:
+                log.warning("Uninstalling the %s: unexpected reply %r", name, lines)
+        report[name] = status
+    log.info("Shims uninstalled: %s", report)
+    return report
+
+
+async def return_slot_to_human(
+    conn: GameConnection, human_id: int, from_ids: tuple[int, ...]
+) -> str:
+    """Move the human slot to the human if one of ``from_ids`` holds it."""
+    lines = await conn.execute_read(
+        build_hand_back_lua(human_id, from_ids), perspective=False
+    )
+    result = next((l for l in lines if l.startswith("HANDBACK|")), None)
+    if result is None:
+        log.warning("Hand back: unexpected reply %r", lines)
+        return "HANDBACK|unknown"
+    return result
+
+
 async def hand_back(conn: GameConnection, cfg: HandoffConfig) -> str:
     """Disarm the hook and return the human slot to the human.
 
-    Called when the last agent disconnects: without this the game would sit
-    forever on an agent civ's turn with nobody to play it.
+    Called when the server disconnects from the game: without this the game
+    would sit forever on an agent civ's turn with nobody to play it.
     """
     await uninstall(conn)
-    lines = await conn.execute_read(
-        build_hand_back_lua(cfg.human_id, cfg.agent_ids), perspective=False
-    )
-    result = next((l for l in lines if l.startswith("HANDBACK|")), "HANDBACK|unknown")
+    result = await return_slot_to_human(conn, cfg.human_id, cfg.agent_ids)
     log.info("Handoff torn down: %s", result)
     return result
 
@@ -574,10 +676,16 @@ class HandoffKeeper:
         self._cfg = cfg
         self._interval = poll_interval
         self._task = None
+        # What the server window shows: the last ownership reading, the last
+        # install report and whether the last poll reached the game.
         self.last_ownership: TurnOwnership | None = None
+        self.last_report: dict[str, str] = {}
+        self.last_poll_ok = False
         self.installs = 0
-        self._post_install_hooks: list = []
         self._reload_callbacks: list = []
+        # The poll loop and an operator's change of the managed set can both
+        # install; one at a time.
+        self._install_lock = asyncio.Lock()
 
     def add_reload_callback(self, callback) -> None:
         """Register a plain callable to run when a save load is detected.
@@ -590,13 +698,9 @@ class HandoffKeeper:
         """
         self._reload_callbacks.append(callback)
 
-    def add_post_install_hook(self, hook) -> None:
-        """Register an async callable to run after each keeper re-arm cycle.
-
-        Used to re-arm the deal shim and notification handler, which live in
-        UI contexts that are rebuilt on save load.
-        """
-        self._post_install_hooks.append(hook)
+    @property
+    def running(self) -> bool:
+        return self._task is not None and not self._task.done()
 
     def start(self) -> None:
         self._task = asyncio.create_task(self._run(), name="handoff-keeper")
@@ -609,27 +713,37 @@ class HandoffKeeper:
             await self._task
         except asyncio.CancelledError:
             pass
+        self._task = None
+        self.last_poll_ok = False
+
+    async def install(self, force: bool = False) -> dict[str, str]:
+        """Run :func:`install_all` and keep its report.
+
+        The hook step reports "installed" when it had to create the handler
+        and "updated" when it was there. A created handler means a save was
+        loaded or the game restarted, which runs the reload callbacks. The
+        status query cannot tell this: while a save loads its reply is cut
+        short, which reads as "no hook" whether the hook is there or not. A
+        forced install removes the handler first, so it says nothing.
+        """
+        async with self._install_lock:
+            report = await install_all(self._conn, self._cfg, force=force)
+        self.last_report = report
+        self.installs += 1
+        if report.get(HOOK_STEP) == "installed" and not force:
+            log.info("Handoff hook was gone: a save was loaded or the game restarted")
+            for callback in self._reload_callbacks:
+                try:
+                    callback()
+                except Exception:
+                    log.warning("Reload callback failed", exc_info=True)
+        return report
 
     async def ensure_installed(self, force: bool = False) -> TurnOwnership:
-        """Arm the hook if it is missing.  Returns fresh ownership state."""
+        """Install everything if the hook is missing.  Returns fresh ownership."""
         own = await get_ownership(self._conn)
         if force or not own.handler_installed:
-            state = await install(self._conn, self._cfg, force=force)
-            # The install reports "installed" when it had to create the
-            # handler and "updated" when it was there. The status reply above
-            # cannot be used for this: while a save loads it is cut short,
-            # which reads as "no hook" whether the hook is there or not. A
-            # forced install removes the handler first, so it says nothing.
-            if state == "installed" and not force:
-                log.info(
-                    "Handoff hook was gone: a save was loaded or the game restarted"
-                )
-                for callback in self._reload_callbacks:
-                    try:
-                        callback()
-                    except Exception:
-                        log.warning("Reload callback failed", exc_info=True)
-            self.installs += 1
+            await self.install(force=force)
             own = await get_ownership(self._conn)
         self.last_ownership = own
         return own
@@ -638,7 +752,11 @@ class HandoffKeeper:
         previous: int | None = None
         while True:
             try:
+                installs = self.installs
                 own = await self.ensure_installed()
+                if not self.last_poll_ok:
+                    log.info("Handoff keeper reached the game")
+                self.last_poll_ok = True
                 if own.local_player != previous:
                     log.info(
                         "Local player now P%s (turn %s)",
@@ -646,21 +764,21 @@ class HandoffKeeper:
                         own.turn,
                     )
                     previous = own.local_player
-                    # Once armed the repair is self-sustaining, but a context
-                    # rebuilt between polls would have lost it. A handoff just
-                    # happened, so this is the cheap moment to re-arm.
-                    await install_diplomacy_ui_fix(self._conn)
-                    await install_government_screen_fix(self._conn)
-                    for hook in self._post_install_hooks:
-                        try:
-                            await hook()
-                        except Exception:
-                            log.debug(
-                                "Post-install hook failed", exc_info=True
-                            )
+                    # The UI contexts' shims and fixes are lost when a context
+                    # is rebuilt between polls. A handoff just happened, so
+                    # this is the cheap moment to re-arm them, unless the
+                    # poll has just installed everything.
+                    if self.installs == installs:
+                        await self.install()
+            except asyncio.CancelledError:
+                raise
             except Exception:
-                # No connection yet, or the game is mid-load. Try again later.
-                log.debug("Handoff keeper poll failed", exc_info=True)
+                # The game was closed, or is mid-load. Try again later.
+                if self.last_poll_ok:
+                    log.warning(
+                        "Handoff keeper cannot reach the game", exc_info=True
+                    )
+                self.last_poll_ok = False
             await asyncio.sleep(self._interval)
 
 
@@ -760,8 +878,9 @@ async def wait_for_turn(
                 "The turn-handoff hook is not installed, so the local-player "
                 "slot will never move to your civ. "
                 f"{describe_ownership(own, cfg, seat.player_id)}\n"
-                "Ask the operator to call reinstall_handoff() — the hook is "
-                "wiped whenever a save is loaded."
+                "The hook is wiped whenever a save is loaded, and the server "
+                "installs it again within seconds. If this persists, ask the "
+                "operator to check the hook status in the server window."
             )
         if loop.time() >= deadline:
             if own.local_player is None:
@@ -988,7 +1107,7 @@ async def install_diplo_shim(
         DIPLO_SHIM_STATE, build_diplo_shim_install_lua(managed_ids)
     )
     status = next(
-        (l[9:] for l in lines if l.startswith("DIPLOSHIM|")), "unknown"
+        (l[10:] for l in lines if l.startswith("DIPLOSHIM|")), "unknown"
     )
     log.info("Diplo shim: %s", status)
     return status
@@ -1298,7 +1417,7 @@ def build_clear_deal_flag_lua() -> str:
 # ---------------------------------------------------------------------------
 
 
-def build_notification_handler_lua(managed_ids: tuple[int, ...]) -> str:
+def build_notification_handler_lua() -> str:
     """Lua (InGame) that registers a click handler for deal and diplo
     notifications.
 

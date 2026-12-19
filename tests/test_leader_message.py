@@ -228,7 +228,7 @@ class TestChatMessageLineBreaks:
 
 class TestNotificationHandlerChatMarker:
     def test_matches_chat_marker(self):
-        lua = handoff.build_notification_handler_lua((1,))
+        lua = handoff.build_notification_handler_lua()
         assert 'msg:find("MCPCHAT:")' in lua
         assert '"MCPCHAT_CLICK"' in lua
 

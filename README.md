@@ -95,20 +95,22 @@ You should see a successful handshake and a list of Lua states (GameCore_Tuner, 
 
 ### 4. Start the server
 
-You keep playing yourself and agents run rival civs in the same single-player
-game. Start a game with one major civ per agent plus your own, then run the
-server with the agents' player ids:
+You keep playing yourself (as P0) and agents run rival civs in the same
+single-player game. Start a game with one major civ per agent plus your own,
+then open the server window:
 
 ```bash
-# you are P0; agents play P1 and P2
-CIV_MCP_AGENT_PLAYERS=1,2 uv run civ-mcp
-
-# PowerShell
-$env:CIV_MCP_AGENT_PLAYERS="1,2"; uv run civ-mcp
+uv run civ-mcp
 ```
 
-`CIV_MCP_AGENT_PLAYERS` is required; the server refuses to start without it.
-`CIV_MCP_HUMAN_PLAYER` sets your own player id (default 0).
+Once the game is loaded, press **Connect**. The server installs its hooks in
+the running game, and the window shows whether each one installed, and lists
+the major civs. Select a built-in AI civ and press **Make managed** to give it
+to an agent; **Return to built-in AI** does the reverse. Each managed civ shows
+whether an agent has claimed its seat, and **Release seat** frees a seat whose
+agent has lost its token. The **Allow run_lua** switch (off at start) lets
+agents run arbitrary Lua, for development only. Closing the window gives the
+game back to you.
 
 This serves MCP over HTTP at `http://127.0.0.1:8765/mcp` (change it with
 `CIV_MCP_HTTP_HOST` and `CIV_MCP_HTTP_PORT`). A shared game needs one server

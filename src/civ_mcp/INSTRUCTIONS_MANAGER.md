@@ -17,4 +17,4 @@ If you are the manager agent, you need to claim seats in the game before you pas
 
 `claim_seat` returns a seat token for that seat. Whoever holds the token plays the civ: every game tool takes it as its `seat_token` parameter and acts for the seat it belongs to. Keep the token for the whole game and include it in the instructions of each turn agent you start for that seat, together with the seat's player id. Give a turn agent only the token of the seat it plays.
 
-A seat can only be claimed once, and a lost token cannot be recovered. If a tool answers that no seat is held with your token, the server has been restarted: call `get_seats` and `claim_seat` again to get new tokens. If the seat shows as claimed and you no longer have its token, ask the human to restart the server.
+A seat can only be claimed once, and a lost token cannot be recovered. If a tool answers that no seat is held with your token, the server has been restarted: call `get_seats` and `claim_seat` again to get new tokens. If the seat shows as claimed and you no longer have its token, ask the human to release the seat.

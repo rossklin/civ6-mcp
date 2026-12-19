@@ -143,10 +143,14 @@ class Seat:
 
 
 class SeatRegistry:
-    """Fixed set of agent seats plus the default seat.
+    """The agent seats plus the default seat.
 
     The default seat is the human's player. A tool call made without a valid
     seat token resolves to it, and the turn gate refuses it.
+
+    The operator adds and removes agent seats while the server runs (see
+    ``set_player_managed`` in server.py, which also updates the
+    HandoffConfig).
     """
 
     def __init__(
@@ -159,7 +163,10 @@ class SeatRegistry:
     ) -> None:
         self.default = default
         self.human_id = human_id
-        self.agent_ids = agent_ids
+        self.agent_ids = tuple(agent_ids)
+        self._factory = factory
+        # Every seat made so far. A seat whose player went back to the
+        # built-in AI is kept, so its telemetry carries on if it comes back.
         self._seats: dict[int, Seat] = {pid: factory(pid) for pid in agent_ids}
 
     @property
@@ -167,13 +174,51 @@ class SeatRegistry:
         return [self._seats[pid] for pid in self.agent_ids]
 
     def get(self, player_id: int) -> Seat | None:
+        if player_id not in self.agent_ids:
+            return None
         return self._seats.get(player_id)
+
+    def all_seats(self) -> list[Seat]:
+        """Every seat object, including the default and inactive seats."""
+        return [self.default, *self._seats.values()]
+
+    def add(self, player_id: int) -> Seat:
+        """Make ``player_id`` an agent seat, free to claim."""
+        if player_id in self.agent_ids:
+            return self._seats[player_id]
+        seat = self._seats.get(player_id)
+        if seat is None:
+            seat = self._factory(player_id)
+            self._seats[player_id] = seat
+        else:
+            # What it remembers is from before the built-in AI played it.
+            seat.reset_after_save_load()
+        self.agent_ids = tuple(sorted((*self.agent_ids, player_id)))
+        return seat
+
+    def remove(self, player_id: int) -> Seat | None:
+        """Stop ``player_id`` being an agent seat. Its token stops working."""
+        seat = self.get(player_id)
+        if seat is None:
+            return None
+        seat.token = None
+        seat.client_name = ""
+        self.agent_ids = tuple(p for p in self.agent_ids if p != player_id)
+        return seat
+
+    def release_player(self, player_id: int) -> Seat | None:
+        """Release ``player_id``'s seat without its token (the operator's
+        button). Returns the seat if it was claimed."""
+        seat = self.get(player_id)
+        if seat is None or not seat.claimed:
+            return None
+        return self.release(seat.token)
 
     def for_token(self, token: str | None) -> Seat | None:
         """Seat owned by the holder of this token, if any."""
         if not token:
             return None
-        for seat in self._seats.values():
+        for seat in self.seats:
             if seat.token == token:
                 return seat
         return None
@@ -187,10 +232,10 @@ class SeatRegistry:
 
         On success ``seat.token`` is the new secret that owns the seat.  A seat
         that is already claimed is refused, whoever asks: a holder that lost
-        its token releases nothing, so the way out is to restart the server and
-        let agents claim again.
+        its token releases nothing, so the way out is for the operator to
+        release the seat in the server window.
         """
-        seat = self._seats.get(player_id)
+        seat = self.get(player_id)
         if seat is None:
             available = ", ".join(str(p) for p in self.agent_ids) or "none"
             return None, (
@@ -201,7 +246,7 @@ class SeatRegistry:
             return None, (
                 f"Seat P{player_id} is already claimed. Whoever holds its seat "
                 "token owns it. If the token is lost, ask the operator to "
-                "restart the server, then claim again."
+                "release the seat in the server window, then claim again."
             )
         # The player id prefix is only there so a manager holding several
         # tokens can tell them apart.
