@@ -37,7 +37,7 @@ def _registry_and_ctx():
     )
     app = types.SimpleNamespace(
         seats=reg,
-        handoff_config=HandoffConfig(enabled=True, human_id=0, agent_ids=(1, 2)),
+        handoff_config=HandoffConfig(human_id=0, agent_ids=(1, 2)),
     )
     ctx = types.SimpleNamespace(
         request_context=types.SimpleNamespace(lifespan_context=app)

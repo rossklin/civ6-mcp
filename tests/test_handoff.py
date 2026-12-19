@@ -21,14 +21,12 @@ from civ_mcp.seats import view_as
 
 
 class TestHandoffConfig:
-    def test_disabled_by_default(self):
-        cfg = HandoffConfig.from_env({})
-        assert cfg.enabled is False
-        assert cfg.agent_ids == ()
+    def test_unset_agent_players_is_an_error(self):
+        with pytest.raises(ValueError, match="CIV_MCP_AGENT_PLAYERS"):
+            HandoffConfig.from_env({})
 
     def test_single_agent(self):
         cfg = HandoffConfig.from_env({"CIV_MCP_AGENT_PLAYERS": "1"})
-        assert cfg.enabled is True
         assert cfg.human_id == 0
         assert cfg.agent_ids == (1,)
         assert cfg.managed_ids == (0, 1)
@@ -45,21 +43,25 @@ class TestHandoffConfig:
         assert cfg.human_id == 1
         assert cfg.managed_ids == (1, 0, 2)
 
-    def test_blank_value_disables(self):
-        cfg = HandoffConfig.from_env({"CIV_MCP_AGENT_PLAYERS": "   "})
-        assert cfg.enabled is False
+    def test_blank_agent_players_is_an_error(self):
+        with pytest.raises(ValueError, match="CIV_MCP_AGENT_PLAYERS"):
+            HandoffConfig.from_env({"CIV_MCP_AGENT_PLAYERS": "   "})
+
+    def test_at_least_one_agent_required(self):
+        with pytest.raises(ValueError, match="at least one agent"):
+            HandoffConfig()
 
     def test_human_cannot_also_be_an_agent(self):
         with pytest.raises(ValueError, match="also listed as an agent"):
-            HandoffConfig(enabled=True, human_id=1, agent_ids=(1, 2))
+            HandoffConfig(human_id=1, agent_ids=(1, 2))
 
     def test_duplicate_agent_ids_rejected(self):
         with pytest.raises(ValueError, match="duplicate"):
-            HandoffConfig(enabled=True, agent_ids=(1, 1))
+            HandoffConfig(agent_ids=(1, 1))
 
     def test_out_of_range_player_rejected(self):
         with pytest.raises(ValueError, match="out of range"):
-            HandoffConfig(enabled=True, agent_ids=(62,))
+            HandoffConfig(agent_ids=(62,))
 
 
 # ---------------------------------------------------------------------------
@@ -69,14 +71,14 @@ class TestHandoffConfig:
 
 class TestInstallLua:
     def test_registers_every_managed_player(self):
-        cfg = HandoffConfig(enabled=True, human_id=0, agent_ids=(1, 3))
+        cfg = HandoffConfig(human_id=0, agent_ids=(1, 3))
         lua = handoff.build_install_lua(cfg)
         for pid in (0, 1, 3):
             assert f"h.players[{pid}] = true" in lua
         assert "h.players[2] = true" not in lua
 
     def test_hooks_player_turn_started_once(self):
-        lua = handoff.build_install_lua(HandoffConfig(enabled=True, agent_ids=(1,)))
+        lua = handoff.build_install_lua(HandoffConfig(agent_ids=(1,)))
         assert lua.count("GameEvents.PlayerTurnStarted.Add(h.fn)") == 1
         # Guarded so repeated installs update the roster instead of stacking
         # duplicate listeners.
@@ -84,7 +86,7 @@ class TestInstallLua:
 
     def test_never_uses_remove_all(self):
         """RemoveAll would strip the game's own PlayerTurnStarted listeners."""
-        cfg = HandoffConfig(enabled=True, agent_ids=(1,))
+        cfg = HandoffConfig(agent_ids=(1,))
         for lua in (
             handoff.build_install_lua(cfg),
             handoff.build_install_lua(cfg, force=True),
@@ -93,22 +95,22 @@ class TestInstallLua:
             assert "RemoveAll" not in lua
 
     def test_force_removes_before_adding(self):
-        cfg = HandoffConfig(enabled=True, agent_ids=(1,))
+        cfg = HandoffConfig(agent_ids=(1,))
         assert "Remove(h.fn)" not in handoff.build_install_lua(cfg)
         assert "Remove(h.fn)" in handoff.build_install_lua(cfg, force=True)
 
     def test_switch_is_pcall_wrapped(self):
         """A raw error in a GameEvents handler would break turn processing."""
-        lua = handoff.build_install_lua(HandoffConfig(enabled=True, agent_ids=(1,)))
+        lua = handoff.build_install_lua(HandoffConfig(agent_ids=(1,)))
         assert "pcall(function()" in lua
         assert "PlayerManager.SetLocalPlayerAndObserver(pid)" in lua
 
     def test_log_ring_buffer_is_bounded(self):
-        lua = handoff.build_install_lua(HandoffConfig(enabled=True, agent_ids=(1,)))
+        lua = handoff.build_install_lua(HandoffConfig(agent_ids=(1,)))
         assert "while #s.log > 64 do table.remove(s.log, 1) end" in lua
 
     def test_all_snippets_terminate_with_the_sentinel(self):
-        cfg = HandoffConfig(enabled=True, agent_ids=(1,))
+        cfg = HandoffConfig(agent_ids=(1,))
         for lua in (
             handoff.build_install_lua(cfg),
             handoff.build_uninstall_lua(),
@@ -123,7 +125,7 @@ class TestInstallLua:
 class TestReturnToHumanLua:
     """The listener that makes the human local while the built-in AI moves."""
 
-    CFG = HandoffConfig(enabled=True, human_id=2, agent_ids=(1, 3))
+    CFG = HandoffConfig(human_id=2, agent_ids=(1, 3))
 
     def test_template_is_fully_substituted(self):
         lua = handoff.build_return_to_human_lua(self.CFG)
@@ -320,7 +322,7 @@ class TestKeeperReloadCallback:
     it again is the signal to drop what the server remembers about the
     game's past."""
 
-    cfg = HandoffConfig(enabled=True, human_id=0, agent_ids=(1,))
+    cfg = HandoffConfig(human_id=0, agent_ids=(1,))
 
     def _ensure(
         self, monkeypatch, status_lines, install_state="installed", force=False
@@ -393,7 +395,7 @@ class TestKeeperReloadCallback:
 
 
 class TestDescribeOwnership:
-    cfg = HandoffConfig(enabled=True, human_id=0, agent_ids=(1, 2))
+    cfg = HandoffConfig(human_id=0, agent_ids=(1, 2))
 
     def _own(self, local):
         return TurnOwnership(turn=7, local_player=local, handler_installed=True)
@@ -435,7 +437,7 @@ def _fake_gs():
 class TestWaitForTurn:
     """wait_for_turn is the agent's "am I on the clock yet?" loop."""
 
-    cfg = HandoffConfig(enabled=True, human_id=0, agent_ids=(1, 2))
+    cfg = HandoffConfig(human_id=0, agent_ids=(1, 2))
 
     @staticmethod
     def _run(gs, seat, **kwargs):
@@ -542,7 +544,7 @@ class TestHumanTurnWatch:
     """Notifications expire at the end of the turn, so the notify loops must
     know the human's own turn from the other times the human holds the slot."""
 
-    cfg = HandoffConfig(enabled=True, human_id=0, agent_ids=(1, 2))
+    cfg = HandoffConfig(human_id=0, agent_ids=(1, 2))
 
     @staticmethod
     def _own(turn, local, active):

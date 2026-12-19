@@ -428,7 +428,7 @@ def _make_ctx(agent_id=1, human_id=0, agent_ids=(1,)):
             spatial=types.SimpleNamespace(),
         )
 
-    cfg = HandoffConfig(enabled=True, human_id=human_id, agent_ids=agent_ids)
+    cfg = HandoffConfig(human_id=human_id, agent_ids=agent_ids)
     reg = SeatRegistry(default=factory(human_id), agent_ids=agent_ids,
                        human_id=human_id, factory=factory)
     app = types.SimpleNamespace(

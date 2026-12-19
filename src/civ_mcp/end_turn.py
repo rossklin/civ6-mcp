@@ -22,15 +22,13 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
-async def _seat_released(gs: GameState, seat: Seat | None) -> bool:
-    """True when a seated agent's civ no longer holds the local-player slot.
+async def _seat_released(gs: GameState, seat: Seat) -> bool:
+    """True when the seat's civ no longer holds the local-player slot.
 
     Under the human-vs-agent handoff the turn counter does not move when an
     agent ends its turn — play passes to the next civ in the same round.  The
     signal that the agent's turn is genuinely over is losing the human slot.
     """
-    if seat is None:
-        return False
     try:
         ownership = await handoff.get_ownership(gs.conn)
     except Exception:
@@ -42,12 +40,12 @@ async def _seat_released(gs: GameState, seat: Seat | None) -> bool:
 
 
 async def _poll_advanced(
-    gs: GameState, turn_before: int | None, seat: Seat | None
+    gs: GameState, turn_before: int | None, seat: Seat
 ) -> tuple[int | None, bool]:
     """One advancement probe. Returns ``(turn_now, advanced)``.
 
-    "Advanced" means the game turn incremented, or — for a seated agent — the
-    agent handed the human slot on to the next player.
+    "Advanced" means the game turn incremented, or the seat handed the human
+    slot on to the next player.
     """
     turn_now = await _get_turn_number(gs)
     if turn_now is not None and turn_before is not None and turn_now > turn_before:
@@ -96,7 +94,7 @@ async def _note_congress_due(gs: GameState, turn: int | None) -> None:
         log.info("World Congress session due at the end of turn %s", turn)
 
 
-async def _congress_session_open(gs: GameState, seat: Seat | None) -> bool:
+async def _congress_session_open(gs: GameState, seat: Seat) -> bool:
     """True when a session is open and waiting for this seat (InGame query).
 
     Only call this while the game is idle on this seat: InGame queries during
@@ -104,9 +102,7 @@ async def _congress_session_open(gs: GameState, seat: Seat | None) -> bool:
     """
     try:
         lines = await gs.conn.execute_write(
-            lq.build_congress_session_check(
-                seat.player_id if seat is not None else None
-            ),
+            lq.build_congress_session_check(seat.player_id),
             perspective=False,
         )
     except Exception:
@@ -116,7 +112,7 @@ async def _congress_session_open(gs: GameState, seat: Seat | None) -> bool:
 
 
 async def _seat_turn_reactivated(
-    gs: GameState, seat: Seat | None, turn_before: int | None
+    gs: GameState, seat: Seat, turn_before: int | None
 ) -> bool:
     """True when the seat's turn is active again in the same game turn.
 
@@ -125,9 +121,7 @@ async def _seat_turn_reactivated(
     """
     try:
         lines = await gs.conn.execute_read(
-            lq.build_seat_turn_active(
-                seat.player_id if seat is not None else None, turn_before
-            ),
+            lq.build_seat_turn_active(seat.player_id, turn_before),
             perspective=False,
         )
     except Exception:
@@ -219,7 +213,7 @@ async def _auto_resolve_congress(gs: GameState, turn: int | None) -> str | None:
 
 
 async def _congress_interrupt(
-    gs: GameState, seat: Seat | None, turn_before: int | None
+    gs: GameState, seat: Seat, turn_before: int | None
 ) -> tuple[bool, str | None]:
     """Deal with a session that opened for this seat while end_turn waited.
 
@@ -233,7 +227,7 @@ async def _congress_interrupt(
 
 
 async def _congress_poll(
-    gs: GameState, seat: Seat | None, turn_before: int | None
+    gs: GameState, seat: Seat, turn_before: int | None
 ) -> str | None:
     """The session check for the GameCore-only wait after the turn has ended.
 
@@ -376,7 +370,7 @@ async def _check_mid_turn_diplomacy(
     gs: GameState,
     lua: str,
     turn_before: int | None,
-    seat: Seat | None = None,
+    seat: Seat,
 ) -> tuple[str | None, bool]:
     """Probe for AI diplomacy during end_turn polling and auto-resolve it.
 
@@ -456,7 +450,7 @@ def _format_blockers(blockers: list[tuple[str, str]], can_force: bool) -> str:
 
 
 async def _probe_end_turn(
-    gs: GameState, seat: Seat | None, turn_before: int | None, resend: bool
+    gs: GameState, seat: Seat, turn_before: int | None, resend: bool
 ) -> tuple[str, int | None]:
     """One InGame probe of the end-turn request. Returns ``(state, turn)``.
 
@@ -465,9 +459,7 @@ async def _probe_end_turn(
     """
     try:
         lines = await gs.conn.execute_write(
-            lq.build_end_turn_probe(
-                seat.player_id if seat is not None else None, turn_before, resend
-            ),
+            lq.build_end_turn_probe(seat.player_id, turn_before, resend),
             perspective=False,
         )
     except Exception:
@@ -490,13 +482,12 @@ _MAX_RESENDS = 3
 
 
 async def execute_end_turn(
-    gs: GameState, seat: Seat | None = None, force: bool = False
+    gs: GameState, seat: Seat, force: bool = False
 ) -> str:
-    """End the turn.
+    """End the seat's turn.
 
-    ``seat`` is set in human-vs-agent handoff mode, where several agents share
-    one game.  Ending a seat's turn does not advance the game turn — it hands
-    the local-player slot to the next civ — so advancement is detected by the
+    Ending a seat's turn does not advance the game turn — it hands the
+    local-player slot to the next civ — so advancement is detected by the
     seat losing the slot.
 
     Without ``force``, unresolved end-turn blockers are returned to the agent
@@ -1449,42 +1440,16 @@ async def execute_end_turn(
         gs._pending_end_turn_from = None
         raise
 
-    # Seated (handoff) mode: the agent has handed the human slot on, but the
-    # round is not over — the human and the other agents still have to play,
-    # and the game turn has not incremented.  What changes meanwhile is
-    # reported by the change tracker on the seat's first read of its next
-    # turn (change_tracker.py).
-    if seat is not None:
-        return (
-            f"Turn {turn_before} ended for P{seat.player_id}. "
-            "Play has passed to the next civ.\n"
-            "You are off the clock: get_full_game_state and the write tools are "
-            "refused until your next turn. Plan from the state you already "
-            "have.\n"
-            "Call wait_for_turn() to block until you are back on the clock."
-            "get_turn_status() checks without blocking."
-        )
-
-    # Post-advance game-over check — victory can trigger during the turn
-    # transition (e.g. science vessel arriving, diplo VP threshold).
-    # Must check here so "GAME OVER" appears in result for log_game_over.
-    gameover = await gs.check_game_over()
-    if gameover is not None:
-        gs._last_game_over = gameover
-        vtype = gameover.victory_type.replace("VICTORY_", "").replace("_", " ").title()
-        if gameover.is_defeat:
-            return (
-                f"Turn {turn_before} -> {turn_after}\n"
-                f"GAME OVER — DEFEAT. {gameover.winner_leader} of {gameover.winner_name} won a {vtype} victory. "
-                f"The game has ended. No further actions are possible."
-            )
-        else:
-            return (
-                f"Turn {turn_before} -> {turn_after}\n"
-                f"GAME OVER — VICTORY! You won a {vtype} victory! The game has ended."
-            )
-
+    # The agent has handed the human slot on, but the round is not over — the
+    # human and the other agents still have to play, and the game turn has
+    # not incremented.  What changes meanwhile is reported by the change
+    # tracker on the seat's first read of its next turn (change_tracker.py).
     return (
-        f"Turn {turn_before} -> {turn_after}. Call get_full_game_state: it "
-        "begins with what changed since your last command."
+        f"Turn {turn_before} ended for P{seat.player_id}. "
+        "Play has passed to the next civ.\n"
+        "You are off the clock: get_full_game_state and the write tools are "
+        "refused until your next turn. Plan from the state you already "
+        "have.\n"
+        "Call wait_for_turn() to block until you are back on the clock. "
+        "get_turn_status() checks without blocking."
     )

@@ -140,7 +140,7 @@ class TestReportDealAnswersToHuman:
         mb = DealMailbox()
         mb.accept(_propose(mb, from_player=0, to_player=1))
         mb.reject(_propose(mb, from_player=0, to_player=1))
-        cfg = HandoffConfig(enabled=True, human_id=0, agent_ids=(1,))
+        cfg = HandoffConfig(human_id=0, agent_ids=(1,))
 
         asyncio.run(server._report_deal_answers_to_human(None, mb, cfg))
 

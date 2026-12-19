@@ -39,11 +39,6 @@ def _clean_effect(text: str) -> str:
     return clean_game_text(_ICON_TAG_RE.sub("", text))
 
 
-def _seat_expr(seat_player: int | None) -> str:
-    """Lua expression for the seat's player id (the local player if unseated)."""
-    return "Game.GetLocalPlayer()" if seat_player is None else str(int(seat_player))
-
-
 def build_world_congress_query() -> str:
     """Status, resolutions and last-session votes (InGame context)."""
     return load_lua_template("congress_status.lua").replace(
@@ -161,7 +156,7 @@ def build_congress_submit() -> str:
     )
 
 
-def build_congress_session_check(seat_player: int | None) -> str:
+def build_congress_session_check(seat_player: int) -> str:
     """Is a session open and waiting for this seat? (InGame context)
 
     Run it with ``perspective=False``.
@@ -169,7 +164,7 @@ def build_congress_session_check(seat_player: int | None) -> str:
     return (
         load_lua_template("congress_session_check.lua")
         .replace("__MCP_SENTINEL_TAG__", SENTINEL)
-        .replace("__MCP_SEAT__", _seat_expr(seat_player))
+        .replace("__MCP_SEAT__", str(int(seat_player)))
     )
 
 
@@ -181,7 +176,7 @@ def parse_congress_session_check(lines: list[str]) -> bool:
     return any(line.strip() == "WC_SESSION|true" for line in lines)
 
 
-def build_seat_turn_active(seat_player: int | None, turn_before: int | None) -> str:
+def build_seat_turn_active(seat_player: int, turn_before: int | None) -> str:
     """Is the seat's turn active again in the same game turn? (GameCore context)
 
     Run it with ``perspective=False``.
@@ -190,7 +185,7 @@ def build_seat_turn_active(seat_player: int | None, turn_before: int | None) -> 
     return (
         load_lua_template("seat_turn_active.lua")
         .replace("__MCP_SENTINEL_TAG__", SENTINEL)
-        .replace("__MCP_SEAT__", _seat_expr(seat_player))
+        .replace("__MCP_SEAT__", str(int(seat_player)))
         .replace("__MCP_TURN_BEFORE__", turn)
     )
 

@@ -75,8 +75,6 @@ class TestResetAfterSaveLoad:
         seat = self._seat()
         gs = seat.game
         gs._game_identity = ("zulu", 42)
-        gs._local_player_id = 1
-        gs._end_turn_blocked = True
         gs._pending_end_turn = True
         gs._pending_end_turn_from = 33
         gs._last_game_over = object()
@@ -90,10 +88,7 @@ class TestResetAfterSaveLoad:
         seat.reset_after_save_load()
 
         fresh = vars(GameState(gs.conn))
-        kept = {
-            "_game_identity": ("zulu", 42),
-            "_local_player_id": 1,
-        }
+        kept = {"_game_identity": ("zulu", 42)}
         for name, value in vars(gs).items():
             assert value == kept.get(name, fresh[name]), name
 
@@ -104,19 +99,10 @@ class TestResetAfterSaveLoad:
 
 
 class TestSeatRegistry:
-    def test_classic_mode_is_disabled_and_always_default(self):
-        reg = SeatRegistry(default=_stub_seat(0))
-        assert reg.enabled is False
-        assert reg.seats == []
+    def test_unknown_token_resolves_to_the_default_seat(self):
+        reg = _registry()
         assert reg.resolve("anything") is reg.default
-
-    def test_requires_a_factory_for_agent_seats(self):
-        try:
-            SeatRegistry(default=_stub_seat(0), agent_ids=(1,))
-        except ValueError as e:
-            assert "factory" in str(e)
-        else:
-            raise AssertionError("expected ValueError")
+        assert reg.resolve(None) is reg.default
 
     def test_creates_one_seat_per_agent(self):
         reg = _registry((1, 2, 3))
@@ -255,7 +241,6 @@ def _ctx(registry: SeatRegistry, cfg: HandoffConfig, claims: int | None = None):
         handoff_config=cfg,
         game=registry.default.game,
         keeper=None,
-        camera=None,
     )
     ctx = types.SimpleNamespace(
         request_context=types.SimpleNamespace(lifespan_context=app),
@@ -275,7 +260,7 @@ def _gate(ctx, tool, params=None):
 
 
 class TestTurnGate:
-    cfg = HandoffConfig(enabled=True, human_id=0, agent_ids=(1, 2))
+    cfg = HandoffConfig(human_id=0, agent_ids=(1, 2))
 
     def _armed(self, monkeypatch, local_player):
         async def fake(conn):
@@ -284,12 +269,6 @@ class TestTurnGate:
             )
 
         monkeypatch.setattr(handoff, "get_ownership", fake)
-
-    def test_classic_mode_never_gates(self):
-        reg = SeatRegistry(default=_stub_seat(0))
-        ctx = _ctx(reg, HandoffConfig())
-        assert _gate(ctx, "end_turn") is None
-        assert _gate(ctx, "execute_commands") is None
 
     def test_unseated_session_must_claim_first(self):
         reg = _registry()
@@ -462,7 +441,7 @@ def _call_tool(name, ctx, **arguments):
 
 
 class TestSeatTool:
-    cfg = HandoffConfig(enabled=True, human_id=0, agent_ids=(1, 2))
+    cfg = HandoffConfig(human_id=0, agent_ids=(1, 2))
 
     def test_every_seat_tool_requires_the_token(self):
         """Derived from the registered tools, so a new tool that forgets
@@ -507,12 +486,6 @@ class TestSeatTool:
         assert "Released P2" in msg
         assert reg.get(1).claimed
         assert not reg.get(2).claimed
-
-    def test_classic_mode_ignores_the_token(self):
-        reg = SeatRegistry(default=_stub_seat(0))
-        ctx = _ctx(reg, HandoffConfig())
-        msg = _call_tool("release_seat", ctx, seat_token="anything")
-        assert msg == "You did not hold a seat."
 
 
 # ---------------------------------------------------------------------------

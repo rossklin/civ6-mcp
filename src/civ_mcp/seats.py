@@ -1,6 +1,6 @@
 """Seat registry — maps each agent to the player it drives.
 
-In handoff mode one MCP server process owns the single FireTuner connection and
+One MCP server process owns the single FireTuner connection and
 serves several agents at once (plus a human playing in the game UI).  An agent
 claims a *seat*: the player id it is allowed to issue commands for.
 
@@ -33,7 +33,7 @@ import asyncio
 import contextlib
 import logging
 import secrets
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -143,34 +143,24 @@ class Seat:
 
 
 class SeatRegistry:
-    """Fixed set of agent seats plus the default (unseated) game state.
+    """Fixed set of agent seats plus the default seat.
 
-    In classic single-agent mode the registry is empty and every accessor
-    returns the default seat, so nothing about the existing behaviour changes.
+    The default seat is the human's player. A tool call made without a valid
+    seat token resolves to it, and the turn gate refuses it.
     """
 
     def __init__(
         self,
         *,
         default: Seat,
-        agent_ids: tuple[int, ...] = (),
-        human_id: int = 0,
-        factory=None,
+        agent_ids: tuple[int, ...],
+        human_id: int,
+        factory: Callable[[int], Seat],
     ) -> None:
         self.default = default
         self.human_id = human_id
         self.agent_ids = agent_ids
-        self._seats: dict[int, Seat] = {}
-        if agent_ids:
-            if factory is None:
-                raise ValueError("factory is required when agent_ids is non-empty")
-            for pid in agent_ids:
-                self._seats[pid] = factory(pid)
-
-    @property
-    def enabled(self) -> bool:
-        """True when this server is arbitrating multiple agent seats."""
-        return bool(self.agent_ids)
+        self._seats: dict[int, Seat] = {pid: factory(pid) for pid in agent_ids}
 
     @property
     def seats(self) -> list[Seat]:
@@ -190,8 +180,6 @@ class SeatRegistry:
 
     def resolve(self, token: str | None) -> Seat:
         """Seat for this token, falling back to the default seat."""
-        if not self.enabled:
-            return self.default
         return self.for_token(token) or self.default
 
     def claim(self, player_id: int, client_name: str = "") -> tuple[Seat | None, str]:

@@ -127,12 +127,12 @@ listener accepts a *single* client. A second process trying to connect to
 (`WinError 1225`) — measured on 2026-07-29, with one `civ-mcp` connected and a
 second one starting up. So a shared game cannot be several server processes; it
 has to be one server serving several MCP clients, which means HTTP rather than
-stdio (stdio serves exactly one client). Setting `CIV_MCP_AGENT_PLAYERS`
-switches the default transport to `streamable-http` for this reason.
+stdio (stdio serves exactly one client). The server therefore always serves
+`streamable-http`.
 
 The practical consequence: **close any other MCP client attached to the game
-before starting the handoff server.** An editor session with `civ6` configured
-from `.mcp.json` counts — it holds the tuner port and the handoff server will
+before starting the handoff server.** An editor session that launches its own
+`civ-mcp` process counts — it holds the tuner port and the handoff server will
 never reach the game.
 
 **The lifespan is per session, not per process.** The MCP SDK enters the server
@@ -140,8 +140,7 @@ lifespan inside `Server.run()`, which `streamable_http_manager` calls once per
 client session — so a naive lifespan would give every agent its own
 `GameConnection` and its own `SeatRegistry`. `lifespan` therefore refcounts a process-wide context built
 by `_open_app_context`: the first session creates it, the rest share it, and the
-last one out tears it down. In stdio mode there is exactly one session, so this
-changes nothing.
+last one out tears it down.
 
 When the last agent disconnects, teardown disarms the hook and returns the human
 slot to the human (`handoff.hand_back`). Otherwise the game would halt forever
@@ -332,16 +331,14 @@ The server serves `streamable-http` on `http://127.0.0.1:8765/mcp`. It does not
 touch the game yet: because the MCP lifespan is per session, the connection is
 opened and the hook armed when the **first agent connects**, and torn down when
 the last one leaves. So `Handoff armed (hook=True, …)` appears in the log at
-first connection, not at startup. The spectator camera stays off for the whole
-run (the human owns the camera).
+first connection, not at startup.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `CIV_MCP_AGENT_PLAYERS` | *(unset)* | Comma-separated agent player ids. Setting it enables handoff mode. |
+| `CIV_MCP_AGENT_PLAYERS` | *(required)* | Comma-separated agent player ids. The server refuses to start without it. |
 | `CIV_MCP_HUMAN_PLAYER` | `0` | Player id of the human. |
-| `CIV_MCP_TRANSPORT` | `streamable-http` in handoff mode, else `stdio` | MCP transport. |
-| `CIV_MCP_HTTP_HOST` | `127.0.0.1` | Bind host for HTTP transport. |
-| `CIV_MCP_HTTP_PORT` | `8765` | Bind port for HTTP transport. |
+| `CIV_MCP_HTTP_HOST` | `127.0.0.1` | Bind host. |
+| `CIV_MCP_HTTP_PORT` | `8765` | Bind port. |
 | `CIV_MCP_ENABLE_LUA` | *(unset)* | Registers the `run_lua` tool. Development only: an agent with `run_lua` can run arbitrary Lua, which bypasses every game rule, and the tool is exempt from turn gating. `CIV_MCP_DISABLE_LUA`, if set, still wins. |
 
 ### 3. Point one agent at each seat
@@ -357,13 +354,11 @@ the running server**. Copy [`docs/mcp-http.json`](mcp-http.json):
 }
 ```
 
-> **Do not copy the repo's own `.mcp.json`.** That one is the stdio *launcher*
-> (`"command": "uv", "args": [... "civ-mcp"]`); it tells the client to spawn its
-> own private server rather than connect to yours. Two agents doing that get two
-> classic-mode servers with no seat tools (`get_seats` "does not exist") racing
-> for the tuner port, so one works and the other reports "Cannot connect to Civ 6
-> at 127.0.0.1:4318" — while the real handoff server sits idle with nobody
-> connected. Observed on 2026-07-31; the `type`/`url` form above is the fix.
+> **Do not configure a client to launch `civ-mcp` itself**
+> (`"command": "uv", "args": [... "civ-mcp"]`): it would spawn its own private
+> server rather than connect to yours, and that server would race yours for the
+> tuner port, so one works and the other reports "Cannot connect to Civ 6 at
+> 127.0.0.1:4318". The `type`/`url` form above is the fix.
 
 Both agents should stay connected for the whole game. The context is torn down
 when the last session disconnects, which disarms the hook and hands the slot

@@ -49,7 +49,6 @@ _LOG_LIMIT = 64
 class HandoffConfig:
     """Which player is the human and which players external agents drive."""
 
-    enabled: bool = False
     human_id: int = 0
     agent_ids: tuple[int, ...] = ()
 
@@ -59,6 +58,8 @@ class HandoffConfig:
         return (self.human_id,) + self.agent_ids
 
     def __post_init__(self) -> None:
+        if not self.agent_ids:
+            raise ValueError("at least one agent player id is required")
         if self.human_id in self.agent_ids:
             raise ValueError(
                 f"human_id {self.human_id} also listed as an agent player: "
@@ -75,16 +76,19 @@ class HandoffConfig:
         """Build config from ``CIV_MCP_AGENT_PLAYERS`` / ``CIV_MCP_HUMAN_PLAYER``.
 
         ``CIV_MCP_AGENT_PLAYERS`` is a comma-separated list of player ids the
-        MCP agents control (e.g. ``"1,2"``).  Setting it enables handoff mode.
+        MCP agents control (e.g. ``"1,2"``) and is required.
         ``CIV_MCP_HUMAN_PLAYER`` defaults to 0.
         """
         e = os.environ if env is None else env
         raw = (e.get("CIV_MCP_AGENT_PLAYERS") or "").strip()
-        if not raw:
-            return cls()
         agent_ids = tuple(int(p) for p in raw.replace(" ", "").split(",") if p)
+        if not agent_ids:
+            raise ValueError(
+                "CIV_MCP_AGENT_PLAYERS is not set: give the player ids the "
+                'agents play as a comma-separated list, e.g. "1,2".'
+            )
         human_id = int((e.get("CIV_MCP_HUMAN_PLAYER") or "0").strip() or 0)
-        return cls(enabled=bool(agent_ids), human_id=human_id, agent_ids=agent_ids)
+        return cls(human_id=human_id, agent_ids=agent_ids)
 
 
 @dataclass
@@ -536,8 +540,6 @@ async def hand_back(conn: GameConnection, cfg: HandoffConfig) -> str:
     Called when the last agent disconnects: without this the game would sit
     forever on an agent civ's turn with nobody to play it.
     """
-    if not cfg.enabled:
-        return "disabled"
     await uninstall(conn)
     lines = await conn.execute_read(
         build_hand_back_lua(cfg.human_id, cfg.agent_ids), perspective=False
@@ -597,8 +599,6 @@ class HandoffKeeper:
         self._post_install_hooks.append(hook)
 
     def start(self) -> None:
-        if not self._cfg.enabled:
-            return
         self._task = asyncio.create_task(self._run(), name="handoff-keeper")
 
     async def stop(self) -> None:

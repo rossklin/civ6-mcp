@@ -296,9 +296,8 @@ class TestBuilders:
             build_congress_vote(-5, 1, 0, 2),
             build_congress_submit(),
             build_congress_session_check(1),
-            build_congress_session_check(None),
             build_seat_turn_active(1, 55),
-            build_seat_turn_active(None, None),
+            build_seat_turn_active(1, None),
         ):
             assert "__MCP_" not in lua
             assert "---END---" in lua

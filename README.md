@@ -93,95 +93,11 @@ uv run python scripts/test_connection.py
 
 You should see a successful handshake and a list of Lua states (GameCore_Tuner, InGame, etc.).
 
-### 4. Configure your MCP client
+### 4. Start the server
 
-The server runs over stdio. Point your client at it:
-
-<details>
-<summary><strong>Claude Code</strong></summary>
-
-The repo includes `.mcp.json` — detected automatically:
-
-```bash
-cd civ6-mcp
-claude
-```
-</details>
-
-<details>
-<summary><strong>Claude Desktop</strong></summary>
-
-Add to your config file:
-- macOS: `~/Library/Application Support/Claude/claude_desktop_config.json`
-- Windows: `%APPDATA%\Claude\claude_desktop_config.json`
-
-```json
-{
-  "mcpServers": {
-    "civ6": {
-      "command": "uv",
-      "args": ["run", "--directory", "/path/to/civ6-mcp", "civ-mcp"]
-    }
-  }
-}
-```
-</details>
-
-<details>
-<summary><strong>Codex</strong></summary>
-
-Add to `.codex/config.toml` in the project root:
-
-```toml
-[mcp_servers.civ6]
-command = "uv"
-args = ["run", "--directory", "/path/to/civ6-mcp", "civ-mcp"]
-```
-</details>
-
-<details>
-<summary><strong>Gemini CLI</strong></summary>
-
-Add to `.gemini/settings.json` in the project root:
-
-```json
-{
-  "mcpServers": {
-    "civ6": {
-      "command": "uv",
-      "args": ["run", "--directory", "/path/to/civ6-mcp", "civ-mcp"]
-    }
-  }
-}
-```
-</details>
-
-<details>
-<summary><strong>Other MCP clients</strong></summary>
-
-The server speaks stdio JSON-RPC:
-
-```bash
-uv run civ-mcp
-```
-</details>
-
-### 5. Play
-
-Load a game in Civ 6, connect your client, and try:
-
-```
-Play my Civ 6 game. Start by getting an overview, then check units and
-cities, and play through the turn.
-```
-
-The agent will orient with `get_game_overview`, scan the map for threats, move units, set production and research, handle diplomacy, and end the turn.
-
-## Play against agents
-
-You can also keep playing yourself and let agents run rival civs in the same
-single-player game. Start a game with one major civ per agent plus your own,
-then run the server with the agents' player ids:
+You keep playing yourself and agents run rival civs in the same single-player
+game. Start a game with one major civ per agent plus your own, then run the
+server with the agents' player ids:
 
 ```bash
 # you are P0; agents play P1 and P2
@@ -191,13 +107,19 @@ CIV_MCP_AGENT_PLAYERS=1,2 uv run civ-mcp
 $env:CIV_MCP_AGENT_PLAYERS="1,2"; uv run civ-mcp
 ```
 
-This serves MCP over HTTP at `http://127.0.0.1:8765/mcp`. A shared game needs one
-server process for all the agents, because the game's debug port accepts only a
+`CIV_MCP_AGENT_PLAYERS` is required; the server refuses to start without it.
+`CIV_MCP_HUMAN_PLAYER` sets your own player id (default 0).
+
+This serves MCP over HTTP at `http://127.0.0.1:8765/mcp` (change it with
+`CIV_MCP_HTTP_HOST` and `CIV_MCP_HTTP_PORT`). A shared game needs one server
+process for all the agents, because the game's debug port accepts only a
 single client — a second `civ-mcp` process is refused outright.
 
-Give each agent its own working directory containing
-[`docs/mcp-http.json`](docs/mcp-http.json), which **points at** the running
-server rather than starting one:
+### 5. Connect your agents
+
+Point each MCP client at the running server rather than letting it start one.
+The repo's `.mcp.json` does this, as does [`docs/mcp-http.json`](docs/mcp-http.json),
+which you can copy into each agent's working directory:
 
 ```json
 {
@@ -207,9 +129,9 @@ server rather than starting one:
 }
 ```
 
-Don't copy this repo's `.mcp.json` — that's the stdio launcher, and it makes each
-agent spawn its own private server. They then have no seat tools and fight over
-the game's debug port, while the server you started sits idle.
+Don't configure a client to launch `civ-mcp` itself (`"command": "uv"`): each
+agent would then spawn its own private server and fight over the game's debug
+port, while the server you started sits idle.
 
 Each agent calls `claim_seat(player_id=N)` to take its civ and gets a seat
 token back, which it passes as `seat_token` in every other tool call. A manager
@@ -220,15 +142,15 @@ turns an agent can still read the map and plan, then call `wait_for_turn()` to
 pick up its next turn with a report of what changed. You play normally in the
 game window; it pauses on each agent's turn while it thinks.
 
-Note that agents can see your empire in this mode — fog of war is not enforced
+Note that agents can see your empire — fog of war is not enforced
 across seats. See [Human vs Agent](docs/human-vs-agent.md) for the design, the
 configuration options, and what is still unverified.
 
 ## How it works
 
 ```
-Claude / Any MCP Client
-    |  stdio (JSON-RPC)
+MCP clients (one per agent)
+    |  HTTP :8765 (streamable-http)
     v
 MCP Server (Python)    <- 70+ tools
     |

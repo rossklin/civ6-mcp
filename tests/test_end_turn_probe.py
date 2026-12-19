@@ -13,9 +13,8 @@ class TestBuildEndTurnProbe:
         assert "__MCP_" not in code
         assert code.rstrip().endswith(f'print("{lq.SENTINEL}")')
 
-    def test_unseated_uses_live_values(self):
-        code = lq.build_end_turn_probe(None, None, resend=False)
-        assert "local seat = Game.GetLocalPlayer()\n" in code
+    def test_unknown_turn_uses_the_live_turn(self):
+        code = lq.build_end_turn_probe(1, None, resend=False)
         assert "local turnBefore = Game.GetCurrentGameTurn()\n" in code
         assert "local resend = false\n" in code
 

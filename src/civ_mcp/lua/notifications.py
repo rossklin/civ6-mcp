@@ -57,16 +57,15 @@ print("{SENTINEL}")
 
 
 def build_end_turn_probe(
-    seat_player: int | None, turn_before: int | None, resend: bool
+    seat_player: int, turn_before: int | None, resend: bool
 ) -> str:
     """Report whether a sent ACTION_ENDTURN took effect (InGame context).
 
     With ``resend`` the script re-sends the request itself when the engine
-    swallowed it. Run it with ``perspective=False``. ``seat_player`` is None
-    outside handoff mode, where the local player never changes. See
-    end_turn_probe.lua for the states it reports.
+    swallowed it. Run it with ``perspective=False``. See end_turn_probe.lua
+    for the states it reports.
     """
-    seat = "Game.GetLocalPlayer()" if seat_player is None else str(int(seat_player))
+    seat = str(int(seat_player))
     turn = "Game.GetCurrentGameTurn()" if turn_before is None else str(int(turn_before))
     return (
         load_lua_template("end_turn_probe.lua")

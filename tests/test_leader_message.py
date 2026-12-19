@@ -27,7 +27,7 @@ def _to_human(mb, text, from_player=1, human=0):
 
 
 def _cfg(human_id=0, agent_ids=(1, 2)):
-    return HandoffConfig(enabled=True, human_id=human_id, agent_ids=agent_ids)
+    return HandoffConfig(human_id=human_id, agent_ids=agent_ids)
 
 
 class _Conn:

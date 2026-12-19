@@ -46,6 +46,7 @@ from civ_mcp.narrate import narrate_settle_candidates
 from civ_mcp.narrate_unified import narrate_full_state
 
 if TYPE_CHECKING:
+    from civ_mcp.seats import Seat
     from civ_mcp.spatial import SpatialTracker
 
 log = logging.getLogger(__name__)
@@ -98,12 +99,10 @@ class GameState:
         # files entries under it, so a diary written after end_turn (even
         # once the next turn has begun) belongs to the turn just played.
         self._agent_turn: int | None = None
-        self._end_turn_blocked: bool = False  # last end_turn hit a blocker (diplo/WC)
         self._pending_end_turn: bool = False  # ACTION_ENDTURN already in flight
         self._pending_end_turn_from: int | None = (
             None  # turn number when ACTION_ENDTURN was sent
         )
-        self._local_player_id: int = 0  # human player (always 0 in single-player)
         # The civs played through this server (agents and the human). Set by
         # whoever creates the seat; the diplomacy text hides the attitude of
         # these civs (see build_diplomacy_overview_query).
@@ -136,11 +135,10 @@ class GameState:
         not have happened yet, and comparing against it reports things that
         are not true of the loaded game.
 
-        Kept: the connection, the spatial tracker, the game identity and the
-        local player id, which a load of the same game does not change.
+        Kept: the connection, the spatial tracker and the game identity, which
+        a load of the same game does not change.
         """
         # The end-turn bookkeeping.
-        self._end_turn_blocked = False
         self._pending_end_turn = False
         self._pending_end_turn_from = None
         self._last_game_over = None
@@ -1812,12 +1810,12 @@ class GameState:
     # Turn management
     # ------------------------------------------------------------------
 
-    async def end_turn(self, seat=None, force: bool = False) -> str:
-        """End the turn.
+    async def end_turn(self, seat: Seat, force: bool = False) -> str:
+        """End the seat's turn.
 
-        ``seat`` is supplied in human-vs-agent handoff mode so end-of-turn is
-        detected by handing off the local-player slot rather than by the game
-        turn incrementing (which only happens once the whole round completes).
+        End-of-turn is detected by the seat handing off the local-player slot
+        rather than by the game turn incrementing (which only happens once the
+        whole round completes).
 
         ``force`` ends the turn despite unresolved end-turn blockers; without
         it they are returned to the caller and the turn is not ended.
