@@ -15,7 +15,7 @@ Each turn in order:
 3. Execute planned items from the diary, unless new information has surfaced in the game state that makes the plan invalid. If there is no diary in the game state, skip this step.
 4. Take any other game actions.
 5. `end_turn` — advance the turn.
-6. Think about what to do next turn and whether your long-term plans need updating. Make a detailed action plan for next turn. It should be concrete. It should not contain items like "think about X" or multiple options for an action, it should be directly applicable to `execute_commands`. The exception is enemy units, since of course they may have moved next turn. Don't write a concrete plan for handling enemy units, instead just write something like "handle enemy units at location X" and leave it up to the next turn agent. When mentioning coordinates of enemy units, clarify that they are historical, eg "the barb warrior that was at (x,y) turn N", since you don't know where it will be on the next turn. At this point you are no longer on the clock so you can take your time to think about the plans and notes. Do not reiterate game mechanics clarifications or examples in the next turn plan, these belong in the notes.
+6. Think about what to do next turn and whether your long-term plans need updating. Make a detailed action plan for next turn. Keep in mind that foreign units may no longer be on the same location next turn. At this point you are no longer on the clock so you can take your time to think about the plans and notes. Do not reiterate game mechanics clarifications or examples in the next turn plan, these belong in the notes.
 7. `update_diary(next_turn_plan=..., long_term_plans=..., notes=...)` — record your plans.
 8. Write a list of any issues or bugs you ran into, any unexpected behaviour, any information you needed that was not available, and whether you needed to look anything up in the civilopedia. This should be your report to the manager agent. You should not report what you did during the turn, just bugs and issues. Do not report anything listed under "Expected behaviour that is not a bug".
 
@@ -153,9 +153,9 @@ World Congress: there is no command for voting, see "World Congress".
 
 The diary is your persistent memory across sessions and turns, it is what allows the next turn's agent to continue where you left off. When they start their turn, `get_full_game_state` includes the full diary. The diary has three parts:
 
-- **`next_turn_plan`**: Your concrete plan for the NEXT turn. Be specific — unit movements, production choices, research targets. This is overwritten each turn, so only the most recent entry matters.
+- **`next_turn_plan`**: Your concrete plan for the NEXT turn. Be specific — unit movements, production choices, research targets. This is overwritten each turn, so only the most recent entry matters. Only plan things for the next turn that you judge make sense to plan in advance, leave the rest open. You can also describe the reasoning a bit so the next turn agent understands the purpose of the planned actions, so they can better validate or update it after looking at the game state.
 - **`long_term_plans`**: Your long-term strategy — victory path, expansion goals, tech progression timeline, diplomatic posture. Pass the complete current version each time you call `update_diary`; last write wins.
-- **`notes`**: Durable learnings worth remembering across the whole game — game rules you discovered, mistakes you made and corrected, things the civilopedia taught you. Unlike the plan fields, notes are **appended** to the existing notes each call (with a turn marker) rather than replacing them, so they accumulate over the game. Leave empty to leave the notes unchanged. Use this for facts, not transient plans. Example: you tried to move onto an enemy unit's tile and the action was rejected — read the civilopedia, learned you must declare war first — record that in `notes` so you never repeat the mistake. You can also take note of important diplomatic events such as if another player assists or betrays you, or generally important information that the future agent needs to know that is not part of the game state.
+- **`notes`**: Durable learnings worth remembering across the whole game — game rules you discovered, mistakes you made and corrected, things the civilopedia taught you. Unlike the plan fields, notes are **appended** to the existing notes each call (with a turn marker) rather than replacing them, so they accumulate over the game. Leave empty to leave the notes unchanged. Use this for facts, not transient plans. Example: you tried to move onto an enemy unit's tile and the action was rejected — read the civilopedia, learned you must declare war first — record that in `notes` so you never repeat the mistake. You can also take note of generally important information that the future agent needs to know that is not part of the game state.
 
 Each update is filed under the turn you played, also when you write it after `end_turn`. If the game is loaded from an earlier save, you only see what was written before that turn.
 
@@ -173,6 +173,9 @@ Game state:
 - `class:` on a unit, a foreign unit or an attack target is its promotion class (MELEE, RANGED, ANTI_CAVALRY, ...). A bonus worded "vs. melee units" applies to targets with `class:MELEE`.
 - A diplomacy modifier can be listed as "Unknown Reason". The game engine gives no text for some modifiers. The value still counts.
 - A unit gets a new id and expends all movement points when it is upgraded.
+- There can be a notification saying "New deals available", this is from a mod and should be ignored.
+- If a section is not present in the game state this simply means there is no info to show in this section.
+- Pillaged buildings only appear as a `REPAIRS (BUILDINGS)` entry in the city's production list, there is no extra warning to call attention to it.
 
 Promotions:
 - A unit usually can't be promoted on the turn it earns the promotion because it needs movement points, and a unit that has just fought has none left.
