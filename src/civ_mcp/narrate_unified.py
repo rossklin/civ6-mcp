@@ -24,9 +24,8 @@ def narrate_full_state(
     parts: list[str] = []
 
     # ── Game Overview ──────────────────────────────────────────────
-    if state.overview is not None:
-        parts.append("## Game Overview\n")
-        parts.append(nr.narrate_overview(state.overview))
+    # Rendered directly by overview.lua and prepended in
+    # GameState.get_full_game_state (no parser/narrator roundtrip).
 
     # ── Our Civilization ──────────────────────────────────────────
     if state.own_abilities is not None:

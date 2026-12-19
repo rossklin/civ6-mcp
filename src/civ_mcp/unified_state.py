@@ -30,7 +30,8 @@ _SENTINEL_PREFIX = "===FS_"
 # execute_write call and can be fetched separately.
 _SECTIONS: list[tuple[str, str, bool]] = [
     # (section_name, attribute_name on FullGameState, uses_write_context)
-    ("overview", "overview", True),
+    # No overview section: overview.lua renders the Game Overview text
+    # directly and GameState.get_full_game_state prepends it.
     ("units", "units", True),
     ("district_strikes", "district_strikes", True),
     ("spies", "spies", True),

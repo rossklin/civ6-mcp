@@ -152,7 +152,6 @@ from civ_mcp.lua.models import (  # noqa: F401
     FogBoundary,
     GameNotification,
     GameOverStatus,
-    GameOverview,
     GPAdvisorCity,
     GPAdvisorResult,
     GameEffect,
@@ -166,11 +165,9 @@ from civ_mcp.lua.models import (  # noqa: F401
     PurchasableTile,
     ReligionBeliefOption,
     ReligionFoundingStatus,
-    ReligionInfo,
     ReligionStatus,
     ReligionSummary,
     ResourceStockpile,
-    ScoreEntry,
     SettleCandidate,
     SpyInfo,
     StaticMapDump,
@@ -206,12 +203,9 @@ from civ_mcp.lua.notifications import (  # noqa: F401
 
 # --- Domain module re-exports ---
 from civ_mcp.lua.overview import (  # noqa: F401
-    build_diary_full_query,
     build_gameover_check,
     build_overview_query,
-    parse_diary_full_response,
     parse_gameover_response,
-    parse_overview_response,
 )
 from civ_mcp.lua.religion import (  # noqa: F401
     build_choose_pantheon,

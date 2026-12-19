@@ -210,7 +210,6 @@ Other:
 ### Some issues that are on the TODO list but haven't been fixed yet
 - The floater notifications (damage taken, healing etc) will always be listed on the unit standing on a tile, even if the numbers actually refer to for example the city center the unit is standing on.
 - There is no notification about pillaged buildings, you have to notice them in the production options.
-- The overview rounds figures up which in rare cases means it looks like you can afford a purchase but you can't.
 - If your civilian unit is captured, this will be reported as a kill, but you can see the unit listed under the foreign civ that captured it.
 - If you batch attacks against a unit, all attack outcomes will report the same pre-HP, so later attacks in the batch will appear to deal much more damage than they did.
 - City loyalty info has no detail.

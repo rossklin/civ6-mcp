@@ -6,13 +6,6 @@ from dataclasses import dataclass, field
 
 
 @dataclass
-class ScoreEntry:
-    player_id: int
-    civ_name: str
-    score: int
-
-
-@dataclass
 class PlayerRow:
     """One row per player per turn for diary JSONL (long format)."""
 
@@ -119,64 +112,6 @@ class DiarySnapshot:
     players: list[PlayerRow] = field(default_factory=list)
     cities: list[CityRow] = field(default_factory=list)
     agent: AgentExtras = field(default_factory=AgentExtras)
-
-
-@dataclass
-class ReligionInfo:
-    """Religion founded by a civilization."""
-
-    player_id: int
-    civ_name: str
-    religion_name: str  # e.g. "Eastern Orthodoxy"
-
-
-@dataclass
-class GameOverview:
-    turn: int
-    player_id: int
-    civ_name: str
-    leader_name: str
-    gold: float
-    gold_per_turn: float
-    science_yield: float
-    culture_yield: float
-    faith: float
-    current_research: str
-    current_civic: str
-    num_cities: int
-    num_units: int
-    score: int = 0
-    diplomatic_favor: int = 0
-    favor_per_turn: int = 0
-    faith_per_turn: float | None = None  # None when the query did not report it
-    explored_land: int = 0
-    total_land: int = 0
-    rankings: list[ScoreEntry] | None = None
-    # Religion slot tracking
-    religions_founded: int = 0
-    religions_max: int = 0
-    our_religion: str | None = None  # religion name if we founded one
-    founded_religions: list[ReligionInfo] | None = None
-    # Era score tracking
-    total_population: int = 0
-    era_name: str = ""
-    era_score: int = 0
-    era_dark_threshold: int = 0
-    era_golden_threshold: int = 0
-    max_turns: int = 0  # 0 = unlimited / not set
-    difficulty: str = ""  # e.g. "King", "Emperor"
-    # Gold breakdown
-    gold_income: float = 0.0  # gross gold yield before maintenance
-    total_maintenance: float = 0.0  # total maintenance cost
-    unit_maintenance: int = 0  # maintenance from units specifically
-    # Unit type breakdown
-    unit_breakdown: dict[str, int] | None = None  # e.g. {"Builder": 45}
-    # Game speed
-    game_speed: str = ""  # e.g. "GAMESPEED_QUICK"
-    game_speed_name: str = ""  # e.g. "Quick"
-    speed_cost_multiplier: int = 100  # 67 for Quick, 100 for Standard, etc.
-    # Victory conditions (empty = all enabled)
-    enabled_victories: set[str] = field(default_factory=set)
 
 
 @dataclass
@@ -1134,7 +1069,8 @@ class FullGameState:
     no data. The agent should handle missing sections gracefully.
     """
 
-    overview: GameOverview | None = None
+    # The Game Overview section is rendered directly by overview.lua and
+    # prepended in GameState.get_full_game_state (no parsed model).
     units: list[UnitInfo] = field(default_factory=list)
     # Our city centers and encampments that can strike now, with targets
     district_strikes: list[DistrictStrike] = field(default_factory=list)

@@ -1,35 +1,13 @@
 """Warnings shown in the game state sections they belong to.
 
 They used to be lines of the turn report, which is gone (the change tracker
-reports changes only): a gold deficit on the overview's gold line, a
-stockpile at its cap on its line, unused trade route capacity on the Trade
-Routes line.
+reports changes only): a stockpile at its cap on its line, unused trade
+route capacity on the Trade Routes line. (The gold deficit warning on the
+overview's gold line is printed by overview.lua.)
 """
 
 from civ_mcp import lua as lq
 from civ_mcp import narrate as nr
-
-
-def _overview(gold: float, gold_per_turn: float) -> lq.GameOverview:
-    return lq.GameOverview(
-        turn=50, player_id=1, civ_name="Maya", leader_name="Lady Six Sky",
-        gold=gold, gold_per_turn=gold_per_turn, science_yield=10.0,
-        culture_yield=5.0, faith=0.0, current_research="None",
-        current_civic="None", num_cities=3, num_units=5,
-    )
-
-
-def _gold_line(ov: lq.GameOverview) -> str:
-    return next(l for l in nr.narrate_overview(ov).split("\n") if l.startswith("Gold:"))
-
-
-def test_a_deficit_says_when_the_treasury_is_empty():
-    line = _gold_line(_overview(gold=100, gold_per_turn=-7))
-    assert "!! DEFICIT: treasury empty in ~14 turns" in line
-
-
-def test_no_deficit_warning_with_income():
-    assert "DEFICIT" not in _gold_line(_overview(gold=100, gold_per_turn=3))
 
 
 def _stockpile_line(s: lq.ResourceStockpile) -> str:

@@ -6,7 +6,7 @@ typed dataclasses. These tests verify the parsing logic with realistic fixtures.
 
 import pytest
 
-from civ_mcp.lua.overview import parse_gameover_response, parse_overview_response
+from civ_mcp.lua.overview import build_overview_query, parse_gameover_response
 from civ_mcp.lua.units import (
     parse_attack_outcome,
     parse_capture_outcome,
@@ -57,68 +57,15 @@ class TestParseGameover:
 
 
 # ---------------------------------------------------------------------------
-# parse_overview_response
+# build_overview_query — overview.lua prints the Game Overview text itself
 # ---------------------------------------------------------------------------
 
 
-class TestParseOverview:
-    # Minimal 19-field main line: turn|pid|civ|leader|gold|gpt|sci|cul|faith|
-    #   research|civic|cities|units|score|favor|fpt|pop|gold_income|maintenance
-    MAIN_LINE = (
-        "42|0|CIVILIZATION_INDIA|Gandhi|500.0|10.5|25.0|18.0|12.0|"
-        "TECH_POTTERY|CIVIC_CODE_OF_LAWS|3|5|120|10|2|15|35.0|24.5"
-    )
-
-    def test_basic_fields(self):
-        result = parse_overview_response([self.MAIN_LINE])
-        assert result.turn == 42
-        assert result.player_id == 0
-        assert result.civ_name == "CIVILIZATION_INDIA"
-        assert result.leader_name == "Gandhi"
-        assert result.gold == 500.0
-        assert result.gold_per_turn == 10.5
-        assert result.science_yield == 25.0
-        assert result.culture_yield == 18.0
-        assert result.faith == 12.0
-        assert result.current_research == "TECH_POTTERY"
-        assert result.current_civic == "CIVIC_CODE_OF_LAWS"
-        assert result.num_cities == 3
-        assert result.num_units == 5
-        assert result.score == 120
-
-    def test_rankings(self):
-        lines = [
-            self.MAIN_LINE,
-            "RANK|0|India|120",
-            "RANK|1|Sumeria|95",
-        ]
-        result = parse_overview_response(lines)
-        assert result.rankings is not None
-        assert len(result.rankings) == 2
-        assert result.rankings[0].civ_name == "India"
-        assert result.rankings[1].score == 95
-
-    def test_era_info(self):
-        lines = [self.MAIN_LINE, "ERA|Classical|15|12|24"]
-        result = parse_overview_response(lines)
-        assert result.era_name == "Classical"
-        assert result.era_score == 15
-        assert result.era_dark_threshold == 12
-        assert result.era_golden_threshold == 24
-
-    def test_exploration(self):
-        lines = [self.MAIN_LINE, "EXPLORE|200|1000"]
-        result = parse_overview_response(lines)
-        assert result.explored_land == 200
-        assert result.total_land == 1000
-
-    def test_empty_raises(self):
-        with pytest.raises(ValueError, match="Empty overview response"):
-            parse_overview_response([])
-
-    def test_too_few_fields_raises(self):
-        with pytest.raises(ValueError, match="expected >=14"):
-            parse_overview_response(["1|2|3"])
+def test_overview_query_fills_every_placeholder():
+    lua = build_overview_query()
+    assert "__LUA_" not in lua and "__MCP_" not in lua
+    assert "local function maxReligions()" in lua
+    assert lua.rstrip().endswith('print("---END---")')
 
 
 # ---------------------------------------------------------------------------

@@ -1851,7 +1851,11 @@ class GameState:
         """
         from civ_mcp.unified_state import fetch_full_state
 
-        # First run section queries in the old format, that go through the parser/narrator roundabout
+        # The Game Overview leads the state, rendered directly by overview.lua
+        lines: list[str] = await self.conn.execute_write(lq.build_overview_query())
+        overview_text = "## Game Overview\n" + "\n".join(lines)
+
+        # Then run section queries in the old format, that go through the parser/narrator roundabout
         state = await fetch_full_state(self.conn)
 
         # Foreign units in view, rendered directly by foreign_units.lua
@@ -1861,7 +1865,11 @@ class GameState:
         for line in foreign_lines:
             if line.startswith("WARN:"):
                 log.warning("foreign units query: %s", line)
-        text = narrate_full_state(state, foreign_units="\n".join(foreign_lines))
+        text = (
+            overview_text
+            + "\n"
+            + narrate_full_state(state, foreign_units="\n".join(foreign_lines))
+        )
 
         # Then run queries in the new format that output the correct format directly
         # Append the governors query output. Governors not yet appointed are

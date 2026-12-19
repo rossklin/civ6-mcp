@@ -7,28 +7,12 @@ from __future__ import annotations
 from civ_mcp import narrate as nr
 from civ_mcp.lua.models import FullGameState
 from civ_mcp.lua.notifications import BLOCKING_TOOL_MAP, NOTIFICATION_TOOL_MAP
-from civ_mcp.lua.overview import parse_overview_response
 from civ_mcp.lua.religion import (
     parse_religion_beliefs_response,
     parse_religion_status_response,
 )
 from civ_mcp.lua.units import build_foreign_units_query
 from civ_mcp.narrate_unified import narrate_full_state
-
-_OVERVIEW = "85|1|Maya|Lady Six Sky|500.0|12.0|45.2|30.1|120.0|Writing|Mysticism|4|9|210|30|2|25|40.0|28.0"
-
-
-class TestOverviewYields:
-    def test_faith_per_turn_shown(self):
-        text = nr.narrate_overview(parse_overview_response([_OVERVIEW + "|5.5"]))
-        assert "Science: 45.2/turn" in text
-        assert "Culture: 30.1/turn" in text
-        assert "Faith: 120 (+5.5/turn)" in text
-
-    def test_faith_rate_omitted_when_not_reported(self):
-        ov = parse_overview_response([_OVERVIEW])
-        assert ov.faith_per_turn is None
-        assert "Faith: 120 |" in nr.narrate_overview(ov)
 
 
 class TestReligionBeliefs:
