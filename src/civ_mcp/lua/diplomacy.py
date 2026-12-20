@@ -10,6 +10,7 @@ from civ_mcp.lua._helpers import (
     _bail_lua,
     _lua_close_diplo_session,
     load_lua_template,
+    lua_quote,
 )
 from civ_mcp.lua.models import (
     DealItem,
@@ -28,15 +29,20 @@ log = logging.getLogger(__name__)
 # Deal durations
 # ---------------------------------------------------------------------------
 
-# Turns for gold-per-turn and resource deal items. The native trade screen
-# hard-codes the same number at every game speed (DiplomacyDealView.lua:
-# ms_DefaultMultiTurnGoldDuration, and SetDuration(30) for resources). Whether
-# the engine scales it by game speed afterwards is not verified.
+# Turns for gold-per-turn and non-accumulating (luxury) resource deal items.
+# The native trade screen hard-codes the same number at every game speed
+# (DiplomacyDealView.lua: ms_DefaultMultiTurnGoldDuration, and SetDuration(30)
+# for resources). Accumulating (strategic) resources are a lump sum with
+# duration 0 instead. Whether the engine scales 30 by game speed afterwards is
+# not verified.
 MULTI_TURN_DEAL_DURATION = 30
 
 # Line prefix printed by mcpAgreementDuration (deal_agreement_duration.lua)
 # when the engine offers no duration for an agreement.
 DEAL_DURATION_WARN_PREFIX = "WARN:DEAL_DURATION|"
+# Line prefix printed when a deal item the server added fails the engine's
+# IsValid() check (e.g. more of a resource than the giver has).
+DEAL_ITEM_WARN_PREFIX = "WARN:DEAL_ITEM|"
 
 
 def lua_agreement_duration_helper() -> str:
@@ -51,14 +57,66 @@ def lua_agreement_duration_helper() -> str:
     )
 
 
-def log_deal_duration_warnings(lines: list[str]) -> None:
-    """Log the warnings ``mcpAgreementDuration`` printed in a script's output."""
+def log_deal_warnings(lines: list[str]) -> None:
+    """Log the deal warnings a deal-building script printed in its output:
+    agreement durations ``mcpAgreementDuration`` could not set, and items
+    that failed the engine's ``IsValid()`` check."""
     for line in lines:
         if line.startswith(DEAL_DURATION_WARN_PREFIX):
             log.warning(
                 "Agreement duration not set: %s",
                 line[len(DEAL_DURATION_WARN_PREFIX):],
             )
+        elif line.startswith(DEAL_ITEM_WARN_PREFIX):
+            log.warning(
+                "Deal item not valid: %s", line[len(DEAL_ITEM_WARN_PREFIX):]
+            )
+
+
+def lua_resource_deal_item(
+    from_var: str, value_type_expr: str, amount: int, duration: int
+) -> str:
+    """Lua snippet adding one resource item to ``deal``, as the native trade
+    screen does, and printing a ``DEAL_ITEM_WARN_PREFIX`` line if the engine
+    reports the item as invalid (DiplomacyDealView_Expansion2.lua checks
+    ``IsValid()`` after adding and removes the item; we keep it and warn).
+
+    ``value_type_expr`` is a Lua expression for the ``GameInfo.Resources``
+    index. ``amount``/``duration``: a lump sum (duration 0) for accumulating
+    (strategic) resources, amount 1 for ``MULTI_TURN_DEAL_DURATION`` turns
+    otherwise.
+    """
+    return (
+        f"do local vt = {value_type_expr} "
+        f"local ri = deal:AddItemOfType(DealItemTypes.RESOURCES, {from_var}) "
+        f"if ri then ri:SetValueType(vt) ri:SetAmount({int(amount)}) "
+        f"ri:SetDuration({int(duration)}) "
+        f'if not ri:IsValid() then print("{DEAL_ITEM_WARN_PREFIX}resource " .. '
+        f'tostring(vt) .. " x{int(amount)} from P" .. tostring({from_var}) .. '
+        f'" fails IsValid()") end end end '
+    )
+
+
+def build_trade_resources_check(
+    proposer_id: int, target_id: int, entries: list[tuple[str, int]]
+) -> str:
+    """Lua reporting, for each ``(RESOURCE_TYPE, giver_player_id)`` entry,
+    how the engine trades that resource and how much the giver can give
+    (InGame context, where diplomacy state is fresh).
+
+    Output: one ``RES|name|giver|lump|class|max|valid`` line per entry (see
+    trade_resources_check.lua), then the sentinel.
+    """
+    items = ", ".join(
+        f"{{name={lua_quote(name)}, from={int(giver)}}}" for name, giver in entries
+    )
+    return (
+        load_lua_template("trade_resources_check.lua")
+        .replace("__MCP_PROPOSER__", str(int(proposer_id)))
+        .replace("__MCP_TARGET__", str(int(target_id)))
+        .replace("__MCP_ITEMS__", "{" + items + "}")
+        .replace("__MCP_SENTINEL_TAG__", SENTINEL)
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -883,14 +941,16 @@ def _lua_deal_item(from_var: str, item: dict) -> str:
             f"if gi then gi:SetAmount({amount}) gi:SetDuration({duration}) end end"
         )
     elif t == "RESOURCE":
-        res_name = item["name"]
-        res_amount = item.get("amount", 1)
-        res_duration = item.get("duration", MULTI_TURN_DEAL_DURATION)
+        res_name = lua_quote(item["name"])
         return (
-            f'do local res = GameInfo.Resources["{res_name}"] '
-            f"if res then local ri = deal:AddItemOfType(DealItemTypes.RESOURCES, {from_var}) "
-            f"if ri then ri:SetValueType(res.Index) ri:SetAmount({res_amount}) "
-            f"ri:SetDuration({res_duration}) end end end"
+            f"if GameInfo.Resources[{res_name}] then "
+            + lua_resource_deal_item(
+                from_var,
+                f"GameInfo.Resources[{res_name}].Index",
+                item["amount"],
+                item["duration"],
+            )
+            + "end"
         )
     elif t == "FAVOR":
         return (

@@ -59,7 +59,9 @@ class TestFormatMailboxItemLabels:
             value_type=23,
             label="Cotton",
         )
-        assert _format_mailbox_item(shim_labeled, indent="") == "- Cotton x2\n"
+        assert (
+            _format_mailbox_item(shim_labeled, indent="") == "- Cotton x2 (30 turns)\n"
+        )
 
         agent_named = SerializedDealItem(
             item_type="RESOURCE",
@@ -68,7 +70,7 @@ class TestFormatMailboxItemLabels:
             duration=30,
             name="COTTON",
         )
-        assert _format_mailbox_item(agent_named, indent="") == "- COTTON x1\n"
+        assert _format_mailbox_item(agent_named, indent="") == "- COTTON (30 turns)\n"
 
         legacy = SerializedDealItem(
             item_type="RESOURCE",
@@ -77,7 +79,19 @@ class TestFormatMailboxItemLabels:
             duration=30,
             value_type=23,
         )
-        assert _format_mailbox_item(legacy, indent="") == "- Resource (id=23) x1\n"
+        assert (
+            _format_mailbox_item(legacy, indent="") == "- Resource (id=23) (30 turns)\n"
+        )
+
+    def test_strategic_resource_is_a_lump_sum(self):
+        item = SerializedDealItem(
+            item_type="RESOURCE",
+            from_player_id=0,
+            amount=20,
+            duration=0,
+            name="RESOURCE_IRON",
+        )
+        assert _format_mailbox_item(item, indent="") == "- 20 RESOURCE_IRON\n"
 
     def test_gold_unchanged(self):
         item = SerializedDealItem(

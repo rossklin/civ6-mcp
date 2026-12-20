@@ -1221,7 +1221,7 @@ class GameState:
     ) -> str:
         lua = lq.build_propose_trade(other_player_id, offer_items, request_items)
         lines = await self.conn.execute_write(lua)
-        lq.log_deal_duration_warnings(lines)
+        lq.log_deal_warnings(lines)
         result = _action_result(lines)
         # Dismiss the diplomacy UI the trade session popped.  Same idiom as
         # send_diplomatic_action: the session events reach the view on later

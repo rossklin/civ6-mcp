@@ -38,7 +38,7 @@ from civ_mcp.connection import GameConnection, LuaError
 from civ_mcp.game_state import GameState
 from civ_mcp.handoff import HandoffConfig, HandoffKeeper, TurnOwnership
 from civ_mcp.logger import GameLogger
-from civ_mcp.lua._helpers import FreeText
+from civ_mcp.lua._helpers import FreeText, _int
 from civ_mcp.lua.units import (
     build_combat_estimate_query,
     build_pathing_estimate_query,
@@ -47,6 +47,7 @@ from civ_mcp.lua.units import (
 from civ_mcp.command_executor import (
     ParamError as _ParamError,
     execute_commands as _execute_commands,
+    parse_resource_list,
     sanitize_params as _sanitize_params,
 )
 from civ_mcp.seats import Seat, SeatRegistry
@@ -61,7 +62,8 @@ from civ_mcp.lua.diplomacy import (
     MULTI_TURN_DEAL_DURATION,
     RESPONSEABLE_DIPLO_ACTIONS,
     SESSION_STRING_TO_ACTION,
-    log_deal_duration_warnings,
+    build_trade_resources_check,
+    log_deal_warnings,
 )
 
 log = logging.getLogger(__name__)
@@ -957,7 +959,7 @@ async def _handle_deal_notification_click(
             handoff.build_inject_deal_lua(human_pid, agent_pid, proposal),
             perspective=False,
         )
-        log_deal_duration_warnings(inject_lines)
+        log_deal_warnings(inject_lines)
     except Exception:
         log.warning("Deal injection failed", exc_info=True)
         return
@@ -2576,15 +2578,26 @@ async def execute_commands(ctx: Context, commands_json: str) -> str:
                     results.append(f"propose_trade: {ob_err}")
                     continue
 
+                # Resources: strategic ones need an amount, luxuries none,
+                # and the giver must have them (both targets).
+                res_err, lump_resources = await _check_trade_resources(
+                    gs, seat.player_id, target, params
+                )
+                if res_err:
+                    results.append(f"propose_trade: {res_err}")
+                    continue
+
                 if target in app.handoff_config.managed_ids:
                     # Managed target — route through mailbox.
                     result = await _mailbox_propose_trade(
-                        app, seat, target, params
+                        app, seat, target, params, lump_resources
                     )
                     results.append(f"propose_trade: {result}")
                     continue
                 # Non-managed target — convert flat params and pass to engine.
-                offer_items, request_items = _parse_trade_params(params)
+                offer_items, request_items = _parse_trade_params(
+                    params, lump_resources
+                )
                 converted = {
                     "other_player_id": target,
                     "offer_items": offer_items,
@@ -2621,8 +2634,14 @@ async def execute_commands(ctx: Context, commands_json: str) -> str:
                     else:
                         params["offer_alliance"] = alliance_type
                         params.pop("alliance_type", None)
+                    res_err, lump_resources = await _check_trade_resources(
+                        gs, seat.player_id, target, params
+                    )
+                    if res_err:
+                        results.append(f"{action}: {res_err}")
+                        continue
                     result = await _mailbox_propose_trade(
-                        app, seat, target, params
+                        app, seat, target, params, lump_resources
                     )
                     results.append(f"{action}: {result}")
                     continue
@@ -3554,12 +3573,15 @@ def build_http_server():
 
 
 async def _mailbox_propose_trade(
-    app, seat, target: int, params: dict
+    app, seat, target: int, params: dict, lump_resources: dict[str, bool]
 ) -> str:
-    """Build a PendingProposal from flat params and file it in the mailbox."""
+    """Build a PendingProposal from flat params and file it in the mailbox.
+
+    ``lump_resources`` comes from :func:`_check_trade_resources`.
+    """
     mailbox = app.mailbox
     agent_pid = seat.player_id
-    offer_items, request_items = _parse_trade_params(params)
+    offer_items, request_items = _parse_trade_params(params, lump_resources)
 
     proposer_items = [
         SerializedDealItem(
@@ -3678,10 +3700,44 @@ async def _drain_diplo_proposals(
     return lines
 
 
-def _parse_trade_params(params: dict) -> tuple[list[dict], list[dict]]:
-    """Parse flat trade params into (offer_items, request_items) lists."""
+def _resource_items(value: str, lump_resources: dict[str, bool]) -> list[dict]:
+    """Deal items for a resource list param (``"RESOURCE_IRON:20,RESOURCE_TEA"``).
+
+    ``lump_resources`` maps each named resource to whether the engine trades
+    it as a lump sum (accumulating/strategic: the given amount, duration 0)
+    or not (luxury: one copy for ``MULTI_TURN_DEAL_DURATION`` turns), as
+    returned by :func:`_check_trade_resources`, which has already checked
+    that amounts are given exactly for the lump-sum resources.
+    """
+    items: list[dict] = []
+    for name, amount in parse_resource_list(value):
+        if lump_resources[name]:
+            items.append(
+                {"type": "RESOURCE", "name": name, "amount": amount, "duration": 0}
+            )
+        else:
+            items.append(
+                {
+                    "type": "RESOURCE",
+                    "name": name,
+                    "amount": 1,
+                    "duration": MULTI_TURN_DEAL_DURATION,
+                }
+            )
+    return items
+
+
+def _parse_trade_params(
+    params: dict, lump_resources: dict[str, bool] | None = None
+) -> tuple[list[dict], list[dict]]:
+    """Parse flat trade params into (offer_items, request_items) lists.
+
+    ``lump_resources`` is required when the params name resources: see
+    :func:`_resource_items`.
+    """
     offer_items: list[dict] = []
     request_items: list[dict] = []
+    lump_resources = lump_resources or {}
 
     offer_gold = params.get("offer_gold", 0)
     offer_gpt = params.get("offer_gold_per_turn", 0)
@@ -3703,18 +3759,8 @@ def _parse_trade_params(params: dict) -> tuple[list[dict], list[dict]]:
         offer_items.append(
             {"type": "GOLD", "amount": offer_gpt, "duration": MULTI_TURN_DEAL_DURATION}
         )
-    if isinstance(offer_res, str):
-        for res in offer_res.split(","):
-            res = res.strip()
-            if res:
-                offer_items.append(
-                    {
-                        "type": "RESOURCE",
-                        "name": res,
-                        "amount": 1,
-                        "duration": MULTI_TURN_DEAL_DURATION,
-                    }
-                )
+    if offer_res:
+        offer_items.extend(_resource_items(offer_res, lump_resources))
     if offer_favor > 0:
         offer_items.append({"type": "FAVOR", "amount": offer_favor})
     if offer_ob:
@@ -3735,18 +3781,8 @@ def _parse_trade_params(params: dict) -> tuple[list[dict], list[dict]]:
         request_items.append(
             {"type": "GOLD", "amount": req_gpt, "duration": MULTI_TURN_DEAL_DURATION}
         )
-    if isinstance(req_res, str):
-        for res in req_res.split(","):
-            res = res.strip()
-            if res:
-                request_items.append(
-                    {
-                        "type": "RESOURCE",
-                        "name": res,
-                        "amount": 1,
-                        "duration": MULTI_TURN_DEAL_DURATION,
-                    }
-                )
+    if req_res:
+        request_items.extend(_resource_items(req_res, lump_resources))
     if req_favor > 0:
         request_items.append({"type": "FAVOR", "amount": req_favor})
     if req_ob:
@@ -3775,6 +3811,109 @@ def _parse_trade_params(params: dict) -> tuple[list[dict], list[dict]]:
         )
 
     return offer_items, request_items
+
+
+async def _check_trade_resources(
+    gs: GameState, proposer_pid: int, target_pid: int, params: dict
+) -> tuple[str | None, dict[str, bool]]:
+    """Check the resources of a propose_trade against the live game.
+
+    The engine trades an accumulating (strategic) resource as a lump sum of a
+    given amount and any other (luxury) resource as one copy for 30 turns
+    (trade_resources_check.lua). So a strategic entry must carry an amount
+    (``RESOURCE_IRON:20``), a luxury entry must not, and the giver must have
+    enough to give. Runs before routing, so a mailbox proposal is refused when
+    it is made rather than when the target accepts.
+
+    Returns ``(error, lump_resources)``: an error message for the agent, or
+    *None* and the map of each named resource to whether it is a lump sum,
+    for :func:`_parse_trade_params`.
+    """
+    entries: list[tuple[str, int | None, int]] = []
+    for key, giver in (
+        ("offer_resources", proposer_pid),
+        ("request_resources", target_pid),
+    ):
+        value = params.get(key, "")
+        if value:
+            entries.extend(
+                (name, amount, giver) for name, amount in parse_resource_list(value)
+            )
+    if not entries:
+        return None, {}
+
+    lua = build_trade_resources_check(
+        proposer_pid, target_pid, [(name, giver) for name, _, giver in entries]
+    )
+    try:
+        lines = await gs.conn.execute_write(lua)
+    except Exception as e:
+        log.warning("Trade resource check failed", exc_info=True)
+        return f"resource check failed: {e}", {}
+
+    # (name, giver) -> (lump, class, max, valid)
+    info: dict[tuple[str, int], tuple[bool, str, int, bool]] = {}
+    unknown: set[str] = set()
+    errors: list[str] = []
+    for line in lines:
+        parts = line.split("|")
+        if parts[0] == "RES" and len(parts) == 7:
+            info[(parts[1], _int(parts[2]))] = (
+                parts[3] == "1",
+                parts[4],
+                _int(parts[5]),
+                parts[6] == "1",
+            )
+        elif parts[0] == "RES_UNKNOWN" and len(parts) == 2:
+            unknown.add(parts[1])
+        elif parts[0] == "RES_NOSTOCK":
+            log.warning("Trade resource check: %s", line)
+            return (
+                "could not read the tradeable resources from the game "
+                f"({line}); trade not proposed.",
+                {},
+            )
+
+    lump_resources: dict[str, bool] = {}
+    for name, amount, giver in entries:
+        if name in unknown:
+            errors.append(f"{name} is not a resource type.")
+            continue
+        if (name, giver) not in info:
+            log.warning("Trade resource check gave no result for %s", name)
+            errors.append(f"the resource check gave no result for {name}.")
+            continue
+        lump, res_class, max_amount, valid = info[(name, giver)]
+        receiver = target_pid if giver == proposer_pid else proposer_pid
+        lump_resources[name] = lump
+        if max_amount <= 0:
+            kind = "bonus resources cannot be traded" if res_class == (
+                "RESOURCECLASS_BONUS"
+            ) else "none to trade"
+            errors.append(f"P{giver} has no {name} to trade ({kind}).")
+        elif lump and amount is None:
+            errors.append(
+                f"{name} is a strategic resource, traded as a one-off amount: "
+                f"give the amount, e.g. {name}:{max(1, min(max_amount, 10))} "
+                f"(P{giver} can give up to {max_amount})."
+            )
+        elif not lump and amount is not None:
+            errors.append(
+                f"{name} is traded as one copy for {MULTI_TURN_DEAL_DURATION} "
+                f"turns: give it without an amount ({name})."
+            )
+        elif lump and amount is not None and amount > max_amount:
+            errors.append(
+                f"P{giver} can give at most {max_amount} {name}, not {amount}."
+            )
+        elif not valid:
+            errors.append(
+                f"P{receiver} cannot take {name} now (the game reports no room "
+                "under its cap)."
+            )
+    if errors:
+        return " ".join(errors), {}
+    return None, lump_resources
 
 
 async def _check_open_borders_civics(
@@ -3928,7 +4067,7 @@ async def _execute_mailbox_deal(
         )
     try:
         lines = await gs.conn.execute_write(lua, perspective=False)
-        log_deal_duration_warnings(lines)
+        log_deal_warnings(lines)
         result = next(
             (l for l in lines if l.startswith("DEAL_EXECUTED|")),
             "DEAL_EXECUTED|unknown",
@@ -3958,7 +4097,12 @@ def _format_mailbox_item(item: SerializedDealItem, indent: str = "  ") -> str:
         # Label (shim-resolved name) for human-constructed items; name for
         # agent-constructed ones; raw index as last resort.
         base = item.label or item.name or f"Resource (id={item.value_type})"
-        return f"{indent}- {base} x{item.amount}\n"
+        if item.duration > 0:
+            # Luxury: copies for a number of turns.
+            copies = f" x{item.amount}" if item.amount != 1 else ""
+            return f"{indent}- {base}{copies} ({item.duration} turns)\n"
+        # Strategic: a one-off amount.
+        return f"{indent}- {item.amount} {base}\n"
     elif t == "FAVOR":
         return f"{indent}- {item.amount} Diplomatic Favor\n"
     elif t == "AGREEMENT":

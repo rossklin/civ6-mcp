@@ -302,9 +302,18 @@ class TestLuaAddDealItemResource:
             _item(item_type="RESOURCE", name="RESOURCE_SILK", amount=1, duration=30),
         )
         assert 'GameInfo.Resources["RESOURCE_SILK"]' in lua
-        assert "SetValueType(-1)" not in lua
+        assert "local vt = -1 " not in lua
         assert "SetAmount(1)" in lua
         assert "SetDuration(30)" in lua
+        assert "IsValid()" in lua
+
+    def test_strategic_resource_is_a_lump_sum(self):
+        lua = _lua_add_deal_item(
+            "me",
+            _item(item_type="RESOURCE", name="RESOURCE_IRON", amount=20, duration=0),
+        )
+        assert "SetAmount(20)" in lua
+        assert "SetDuration(0)" in lua
 
     def test_human_resource_uses_int_value_type(self):
         """Human-constructed RESOURCE items carry the int index from the engine."""
@@ -312,14 +321,14 @@ class TestLuaAddDealItemResource:
             "me",
             _item(item_type="RESOURCE", value_type=23, amount=2, duration=30),
         )
-        assert "SetValueType(23)" in lua
+        assert "local vt = 23 " in lua
         assert "GameInfo.Resources" not in lua
 
     def test_resource_without_name_or_value_falls_back_to_minus_one(self):
         lua = _lua_add_deal_item(
             "me", _item(item_type="RESOURCE", amount=1, duration=30)
         )
-        assert "SetValueType(-1)" in lua
+        assert "local vt = -1 " in lua
 
 
 class TestLuaAddDealItemOtherTypes:
@@ -454,7 +463,7 @@ def _patch(monkeypatch, elig=_elig_ok):
     mailed = []
     executed = []
 
-    async def fake_mailbox(app, seat, target, params):
+    async def fake_mailbox(app, seat, target, params, lump_resources):
         mailed.append((target, dict(params)))
         return f"mailed-{target}"
 

@@ -34,9 +34,13 @@ from civ_mcp.lua._helpers import (
     SENTINEL,
     FreeText,
     load_lua_template,
+    lua_quote,
     lua_user_notification,
 )
-from civ_mcp.lua.diplomacy import lua_agreement_duration_helper
+from civ_mcp.lua.diplomacy import (
+    lua_agreement_duration_helper,
+    lua_resource_deal_item,
+)
 
 log = logging.getLogger(__name__)
 
@@ -1574,17 +1578,13 @@ def _lua_add_deal_item(from_var: str, item) -> str:
         # GameInfo here); human-constructed items carry the int value_type
         # from the engine.
         if item.value_type is not None and item.value_type >= 0:
-            vt = f"{item.value_type}"
+            vt = f"{int(item.value_type)}"
         elif item.name:
-            vt = f'(GameInfo.Resources["{item.name}"] and GameInfo.Resources["{item.name}"].Index or -1)'
+            q = lua_quote(item.name)
+            vt = f"(GameInfo.Resources[{q}] and GameInfo.Resources[{q}].Index or -1)"
         else:
             vt = "-1"
-        return (
-            f"do local ri = deal:AddItemOfType({dt}, {from_var}) "
-            f"if ri then ri:SetValueType({vt}) "
-            f"ri:SetAmount({amount}) "
-            f"ri:SetDuration({duration}) end end "
-        )
+        return lua_resource_deal_item(from_var, vt, amount, duration)
     elif t == "FAVOR":
         return (
             f"do local fi = deal:AddItemOfType({dt}, {from_var}) "

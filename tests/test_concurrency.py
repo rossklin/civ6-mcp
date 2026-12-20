@@ -161,7 +161,7 @@ class TestDealExecutedOnce:
         monkeypatch.setattr(
             server.handoff, "build_execute_deal_lua", lambda proposal, pid: "deal"
         )
-        monkeypatch.setattr(server, "log_deal_duration_warnings", lambda lines: None)
+        monkeypatch.setattr(server, "log_deal_warnings", lambda lines: None)
 
     def test_two_concurrent_accepts_execute_the_deal_once(self, monkeypatch):
         self._patch(monkeypatch)

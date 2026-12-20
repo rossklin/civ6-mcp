@@ -82,8 +82,9 @@ class ParamError(ValueError):
 # (UNIT_WARRIOR, TECH_IRON_WORKING, keep, MILITARY, ...) all fit; quotes,
 # brackets, spaces and operators — everything needed to inject Lua — do not.
 _IDENT_RE = re.compile(r"[A-Za-z0-9_]*")
-# Comma-separated identifier lists (the flat trade params below).
-_IDENT_LIST_RE = re.compile(r"[A-Za-z0-9_, ]*")
+# One entry of a resource list (the flat trade params below): a resource type,
+# optionally followed by ":<amount>" (RESOURCE_IRON:20).
+_RESOURCE_ENTRY_RE = re.compile(r"([A-Za-z0-9_]+)(?::(\d+))?")
 _INT_STR_RE = re.compile(r"-?\d+")
 
 # (action, param) pairs that carry free text. The value skips the identifier
@@ -105,9 +106,34 @@ _INT_PARAMS: frozenset[str] = frozenset(
         "request_favor",
     }
 )
-_IDENT_LIST_PARAMS: frozenset[str] = frozenset(
+_RESOURCE_LIST_PARAMS: frozenset[str] = frozenset(
     {"offer_resources", "request_resources"}
 )
+
+
+def parse_resource_list(value: str) -> list[tuple[str, int | None]]:
+    """Parse a trade resource list such as ``"RESOURCE_IRON:20,RESOURCE_TEA"``
+    into ``[("RESOURCE_IRON", 20), ("RESOURCE_TEA", None)]``.
+
+    Empty entries are skipped. Raises :class:`ParamError` for an entry that is
+    not a type name with an optional positive ``:amount``.
+    """
+    entries: list[tuple[str, int | None]] = []
+    for raw in value.split(","):
+        raw = raw.strip()
+        if not raw:
+            continue
+        m = _RESOURCE_ENTRY_RE.fullmatch(raw)
+        if m is None:
+            raise ParamError(
+                f"invalid resource entry {raw!r}: expected RESOURCE_TYPE or "
+                "RESOURCE_TYPE:<amount>"
+            )
+        amount = int(m.group(2)) if m.group(2) is not None else None
+        if amount is not None and amount <= 0:
+            raise ParamError(f"invalid resource entry {raw!r}: amount must be positive")
+        entries.append((m.group(1), amount))
+    return entries
 
 # Nesting allowed in a structured param (set_policies assignments): a
 # container of containers of leaves.
@@ -182,12 +208,16 @@ def sanitize_params(action: str, params: dict[str, Any]) -> dict[str, Any]:
                 raise ParamError(f"{where} must be a string")
         elif key in _INT_PARAMS:
             clean[key] = _as_int(value, where)
-        elif key in _IDENT_LIST_PARAMS:
-            if not isinstance(value, str) or not _IDENT_LIST_RE.fullmatch(value):
+        elif key in _RESOURCE_LIST_PARAMS:
+            if not isinstance(value, str):
                 raise ParamError(
-                    f"{where} must be a comma-separated list of type names, "
-                    f"got {value!r}"
+                    f"{where} must be a comma-separated string of resource "
+                    f"types, got {value!r}"
                 )
+            try:
+                parse_resource_list(value)
+            except ParamError as e:
+                raise ParamError(f"{where}: {e}") from None
             clean[key] = value
         else:
             _check_value(value, where)
