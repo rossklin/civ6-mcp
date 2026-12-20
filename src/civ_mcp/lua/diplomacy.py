@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 
 from civ_mcp.lua._helpers import (
     SENTINEL,
@@ -757,12 +758,9 @@ if not hasOB then pcall(function() hasOB = pDiplo:GetVisibilityOn(target) >= 2 e
 print("OB|" .. (hasOB and "1" or "0"))
 local ai = Players[target]:GetDiplomaticAI()
 local stateIdx = ai:GetDiplomaticStateIndex(me)
-local hasDiploService = false
-pcall(function()
-    local civic = GameInfo.Civics["CIVIC_DIPLOMATIC_SERVICE"]
-    if civic then hasDiploService = Players[me]:GetCulture():HasCivic(civic.Index) end
-end)
-local allianceEligible = (stateIdx == 1 and hasDiploService)
+{_lua_alliance_civics()}
+local myMissingCivic, theirMissingCivic = mcpAllianceMissingCivics(me, target)
+local allianceEligible = (stateIdx == 1 and myMissingCivic == nil and theirMissingCivic == nil)
 local currentAlliance = ""
 if stateIdx == 0 then
     local ok3, aType = pcall(function() return pDiplo:GetAllianceType(target) end)
@@ -1039,15 +1037,22 @@ def build_propose_trade(
     request_items: items we want from them.
     Each item dict: {type: GOLD|RESOURCE|FAVOR|AGREEMENT|CITY, amount: int, name: str, duration: int, subtype: str, city_id: int}
     """
-    items_lua = " ".join(
-        [_lua_deal_item("me", item) for item in offer_items]
-        + [_lua_deal_item("target", item) for item in request_items]
-    )
     precheck = (
         f'if not pDiplo:HasMet(target) then {_bail("ERR:NOT_MET|Have not met player " + str(other_player_id))} end '
         f'if pDiplo:IsAtWarWith(target) then {_bail("ERR:AT_WAR|Cannot trade while at war")} end'
     )
-    return _build_propose_deal(other_player_id, precheck, items_lua)
+    return _build_propose_deal(
+        other_player_id, precheck, _trade_items_lua(offer_items, request_items)
+    )
+
+
+def _trade_items_lua(offer_items: list[dict], request_items: list[dict]) -> str:
+    """Lua adding the trade items of a proposal to ``deal``: ``offer_items``
+    from us (``me``), ``request_items`` from ``target``."""
+    return " ".join(
+        [_lua_deal_item("me", item) for item in offer_items]
+        + [_lua_deal_item("target", item) for item in request_items]
+    )
 
 
 def _build_propose_deal(other_player_id: int, precheck: str, items_lua: str) -> str:
@@ -1078,17 +1083,12 @@ def _build_propose_deal(other_player_id: int, precheck: str, items_lua: str) -> 
     )
 
 
-def build_deal_answer_query(
-    other_player_id: int, final: bool, after_accept: str = ""
-) -> str:
+def build_deal_answer_query(other_player_id: int, final: bool) -> str:
     """Lua (InGame), step 2 of a deal proposal (deal_answer.lua): read the
     AI's answer recorded since :func:`_build_propose_deal`, enact the deal if
-    it was ACCEPTED, and close the session. Prints ``DEAL_WAITING`` (and
-    leaves the session open) while no answer has come, unless ``final``.
-    Read the output with :func:`format_deal_answer`.
-
-    ``after_accept`` runs after an accepted deal is enacted (e.g.
-    :func:`alliance_formed_check_lua`).
+    the AI agreed, and close the session. Prints ``DEAL_WAITING`` (and leaves
+    the session open) while no answer has come, unless ``final``. Read the
+    output with :func:`format_deal_answer`.
     """
     return (
         load_lua_template("deal_answer.lua")
@@ -1096,24 +1096,44 @@ def build_deal_answer_query(
         .replace("__MCP_TARGET__", str(int(other_player_id)))
         .replace("__MCP_FINAL__", "true" if final else "false")
         .replace("__MCP_CLOSE_SESSION__", _lua_close_diplo_session())
-        .replace("__MCP_AFTER_ACCEPT__", after_accept)
         .replace("__MCP_SENTINEL_TAG__", SENTINEL)
     )
 
 
+@dataclass(frozen=True)
+class DealCommand:
+    """The command a deal proposal was made with, for reporting the AI's
+    counter-offer as the same command with its terms."""
+
+    action: str = "propose_trade"  # or propose_peace, form_alliance
+    what: str = "trade"  # how the result names the proposal
+    params: tuple[tuple[str, str], ...] = ()  # fixed params, e.g. alliance_type
+    # The agreement the command itself adds (MAKE_PEACE, ALLIANCE): part of
+    # every reply, so not a trade item of the counter-offer.
+    own_agreement: str = ""
+
+
+TRADE_COMMAND = DealCommand()
+
+
 def _counter_offer_command(
-    target: int, items: list[tuple[str, int, str, str, int, int, int]], me: int
-) -> tuple[dict | None, list[str]]:
-    """The propose_trade command that proposes ``items`` (the AI's reply), and
-    the texts of the items propose_trade cannot express.
+    command: DealCommand,
+    target: int,
+    items: list[tuple[str, int, str, str, int, int, int]],
+    me: int,
+) -> tuple[dict, list[str]]:
+    """The command that proposes ``items`` (the AI's reply), and the texts of
+    the items it cannot express.
 
     ``items`` are ``(text, giver, item_type, name, value, amount, duration)``.
     """
-    params: dict = {"other_player_id": target}
+    params: dict = {"other_player_id": target, **dict(command.params)}
     resources: dict[str, list[str]] = {"offer": [], "request": []}
     left_out: list[str] = []
     for text, giver, item_type, name, value, amount, duration in items:
         side = "offer" if giver == me else "request"
+        if item_type == "AGREEMENTS" and name == command.own_agreement:
+            continue
         if item_type == "GOLD":
             key = f"{side}_gold_per_turn" if duration > 0 else f"{side}_gold"
             params[key] = params.get(key, 0) + amount
@@ -1130,26 +1150,24 @@ def _counter_offer_command(
     for side, names in resources.items():
         if names:
             params[f"{side}_resources"] = ",".join(names)
-    if len(params) == 1:
-        return None, left_out
-    return {"action": "propose_trade", "params": params}, left_out
+    return {"action": command.action, "params": params}, left_out
 
 
-def format_deal_answer(lines: list[str], what: str) -> str:
+def format_deal_answer(lines: list[str], command: DealCommand) -> str:
     """The agent's result for a deal proposal: the output of the
     :func:`_build_propose_deal` script when it sent nothing (``ERR:`` lines),
     else of the final :func:`build_deal_answer_query`.
 
-    ``what`` names the proposal ("trade", "MILITARY alliance"). An answer
-    other than ACCEPTED leaves nothing traded; a counter-offer (ADJUSTED) is
-    reported with a propose_trade command that proposes its terms.
+    An answer other than ACCEPTED (or ADJUSTED to our own terms) leaves
+    nothing traded; a counter-offer is reported with the command that
+    proposes its terms.
     """
     import json
 
+    what = command.what
     answer = civ = ""
     me = target = -1
     items: list[tuple[str, int, str, str, int, int, int]] = []
-    after: list[str] = []
     for line in lines:
         if line.startswith("ERR:"):
             return f"Error: {line[4:]}"
@@ -1169,8 +1187,6 @@ def format_deal_answer(lines: list[str], what: str) -> str:
                     int(float(parts[6])),
                 )
             )
-        elif parts[0] in ("ALLIANCE_FORMED", "ALLIANCE_NOT_FORMED"):
-            after.append(line)
     if not answer:
         log.warning("Deal proposal gave no answer line: %s", lines)
         return "Error: the proposal gave no result: " + " ".join(lines)
@@ -1185,34 +1201,17 @@ def format_deal_answer(lines: list[str], what: str) -> str:
 
     # AGREED: the AI answered ADJUSTED with our own terms (deal_answer.lua).
     if answer in ("ACCEPTED", "AGREED"):
-        result = f"ACCEPTED|{civ} accepted the {what}.{terms('You')}"
-        for line in after:
-            if line.startswith("ALLIANCE_FORMED|"):
-                result += f"\nAlliance formed: {line.split('|', 1)[1]}."
-            else:
-                log.warning("Alliance accepted but not formed: %s", line)
-                result += (
-                    "\nThe alliance does not show as formed "
-                    f"({line.split('|', 1)[1]})."
-                )
-        return result
+        return f"ACCEPTED|{civ} accepted the {what}.{terms('You')}"
     if answer == "ADJUSTED":
         result = (
             f"COUNTER_OFFER|{civ} did not accept the {what} as proposed and "
             f"counter-offered. Nothing was traded.{terms('You would')}"
         )
-        if what != "trade":
-            return result + (
-                "\nThese terms cannot be proposed back through the tools."
-            )
-        command, left_out = _counter_offer_command(target, items, me)
-        if command is not None:
-            result += (
-                "\nTo accept these terms, propose them: " + json.dumps(command)
-            )
+        counter, left_out = _counter_offer_command(command, target, items, me)
+        result += "\nTo accept these terms, propose them: " + json.dumps(counter)
         if left_out:
             result += (
-                "\npropose_trade cannot include: " + ", ".join(left_out) + "."
+                f"\n{command.action} cannot include: " + ", ".join(left_out) + "."
             )
         return result
     if answer == "NONE":
@@ -1247,9 +1246,31 @@ def _eligibility_guard_lua(other_player_id: int, kind: str) -> str:
         "local stateIdx = ai:GetDiplomaticStateIndex(me) "
         f'if stateIdx == 0 then {_bail("ERR:ALREADY_ALLIED|Already in an alliance")} end '
         f'if stateIdx ~= 1 then {_bail("ERR:NOT_FRIENDS|Must be declared friends first")} end '
-        "local hasDiploService = false "
-        'pcall(function() local civic = GameInfo.Civics["CIVIC_DIPLOMATIC_SERVICE"] if civic then hasDiploService = Players[me]:GetCulture():HasCivic(civic.Index) end end) '
-        f'if not hasDiploService then {_bail("ERR:NO_CIVIC|Diplomatic Service civic required for alliances")} end'
+        f"{_lua_alliance_civics()} "
+        "local myMissing, theirMissing = mcpAllianceMissingCivics(me, target) "
+        f'if myMissing then {_bail_lua(chr(34) + "ERR:NO_CIVIC|You need the " + chr(34) + " .. myMissing .. " + chr(34) + " civic for alliances" + chr(34))} end '
+        f'if theirMissing then {_bail_lua(chr(34) + "ERR:TARGET_NO_CIVIC|Player " + str(other_player_id) + " does not have the " + chr(34) + " .. theirMissing .. " + chr(34) + " civic needed for alliances" + chr(34))} end'
+    )
+
+
+def _lua_alliance_civics() -> str:
+    """Lua defining ``mcpAllianceMissingCivics(me, target)``: the names of
+    the civics each side lacks for an alliance (nil when it has them), as
+    the game data names them (DiplomaticActions.xml, DIPLOACTION_ALLIANCE
+    Initiator/TargetPrereqCivic: Civil Service for both)."""
+    return (
+        "local function mcpAllianceMissingCivics(me, target) "
+        '  local action = GameInfo.DiplomaticActions["DIPLOACTION_ALLIANCE"] '
+        '  if action == nil then return "DIPLOACTION_ALLIANCE data", nil end '
+        "  local function lacks(pid, civicType) "
+        "    if civicType == nil then return nil end "
+        "    local civic = GameInfo.Civics[civicType] "
+        "    if civic == nil or not Players[pid]:GetCulture():HasCivic(civic.Index) then "
+        "      return civic and Locale.Lookup(civic.Name) or civicType end "
+        "    return nil "
+        "  end "
+        "  return lacks(me, action.InitiatorPrereqCivic), lacks(target, action.TargetPrereqCivic) "
+        "end"
     )
 
 
@@ -1274,8 +1295,14 @@ print("{SENTINEL}")
 """
 
 
-def build_form_alliance(other_player_id: int, alliance_type: str) -> str:
-    """Form an alliance with another civilization (InGame context).
+def build_form_alliance(
+    other_player_id: int,
+    alliance_type: str,
+    offer_items: list[dict],
+    request_items: list[dict],
+) -> str:
+    """Propose an alliance with an AI civ, with trade items as in
+    :func:`build_propose_trade` (InGame context, step 1 of 2).
 
     alliance_type: MILITARY, RESEARCH, CULTURAL, ECONOMIC, RELIGIOUS
     """
@@ -1287,47 +1314,67 @@ def build_form_alliance(other_player_id: int, alliance_type: str) -> str:
     return _build_propose_deal(
         other_player_id,
         _eligibility_guard_lua(other_player_id, "ALLIANCE"),
-        _lua_deal_item("me", item),
+        _lua_deal_item("me", item) + " " + _trade_items_lua(offer_items, request_items),
     )
 
 
-def alliance_formed_check_lua(alliance_type: str) -> str:
-    """After-accept snippet for :func:`build_deal_answer_query`: the alliance
-    is enacted with the deal; print whether it shows."""
+def alliance_command(alliance_type: str) -> DealCommand:
+    """The :class:`DealCommand` of a form_alliance proposal."""
+    alliance_type = alliance_type.upper()
+    return DealCommand(
+        action="form_alliance",
+        what=f"{alliance_type} alliance",
+        params=(("alliance_type", alliance_type),),
+        own_agreement="ALLIANCE",
+    )
+
+
+PEACE_COMMAND = DealCommand(
+    action="propose_peace", what="peace", own_agreement="MAKE_PEACE"
+)
+
+
+def build_alliance_check(other_player_id: int) -> str:
+    """Lua (InGame): whether we are allied with the player: prints
+    ``ALLIANCE_FORMED|<AllianceType>`` or ``ALLIANCE_NOT_FORMED|diplomatic
+    state <n>``. An alliance enacted with a deal shows on a later frame (live
+    T126: the same-frame read gave state 1, declared friends), so this runs
+    on its own round trip."""
     return (
+        "local me = Game.GetLocalPlayer() "
+        f"local target = {int(other_player_id)} "
         "local postState = Players[target]:GetDiplomaticAI():GetDiplomaticStateIndex(me) "
         "if postState == 0 then "
-        "  local ok, aType = pcall(function() return pDiplo:GetAllianceType(target) end) "
+        "  local ok, aType = pcall(function() return Players[me]:GetDiplomacy():GetAllianceType(target) end) "
         "  local row = ok and aType and GameInfo.Alliances[aType] "
-        f'  print("ALLIANCE_FORMED|" .. (row and row.AllianceType or "ALLIANCE_{alliance_type.upper()}")) '
+        '  print("ALLIANCE_FORMED|" .. (row and row.AllianceType or tostring(aType))) '
         "else "
         '  print("ALLIANCE_NOT_FORMED|diplomatic state " .. tostring(postState)) '
-        "end"
+        "end "
+        f'print("{SENTINEL}")'
     )
 
 
-def build_propose_peace(other_player_id: int) -> str:
-    """Propose white peace to a civilization we're at war with (InGame context).
+def build_propose_peace(
+    other_player_id: int, offer_items: list[dict], request_items: list[dict]
+) -> str:
+    """Propose peace to an AI civ we are at war with, with trade items as in
+    :func:`build_propose_trade` (InGame context, step 1 of 2).
 
-    Session type is "MAKE_PEACE" (not "PROPOSE_PEACE_DEAL" which silently fails).
-    After sending the deal, close the session with NEGATIVE+CloseSession loop,
-    then ShowIngameUI + Events.HideLeaderScreen() to restore HUD and dismiss 3D leader.
+    As the native screen makes peace (DiplomacyActionView.lua,
+    CHOICE_MAKE_PEACE): a MAKE_DEAL deal holding a locked MAKE_PEACE
+    agreement from us; ``Validate()`` puts peace on both sides.
     """
-    return f"""
-local me = Game.GetLocalPlayer()
-local target = {other_player_id}
-local pDiplo = Players[me]:GetDiplomacy()
-{_eligibility_guard_lua(other_player_id, "MAKE_PEACE")}
-local name = Locale.Lookup(PlayerConfigurations[target]:GetCivilizationShortDescription())
-DiplomacyManager.RequestSession(me, target, "MAKE_PEACE")
-local sid = DiplomacyManager.FindOpenSessionID(me, target)
-if not sid or sid < 0 then {_bail("ERR:NO_SESSION|Failed to open peace deal session")} end
-DealManager.ClearWorkingDeal(DealDirection.OUTGOING, me, target)
-DealManager.SendWorkingDeal(DealProposalAction.PROPOSED, me, target)
-{_lua_close_diplo_session()}
-print("OK:PROPOSED|" .. name)
-print("{SENTINEL}")
-"""
+    peace_item = (
+        "do local pi = deal:AddItemOfType(DealItemTypes.AGREEMENTS, me) "
+        "if pi then pi:SetSubType(DealAgreementTypes.MAKE_PEACE) pi:SetLocked(true) end "
+        "deal:Validate() end "
+    )
+    return _build_propose_deal(
+        other_player_id,
+        _eligibility_guard_lua(other_player_id, "MAKE_PEACE"),
+        peace_item + _trade_items_lua(offer_items, request_items),
+    )
 
 
 def build_check_war_state(other_player_id: int) -> str:

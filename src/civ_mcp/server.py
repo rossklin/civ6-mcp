@@ -2640,21 +2640,41 @@ async def execute_commands(ctx: Context, commands_json: str) -> str:
                 continue
             elif action in ("propose_peace", "form_alliance"):
                 target = params.get("other_player_id", -1)
+                kind = "MAKE_PEACE" if action == "propose_peace" else "ALLIANCE"
+                alliance_type = params.get("alliance_type")
+                if kind == "ALLIANCE" and not alliance_type:
+                    results.append(
+                        "form_alliance: alliance_type is required "
+                        "(MILITARY|RESEARCH|CULTURAL|ECONOMIC|RELIGIOUS)"
+                    )
+                    continue
+                if params.get("offer_peace") or params.get("offer_alliance"):
+                    results.append(
+                        f"{action}: offer_peace/offer_alliance are not "
+                        "params; the command itself adds the agreement."
+                    )
+                    continue
+                # The trade items that may come with the proposal get the
+                # same checks as in propose_trade, for either target.
+                ob_err = await _check_open_borders_civics(
+                    gs, seat.player_id, target, params
+                )
+                if ob_err:
+                    results.append(f"{action}: {ob_err}")
+                    continue
+                res_err, lump_resources = await _check_trade_resources(
+                    gs, seat.player_id, target, params
+                )
+                if res_err:
+                    results.append(f"{action}: {res_err}")
+                    continue
+
                 if target in app.handoff_config.managed_ids:
                     # Managed target — the default AI would auto-answer a
                     # peace/alliance proposal inside SendWorkingDeal, so route
                     # through the deal mailbox instead.  Check eligibility
                     # first (same guards the engine path uses), then convert
                     # to a propose_trade mailbox filing.
-                    kind = "MAKE_PEACE" if action == "propose_peace" else "ALLIANCE"
-                    if kind == "ALLIANCE":
-                        alliance_type = params.get("alliance_type")
-                        if not alliance_type:
-                            results.append(
-                                "form_alliance: alliance_type is required "
-                                "(MILITARY|RESEARCH|CULTURAL|ECONOMIC|RELIGIOUS)"
-                            )
-                            continue
                     ok, reason = await _check_proposal_eligibility(
                         gs, target, kind
                     )
@@ -2666,27 +2686,25 @@ async def execute_commands(ctx: Context, commands_json: str) -> str:
                     else:
                         params["offer_alliance"] = alliance_type
                         params.pop("alliance_type", None)
-                    res_err, lump_resources = await _check_trade_resources(
-                        gs, seat.player_id, target, params
-                    )
-                    if res_err:
-                        results.append(f"{action}: {res_err}")
-                        continue
                     result = await _mailbox_propose_trade(
                         app, seat, target, params, lump_resources
                     )
                     results.append(f"{action}: {result}")
                     continue
 
-                # Unmanaged target — fall through to gs.propose_peace /
-                # gs.form_alliance (the default AI responds). These don't accept
-                # trade items so strip them.
-                cmd_buf: dict = {"action": action, "params": {"other_player_id": target}}
-                if (action == "form_alliance"):
-                    alliance_type = params.get("alliance_type")
-                    if alliance_type:
-                        cmd_buf["params"]["alliance_type"] = alliance_type
-                remaining.append(cmd_buf)
+                # Unmanaged target — the built-in AI answers. The trade items
+                # go with the peace/alliance agreement in the same deal.
+                offer_items, request_items = _parse_trade_params(
+                    params, lump_resources
+                )
+                cmd_params: dict = {
+                    "other_player_id": target,
+                    "offer_items": offer_items,
+                    "request_items": request_items,
+                }
+                if kind == "ALLIANCE":
+                    cmd_params["alliance_type"] = alliance_type
+                remaining.append({"action": action, "params": cmd_params})
                 continue
             elif action == "send_diplomatic_action":
                 target = params.get("other_player_id", -1)

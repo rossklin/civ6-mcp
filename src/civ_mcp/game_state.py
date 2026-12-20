@@ -1220,7 +1220,7 @@ class GameState:
         request_items: list[dict],
     ) -> str:
         lua = lq.build_propose_trade(other_player_id, offer_items, request_items)
-        result = await self._propose_deal(lua, other_player_id, "trade")
+        result = await self._propose_deal(lua, other_player_id, lq.TRADE_COMMAND)
         # Dismiss the diplomacy UI the trade session popped.  Same idiom as
         # send_diplomatic_action: the session events reach the view on later
         # frames, so the dismiss is a separate delayed round-trip through the
@@ -1358,36 +1358,78 @@ class GameState:
             "game still reports a state of war."
         )
 
-    async def propose_peace(self, other_player_id: int) -> str:
+    async def propose_peace(
+        self,
+        other_player_id: int,
+        offer_items: list[dict] | None = None,
+        request_items: list[dict] | None = None,
+    ) -> str:
+        """Propose peace to an AI civ, with optional trade items (built from
+        flat params by the server, as for propose_trade)."""
         kind, detail = await self._player_kind(other_player_id)
         if kind == "CITY_STATE":
+            if offer_items or request_items:
+                return (
+                    "Error: NO_TRADE_ITEMS|Peace with a city-state takes no "
+                    "trade items."
+                )
             return await self._city_state_peace(other_player_id)
         if kind != "MAJOR":
             return f"Error: INVALID_TARGET|{detail}"
-        lua = lq.build_propose_peace(other_player_id)
-        lines = await self.conn.execute_write(lua)
-        result = _action_result(lines)
-        if result.startswith("Error"):
-            return result
-        # War state is async — verify with a second round-trip
-        verify_lines = await self.conn.execute_write(
-            lq.build_check_war_state(other_player_id)
+        lua = lq.build_propose_peace(
+            other_player_id, offer_items or [], request_items or []
         )
-        at_peace = any("AT_PEACE" in l for l in verify_lines)
-        name = result.split("|", 1)[1] if "|" in result else f"player {other_player_id}"
-        if at_peace:
-            return f"ACCEPTED|Peace established with {name}"
-        else:
-            return f"REJECTED|{name} rejected your peace offer"
+        result = await self._propose_deal(lua, other_player_id, lq.PEACE_COMMAND)
+        if result.startswith("ACCEPTED|"):
+            # War state updates on a later frame: check with a second round trip.
+            verify_lines = await self.conn.execute_write(
+                lq.build_check_war_state(other_player_id)
+            )
+            if not any("AT_PEACE" in line for line in verify_lines):
+                log.warning(
+                    "Peace with P%d accepted but still at war: %s",
+                    other_player_id,
+                    verify_lines,
+                )
+                result += "\nThe game does not show peace yet (still at war)."
+        asyncio.create_task(self._cleanup_diplo_screen())
+        return result
 
-    async def form_alliance(self, other_player_id: int, alliance_type: str) -> str:
-        lua = lq.build_form_alliance(other_player_id, alliance_type.upper())
-        result = await self._propose_deal(
-            lua,
-            other_player_id,
-            f"{alliance_type.upper()} alliance",
-            lq.alliance_formed_check_lua(alliance_type),
+    async def form_alliance(
+        self,
+        other_player_id: int,
+        alliance_type: str,
+        offer_items: list[dict] | None = None,
+        request_items: list[dict] | None = None,
+    ) -> str:
+        """Propose an alliance to an AI civ, with optional trade items (built
+        from flat params by the server, as for propose_trade)."""
+        lua = lq.build_form_alliance(
+            other_player_id, alliance_type.upper(), offer_items or [], request_items or []
         )
+        result = await self._propose_deal(
+            lua, other_player_id, lq.alliance_command(alliance_type)
+        )
+        if result.startswith("ACCEPTED|"):
+            # The alliance shows on a later frame: poll for it.
+            for _ in range(self.DEAL_ANSWER_POLLS):
+                await asyncio.sleep(self.DEAL_ANSWER_POLL_INTERVAL)
+                check = await self.conn.execute_write(
+                    lq.build_alliance_check(other_player_id)
+                )
+                formed = next(
+                    (l for l in check if l.startswith("ALLIANCE_FORMED|")), None
+                )
+                if formed is not None:
+                    result += f"\nAlliance formed: {formed.split('|', 1)[1]}."
+                    break
+            else:
+                log.warning(
+                    "Alliance with P%d accepted but not formed: %s",
+                    other_player_id,
+                    check,
+                )
+                result += f"\nThe alliance does not show as formed ({' '.join(check)})."
         # The deal session may have popped the leader screen (see propose_trade).
         asyncio.create_task(self._cleanup_diplo_screen())
         return result
@@ -1398,11 +1440,15 @@ class GameState:
     DEAL_ANSWER_POLL_INTERVAL = 0.25
 
     async def _propose_deal(
-        self, send_lua: str, other_player_id: int, what: str, after_accept: str = ""
+        self,
+        send_lua: str,
+        other_player_id: int,
+        command: lq.DealCommand,
     ) -> str:
         """Send a deal to an AI-answered player and act on its answer.
 
-        ``send_lua`` is a ``_build_propose_deal`` script. The answer comes
+        ``send_lua`` is a ``_build_propose_deal`` script; ``command`` is the
+        agent command it came from, for reporting a counter-offer. The answer comes
         with an event after that script returns, so the answer script is
         polled until it has one; the last poll closes the session whatever
         happened, so no session outlives the command.
@@ -1410,19 +1456,19 @@ class GameState:
         lines = await self.conn.execute_write(send_lua)
         lq.log_deal_warnings(lines)
         if "DEAL_SENT" not in lines:
-            return lq.format_deal_answer(lines, what)
+            return lq.format_deal_answer(lines, command)
         for attempt in range(self.DEAL_ANSWER_POLLS):
             await asyncio.sleep(self.DEAL_ANSWER_POLL_INTERVAL)
             final = attempt == self.DEAL_ANSWER_POLLS - 1
             lines = await self.conn.execute_write(
-                lq.build_deal_answer_query(other_player_id, final, after_accept)
+                lq.build_deal_answer_query(other_player_id, final)
             )
             if "DEAL_WAITING" not in lines:
                 break
         for line in lines:
             if line.startswith("DEAL_TRACE|"):
                 log.info("Deal statement from P%d: %s", other_player_id, line[11:])
-        return lq.format_deal_answer(lines, what)
+        return lq.format_deal_answer(lines, command)
 
     # ------------------------------------------------------------------
     # Policy methods (InGame context)

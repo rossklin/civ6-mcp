@@ -77,6 +77,6 @@ class TestAgreementDuration:
 
 class TestFormAllianceClearsWorkingDeal:
     def test_clear_is_unconditional(self):
-        lua = build_form_alliance(0, "MILITARY")
+        lua = build_form_alliance(0, "MILITARY", [], [])
         assert "ClearWorkingDeal(DealDirection.OUTGOING, me, target)" in lua
         assert "HasPendingDeal" not in lua

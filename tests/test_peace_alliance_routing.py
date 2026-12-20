@@ -49,12 +49,12 @@ class TestEligibilityGuard:
         assert "GetDiplomaticStateIndex(me)" in lua
         assert "ERR:ALREADY_ALLIED" in lua
         assert "ERR:NOT_FRIENDS" in lua
-        assert "CIVIC_DIPLOMATIC_SERVICE" in lua
+        assert "mcpAllianceMissingCivics(me, target)" in lua
         assert "ERR:NO_CIVIC" in lua
 
     def test_peace_guard_does_not_mention_alliance_conditions(self):
         lua = _eligibility_guard_lua(3, "MAKE_PEACE")
-        assert "CIVIC_DIPLOMATIC_SERVICE" not in lua
+        assert "mcpAllianceMissingCivics" not in lua
         assert "GetDiplomaticStateIndex" not in lua
 
     def test_alliance_guard_does_not_mention_peace_conditions(self):
@@ -97,19 +97,22 @@ class TestBuildersReuseGuard:
     engine path stay in lockstep."""
 
     def test_propose_peace_uses_peace_guard(self):
-        lua = build_propose_peace(3)
+        lua = build_propose_peace(3, [], [])
         # The guard's bail strings appear exactly once (no duplicate inline copy).
         assert lua.count("ERR:NOT_AT_WAR") == 1
         assert lua.count("ERR:CANNOT_MAKE_PEACE") == 1
         assert "CanMakePeaceWith(target)" in lua
-        # And it still sends the deal via MAKE_PEACE.
-        assert 'RequestSession(me, target, "MAKE_PEACE")' in lua
+        # And it sends a deal holding the peace agreement.
+        assert "SetSubType(DealAgreementTypes.MAKE_PEACE)" in lua
 
     def test_form_alliance_uses_alliance_guard(self):
-        lua = build_form_alliance(3, "MILITARY")
+        lua = build_form_alliance(3, "MILITARY", [], [])
         assert lua.count("ERR:NOT_FRIENDS") == 1
         assert lua.count("ERR:NO_CIVIC") == 1
-        assert lua.count("CIVIC_DIPLOMATIC_SERVICE") == 1
+        assert lua.count("ERR:TARGET_NO_CIVIC") == 1
+        # The civics come from the game data, for both sides.
+        assert "action.InitiatorPrereqCivic" in lua
+        assert "action.TargetPrereqCivic" in lua
         # And it still adds the ALLIANCE agreement item with a value type.
         assert "SetSubType(DealAgreementTypes.ALLIANCE)" in lua
         assert "ai:SetValueType(aRow.Index)" in lua
@@ -566,6 +569,44 @@ class TestExecuteCommandsPeaceAllianceRouting:
         forwarded = json.loads(executed[0])
         assert forwarded[0]["action"] == "form_alliance"
         assert forwarded[0]["params"]["alliance_type"] == "CULTURAL"
+
+    def test_trade_items_reach_the_engine_for_an_ai_civ(self, monkeypatch):
+        """Peace and alliance proposals to a built-in AI civ keep their trade
+        items (they were stripped before)."""
+        ctx, _ = _make_ctx()
+        mailed, executed = _patch(monkeypatch)
+        cmds = [
+            {"action": "propose_peace",
+             "params": {"other_player_id": 2, "offer_gold": 100}},
+            {"action": "form_alliance",
+             "params": {"other_player_id": 2, "alliance_type": "MILITARY",
+                        "request_gold_per_turn": 3}},
+        ]
+
+        asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
+
+        assert mailed == []
+        peace, alliance = json.loads(executed[0])
+        assert peace["params"] == {
+            "other_player_id": 2,
+            "offer_items": [{"type": "GOLD", "amount": 100, "duration": 0}],
+            "request_items": [],
+        }
+        assert alliance["params"]["alliance_type"] == "MILITARY"
+        assert alliance["params"]["request_items"] == [
+            {"type": "GOLD", "amount": 3, "duration": 30}
+        ]
+
+    def test_peace_does_not_take_offer_peace_param(self, monkeypatch):
+        ctx, _ = _make_ctx()
+        mailed, executed = _patch(monkeypatch)
+        cmds = [{"action": "propose_peace",
+                 "params": {"other_player_id": 2, "offer_alliance": "MILITARY"}}]
+
+        result = asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
+
+        assert mailed == [] and executed == []
+        assert "not params" in result
 
     def test_propose_trade_managed_still_routes_to_mailbox(self, monkeypatch):
         """Regression: the existing propose_trade managed branch is unchanged."""

@@ -1,7 +1,8 @@
 """Deals proposed to an AI-answered civ (propose_deal.lua, then
-deal_answer.lua polled until the answer event has come): enacted only when
-the AI's answer (Events.DiplomacyIncomingDeal) is ACCEPTED. A counter-offer
-(ADJUSTED) is reported with a propose_trade command for its terms."""
+deal_answer.lua polled until the AI's MAKE_DEAL statement has come): enacted
+only when the answer is ACCEPTED, or ADJUSTED to the terms we sent. Any other
+ADJUSTED reply is a counter-offer, reported with the command (propose_trade,
+propose_peace or form_alliance) that proposes its terms."""
 
 import asyncio
 import json
@@ -10,9 +11,13 @@ import types
 from civ_mcp.command_executor import sanitize_params
 from civ_mcp.game_state import GameState
 from civ_mcp.lua.diplomacy import (
-    alliance_formed_check_lua,
+    PEACE_COMMAND,
+    TRADE_COMMAND,
+    alliance_command,
+    build_alliance_check,
     build_deal_answer_query,
     build_form_alliance,
+    build_propose_peace,
     build_propose_trade,
     format_deal_answer,
 )
@@ -20,17 +25,18 @@ from civ_mcp.lua.diplomacy import (
 GOLD_5 = [{"type": "GOLD", "amount": 5, "duration": 0}]
 
 
-def _answer_lua(final=False, after=""):
-    return build_deal_answer_query(3, final, after)
+def _answer_lua(final=False):
+    return build_deal_answer_query(3, final)
 
 
 class TestProposeDealLua:
     def test_templates_are_filled(self):
         for lua in (
             build_propose_trade(3, GOLD_5, []),
-            build_form_alliance(3, "MILITARY"),
+            build_form_alliance(3, "MILITARY", [], []),
+            build_propose_peace(3, [], GOLD_5),
             _answer_lua(),
-            _answer_lua(True, alliance_formed_check_lua("MILITARY")),
+            _answer_lua(True),
         ):
             rest = lua.replace("__MCP_dealStatement", "").replace("__MCP_dealSent", "")
             assert "__MCP_" not in rest
@@ -50,20 +56,40 @@ class TestProposeDealLua:
         assert "if answer == nil and not true then" in _answer_lua(True)
 
     def test_only_an_agreed_answer_is_enacted(self):
-        lua = _answer_lua(True, alliance_formed_check_lua("MILITARY"))
+        lua = _answer_lua(True)
         assert lua.count("SendWorkingDeal(DealProposalAction.ACCEPTED") == 1
         assert "local enact = answer == DealProposalAction.ACCEPTED" in lua
         # ADJUSTED is enacted only with the terms we sent.
         assert "mcpDealSignature(reply) == sent" in lua
-        guard = lua.index("if enact then")
+        guard = lua.rindex("if enact then")
         assert guard < lua.index("SendWorkingDeal(DealProposalAction.ACCEPTED")
-        assert lua.rindex("if enact then") < lua.index('print("ALLIANCE_FORMED|"')
+
+    def test_empty_reply_to_an_enacted_deal_shows_the_sent_deal(self):
+        lua = _answer_lua(True)
+        fallback = lua.index("shown = DealManager.GetWorkingDeal(DealDirection.OUTGOING")
+        assert lua.index("if enact and (reply == nil or reply:GetItemCount() == 0)") < fallback
+        assert fallback < lua.index("for item in shown:Items()")
 
     def test_send_records_the_terms_it_sends(self):
         lua = build_propose_trade(3, GOLD_5, [])
         record = lua.index("__MCP_dealSent[tostring(target)")
         assert lua.index("AddItemOfType") < record
         assert record < lua.index("SendWorkingDeal(DealProposalAction.PROPOSED")
+
+
+class TestPeaceAndAllianceCarryTradeItems:
+    def test_peace_is_a_deal_with_a_locked_peace_item(self):
+        lua = build_propose_peace(3, GOLD_5, [])
+        peace = lua.index("SetSubType(DealAgreementTypes.MAKE_PEACE)")
+        assert "pi:SetLocked(true)" in lua
+        assert peace < lua.index("AddItemOfType(DealItemTypes.GOLD, me)")
+        assert 'RequestSession(me, target, "MAKE_DEAL")' in lua
+        assert '"MAKE_PEACE")' not in lua  # no MAKE_PEACE session
+
+    def test_alliance_carries_trade_items(self):
+        lua = build_form_alliance(3, "MILITARY", [], GOLD_5)
+        assert "SetSubType(DealAgreementTypes.ALLIANCE)" in lua
+        assert "AddItemOfType(DealItemTypes.GOLD, target)" in lua
 
 
 class _ScriptedConn:
@@ -84,7 +110,7 @@ def _propose(outputs, polls=3):
         DEAL_ANSWER_POLLS=polls,
         DEAL_ANSWER_POLL_INTERVAL=0,
     )
-    result = asyncio.run(GameState._propose_deal(gs, "send", 3, "trade"))
+    result = asyncio.run(GameState._propose_deal(gs, "send", 3, TRADE_COMMAND))
     return result, gs.conn.scripts
 
 
@@ -113,6 +139,43 @@ class TestProposeDealPolling:
         assert len(scripts) == 1
 
 
+def _form_alliance(outputs):
+    gs = types.SimpleNamespace(
+        conn=_ScriptedConn(outputs),
+        DEAL_ANSWER_POLLS=3,
+        DEAL_ANSWER_POLL_INTERVAL=0,
+        _cleanup_diplo_screen=lambda: asyncio.sleep(0),
+    )
+    gs._propose_deal = lambda *a: GameState._propose_deal(gs, *a)
+    return asyncio.run(GameState.form_alliance(gs, 1, "RESEARCH"))
+
+
+class TestAllianceCheck:
+    """The alliance shows on a later frame than the accept (live T126)."""
+
+    ACCEPTED = ["DEAL_ANSWER|ACCEPTED|2|1|Maya"]
+
+    def test_polled_until_formed(self):
+        result = _form_alliance(
+            [["DEAL_SENT"], self.ACCEPTED,
+             ["ALLIANCE_NOT_FORMED|diplomatic state 1"],
+             ["ALLIANCE_FORMED|ALLIANCE_RESEARCH"]]
+        )
+        assert result.endswith("Alliance formed: ALLIANCE_RESEARCH.")
+
+    def test_never_formed_is_reported(self):
+        not_formed = ["ALLIANCE_NOT_FORMED|diplomatic state 1"]
+        result = _form_alliance(
+            [["DEAL_SENT"], self.ACCEPTED, not_formed, not_formed, not_formed]
+        )
+        assert "does not show as formed" in result
+
+    def test_check_script(self):
+        lua = build_alliance_check(1)
+        assert "local target = 1" in lua
+        assert "GetDiplomaticStateIndex(me)" in lua
+
+
 def _answer(action, items, extra=()):
     return (
         [f"DEAL_ANSWER|{action}|1|3|Brazil"]
@@ -122,8 +185,12 @@ def _answer(action, items, extra=()):
     )
 
 
-# The live T85 counter-offer: we asked 3 Horses for our Diamonds; Brazil
-# wanted Diamonds + Open Borders for gold.
+def _command_in(result):
+    return json.loads(result.split("propose them: ", 1)[1].splitlines()[0])
+
+
+# The live T85 counter-offer to "Diamonds for 3 gold/turn": Brazil wanted
+# Diamonds + Open Borders for 8 gold + 7 gold/turn.
 BRAZIL_COUNTER = [
     "1|RESOURCES|RESOURCE_DIAMONDS|10|1|30|RESOURCE_DIAMONDS (30 turns) from P1",
     "1|AGREEMENTS|OPEN_BORDERS|-1|0|30|OPEN_BORDERS (30 turns) from P1",
@@ -134,16 +201,16 @@ BRAZIL_COUNTER = [
 
 class TestFormatDealAnswer:
     def test_accepted_lists_the_terms(self):
-        result = format_deal_answer(_answer("ACCEPTED", BRAZIL_COUNTER), "trade")
+        result = format_deal_answer(_answer("ACCEPTED", BRAZIL_COUNTER), TRADE_COMMAND)
         assert result.startswith("ACCEPTED|Brazil accepted the trade.")
         assert "You give: RESOURCE_DIAMONDS (30 turns) from P1" in result
         assert "Brazil gives: 8 gold from P3, 7 gold/turn from P3" in result
 
     def test_counter_offer_is_not_accepted_and_can_be_proposed_back(self):
-        result = format_deal_answer(_answer("ADJUSTED", BRAZIL_COUNTER), "trade")
+        result = format_deal_answer(_answer("ADJUSTED", BRAZIL_COUNTER), TRADE_COMMAND)
         assert result.startswith("COUNTER_OFFER|")
         assert "Nothing was traded" in result
-        command = json.loads(result.split("propose them: ", 1)[1].splitlines()[0])
+        command = _command_in(result)
         assert command == {
             "action": "propose_trade",
             "params": {
@@ -162,40 +229,50 @@ class TestFormatDealAnswer:
             "3|RESOURCES|RESOURCE_HORSES|2|6|0|6 RESOURCE_HORSES from P3",
             "1|CITIES||5|0|0|city from P1",
         ]
-        result = format_deal_answer(_answer("ADJUSTED", items), "trade")
+        result = format_deal_answer(_answer("ADJUSTED", items), TRADE_COMMAND)
         assert '"request_resources": "RESOURCE_HORSES:6"' in result
         assert "propose_trade cannot include: city from P1." in result
 
-    def test_alliance_counter_offer_has_no_command(self):
-        result = format_deal_answer(
-            _answer("ADJUSTED", ["3|GOLD||-1|50|0|50 gold from P3"]), "MILITARY alliance"
-        )
-        assert "counter-offered" in result
-        assert "propose_trade" not in result
+    def test_alliance_counter_offer_is_a_form_alliance_command(self):
+        items = [
+            "1|AGREEMENTS|ALLIANCE|3|0|30|ALLIANCE (30 turns) from P1",
+            "3|AGREEMENTS|ALLIANCE|3|0|30|ALLIANCE (30 turns) from P3",
+            "1|GOLD||-1|50|0|50 gold from P1",
+        ]
+        result = format_deal_answer(_answer("ADJUSTED", items), alliance_command("military"))
+        assert "MILITARY alliance" in result
+        assert _command_in(result) == {
+            "action": "form_alliance",
+            "params": {"other_player_id": 3, "alliance_type": "MILITARY", "offer_gold": 50},
+        }
 
-    def test_alliance_formed(self):
-        lines = _answer(
-            "ACCEPTED",
-            ["1|AGREEMENTS|ALLIANCE|3|0|30|ALLIANCE (30 turns) from P1"],
-            ["ALLIANCE_FORMED|ALLIANCE_MILITARY"],
-        )
-        result = format_deal_answer(lines, "MILITARY alliance")
-        assert "Alliance formed: ALLIANCE_MILITARY." in result
+    def test_peace_counter_offer_is_a_propose_peace_command(self):
+        items = [
+            "1|AGREEMENTS|MAKE_PEACE|-1|0|0|MAKE_PEACE from P1",
+            "3|AGREEMENTS|MAKE_PEACE|-1|0|0|MAKE_PEACE from P3",
+            "1|GOLD||-1|5|30|5 gold/turn from P1",
+        ]
+        result = format_deal_answer(_answer("ADJUSTED", items), PEACE_COMMAND)
+        assert "cannot include" not in result
+        assert _command_in(result) == {
+            "action": "propose_peace",
+            "params": {"other_player_id": 3, "offer_gold_per_turn": 5},
+        }
 
     def test_adjusted_to_our_own_terms_is_accepted(self):
-        result = format_deal_answer(_answer("AGREED", BRAZIL_COUNTER), "trade")
+        result = format_deal_answer(_answer("AGREED", BRAZIL_COUNTER), TRADE_COMMAND)
         assert result.startswith("ACCEPTED|Brazil accepted the trade.")
 
     def test_rejected(self):
-        result = format_deal_answer(_answer("REJECTED", []), "trade")
-        assert result == "REJECTED|Brazil rejected the trade (REJECTED)."
+        result = format_deal_answer(_answer("REJECTED", []), PEACE_COMMAND)
+        assert result == "REJECTED|Brazil rejected the peace (REJECTED)."
 
     def test_no_answer_is_never_accepted(self):
-        result = format_deal_answer(_answer("NONE", BRAZIL_COUNTER), "trade")
+        result = format_deal_answer(_answer("NONE", BRAZIL_COUNTER), TRADE_COMMAND)
         assert result.startswith("NO_ANSWER|")
 
     def test_error_line(self):
         assert (
-            format_deal_answer(["ERR:AT_WAR|Cannot trade while at war"], "trade")
+            format_deal_answer(["ERR:AT_WAR|Cannot trade while at war"], TRADE_COMMAND)
             == "Error: AT_WAR|Cannot trade while at war"
         )

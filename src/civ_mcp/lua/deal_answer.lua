@@ -18,11 +18,14 @@
 --   DEAL_ANSWER|<answer>|<me>|<target>|<target civ name>
 --     <answer> is the DealProposalAction name, NONE when no answer came, or
 --     AGREED for an ADJUSTED reply with our terms
+--   DEAL_TERMS|SENT                       the deal is enacted but the AI's
+--                                         reply was empty: the items below are
+--                                         the deal we sent
 --   DEAL_ITEM|<giver>|<item type>|<name>|<value>|<amount>|<duration>|<text>
 --     one per item of the AI's reply; <name> is the resource type or the
 --     agreement type, <value> the item's value type
---   then the output of the caller's after-accept snippet (only when the deal
---   was enacted), and the sentinel.
+--   then the sentinel. The effects of an enacted deal (peace, an alliance)
+--   show on a later frame, so callers check them on a later round trip.
 
 __MCP_DEAL_VALIDITY_HELPER__
 
@@ -62,8 +65,16 @@ end
 
 local name = Locale.Lookup(PlayerConfigurations[target]:GetCivilizationShortDescription())
 print("DEAL_ANSWER|" .. answerName .. "|" .. me .. "|" .. target .. "|" .. name)
-if reply then
-    for item in reply:Items() do
+-- The terms to report. An AI accepting a deal as proposed may send an empty
+-- reply (live T95, a peace deal): then the terms are the deal we sent, which
+-- the OUTGOING working deal still holds.
+local shown = reply
+if enact and (reply == nil or reply:GetItemCount() == 0) then
+    shown = DealManager.GetWorkingDeal(DealDirection.OUTGOING, me, target)
+    print("DEAL_TERMS|SENT")
+end
+if shown then
+    for item in shown:Items() do
         local iType = item:GetType()
         local itemName = ""
         if iType == DealItemTypes.RESOURCES then
@@ -88,7 +99,4 @@ if enact then
     DealManager.SendWorkingDeal(DealProposalAction.ACCEPTED, me, target)
 end
 __MCP_CLOSE_SESSION__
-if enact then
-    __MCP_AFTER_ACCEPT__
-end
 print("__MCP_SENTINEL_TAG__")
