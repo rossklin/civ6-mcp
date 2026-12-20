@@ -3478,18 +3478,6 @@ async def get_trade_destinations(ctx: Context, unit_id: int) -> str:
 # Utility tools
 # ---------------------------------------------------------------------------
 
-
-@seat_tool(serialized=True)
-async def dismiss_popup(ctx: Context) -> str:
-    """Dismiss any blocking popup in the game UI.
-
-    Call this if you suspect a popup (e.g. historic moment, boost notification)
-    is blocking interaction.
-    """
-    gs = _get_game(ctx)
-    return await _logged(ctx, "dismiss_popup", {}, gs.dismiss_popup)
-
-
 @mcp.tool(annotations={"destructiveHint": True})
 async def run_lua(ctx: Context, code: str, context: str = "gamecore") -> str:
     """Run arbitrary Lua code in the game. Advanced escape hatch — prefer built-in tools.
