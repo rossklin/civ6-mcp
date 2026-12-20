@@ -445,7 +445,7 @@ for _, c in Players[me]:GetCities():Members() do
     if shown then describeCity(c, nm) end
 end
 
-if ONLY_IDS == nil then print("City distance matrix") end
+if ONLY_IDS == nil and #cityCoords > 1 then print("City distance matrix") end
 for i = 1, #cityCoords do for j = i + 1, #cityCoords do
     if cityCoords[i].shown or cityCoords[j].shown then
         local d = Map.GetPlotDistance(cityCoords[i].x, cityCoords[i].y, cityCoords[j].x, cityCoords[j].y)

@@ -468,7 +468,8 @@ def narrate_strategic_map(data: lq.StrategicMapData) -> str:
     lines = ["=== STRATEGIC MAP ===", ""]
 
     # Fog boundaries
-    lines.append("FOG BOUNDARIES (distance to unexplored, -1 = fully explored):")
+    if (data.fog_boundaries):
+        lines.append("FOG BOUNDARIES (distance to unexplored, -1 = fully explored):")
     for fb in data.fog_boundaries:
         dir_strs = []
         explore_dirs = []
