@@ -7,6 +7,36 @@
 -- of readable problems: each item that fails item:IsValid() (e.g. a resource
 -- the giver no longer has), or the validation result when no single item is
 -- to blame.
+--
+-- Also defines mcpEnumName and mcpDealItemText, used to describe deal items,
+-- and mcpDealSignature, used to compare two deals' terms.
+
+-- The name of an engine enum member (DealProposalAction, DealAgreementTypes, ...).
+local function mcpEnumName(enum, value)
+    for k, v in pairs(enum) do
+        if v == value then return k end
+    end
+    return tostring(value)
+end
+
+-- The terms of a deal as one string, the same for the same items in any
+-- order: each item's giver, type, subtype, value type, amount and duration.
+-- Used to tell whether the AI's adjusted deal is the deal we proposed.
+local function mcpDealSignature(deal)
+    local keys = {}
+    if deal then
+        for item in deal:Items() do
+            table.insert(keys, table.concat({
+                tostring(item:GetFromPlayerID()), tostring(item:GetType()),
+                tostring(item:GetSubType()), tostring(item:GetValueType()),
+                tostring(item:GetAmount()), tostring(item:GetDuration()),
+            }, ","))
+        end
+    end
+    table.sort(keys)
+    return table.concat(keys, ";")
+end
+
 local function mcpDealItemText(item)
     local from = "P" .. tostring(item:GetFromPlayerID())
     local iType = item:GetType()
@@ -27,7 +57,9 @@ local function mcpDealItemText(item)
     elseif iType == DealItemTypes.FAVOR then
         return amount .. " diplomatic favor from " .. from
     elseif iType == DealItemTypes.AGREEMENTS then
-        return "agreement (subtype " .. tostring(item:GetSubType()) .. ") from " .. from
+        local text = mcpEnumName(DealAgreementTypes, item:GetSubType())
+        if duration > 0 then text = text .. " (" .. duration .. " turns)" end
+        return text .. " from " .. from
     elseif iType == DealItemTypes.CITIES then
         return "city from " .. from
     elseif iType == DealItemTypes.GREATWORK then

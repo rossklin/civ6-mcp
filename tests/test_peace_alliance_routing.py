@@ -112,7 +112,7 @@ class TestBuildersReuseGuard:
         assert lua.count("CIVIC_DIPLOMATIC_SERVICE") == 1
         # And it still adds the ALLIANCE agreement item with a value type.
         assert "SetSubType(DealAgreementTypes.ALLIANCE)" in lua
-        assert "SetValueType(type_idx)" in lua
+        assert "ai:SetValueType(aRow.Index)" in lua
         assert 'GameInfo.Alliances["ALLIANCE_MILITARY"]' in lua
 
 

@@ -1039,94 +1039,189 @@ def build_propose_trade(
     request_items: items we want from them.
     Each item dict: {type: GOLD|RESOURCE|FAVOR|AGREEMENT|CITY, amount: int, name: str, duration: int, subtype: str, city_id: int}
     """
-    offer_lua = " ".join(_lua_deal_item("me", item) for item in offer_items)
-    request_lua = " ".join(_lua_deal_item("target", item) for item in request_items)
+    items_lua = " ".join(
+        [_lua_deal_item("me", item) for item in offer_items]
+        + [_lua_deal_item("target", item) for item in request_items]
+    )
+    precheck = (
+        f'if not pDiplo:HasMet(target) then {_bail("ERR:NOT_MET|Have not met player " + str(other_player_id))} end '
+        f'if pDiplo:IsAtWarWith(target) then {_bail("ERR:AT_WAR|Cannot trade while at war")} end'
+    )
+    return _build_propose_deal(other_player_id, precheck, items_lua)
 
+
+def _build_propose_deal(other_player_id: int, precheck: str, items_lua: str) -> str:
+    """Lua (InGame) sending a deal to an AI-answered player, step 1 of 2
+    (propose_deal.lua): prints ``ERR:`` lines when nothing was sent, else
+    ``DEAL_SENT``. The session stays open: follow with
+    :func:`build_deal_answer_query` until it has the answer.
+
+    ``precheck`` bails with ``ERR:`` lines when the proposal is not allowed;
+    ``items_lua`` adds the items to ``deal``.
+    """
     # The engine would refuse an invalid deal without a word; tell the agent.
     invalid_gate = lua_deal_validity_gate(
         "DealManager.ClearWorkingDeal(DealDirection.OUTGOING, me, target) "
         'print("ERR:INVALID_DEAL|The game would not accept this deal: " '
         '.. table.concat(problems, "; "))'
     )
-    return f"""
-{lua_agreement_duration_helper()}
-{lua_deal_validity_helper()}
-local me = Game.GetLocalPlayer()
-local target = {other_player_id}
-local pDiplo = Players[me]:GetDiplomacy()
-if not pDiplo:HasMet(target) then {_bail("ERR:NOT_MET|Have not met player " + str(other_player_id))} end
-if pDiplo:IsAtWarWith(target) then {_bail("ERR:AT_WAR|Cannot trade while at war")} end
-local name = Locale.Lookup(PlayerConfigurations[target]:GetCivilizationShortDescription())
--- Always clear: the working deal persists across calls, and a leftover deal would
--- stack its items underneath ours and silently double the amounts actually traded.
-DealManager.ClearWorkingDeal(DealDirection.OUTGOING, me, target)
-local deal = DealManager.GetWorkingDeal(DealDirection.OUTGOING, me, target)
-if not deal then {_bail("ERR:NO_DEAL_OBJECT|Failed to get working deal")} end
-{offer_lua}
-{request_lua}
-{invalid_gate}
-DiplomacyManager.RequestSession(me, target, "MAKE_DEAL")
-DealManager.SendWorkingDeal(DealProposalAction.PROPOSED, me, target)
-local sid = DiplomacyManager.FindOpenSessionID(me, target)
-local result = "PROPOSED"
-local termsStr = ""
-if sid and sid >= 0 then
-    local ok, respDeal = pcall(function()
-        return DealManager.GetWorkingDeal(DealDirection.INCOMING, me, target)
-    end)
-    if ok and respDeal and respDeal:GetItemCount() and respDeal:GetItemCount() > 0 then
-        DealManager.SendWorkingDeal(DealProposalAction.ACCEPTED, me, target)
-        result = "ACCEPTED"
-        -- Report the actual deal terms (AI may have counter-offered different terms)
-        local weGive = {{}}
-        local theyGive = {{}}
-        for item in respDeal:Items() do
-            local fromID = item:GetFromPlayerID()
-            local iType = item:GetType()
-            local subType = item:GetSubType() or -1
-            local amount = item:GetAmount() or 0
-            local duration = item:GetDuration() or 0
-            local desc = "Unknown"
-            if iType == DealItemTypes.GOLD then
-                if duration > 0 then desc = amount .. " gold/turn (" .. duration .. " turns)"
-                else desc = amount .. " gold" end
-            elseif iType == DealItemTypes.AGREEMENTS then
-                if subType == DealAgreementTypes.OPEN_BORDERS then desc = "Open Borders"
-                elseif subType == DealAgreementTypes.JOINT_WAR then
-                    local tName = ""
-                    local vt = item:GetValueType() or -1
-                    if vt >= 0 and Players[vt] then
-                        tName = Locale.Lookup(PlayerConfigurations[vt]:GetCivilizationShortDescription())
-                    end
-                    if tName == "" then tName = "Player " .. tostring(vt) end
-                    desc = "Joint War vs " .. tName
-                else desc = "Agreement" end
-            elseif iType == DealItemTypes.RESOURCES then
-                local res = GameInfo.Resources[item:GetValueType() or -1]
-                local rName = res and Locale.Lookup(res.Name) or "Resource"
-                if duration > 0 then desc = amount .. "x " .. rName .. " (" .. duration .. "t)"
-                else desc = amount .. "x " .. rName end
-            elseif iType == DealItemTypes.FAVOR then
-                desc = amount .. " Diplomatic Favor"
-            elseif iType == DealItemTypes.CITIES then
-                desc = "City"
-            end
-            if fromID == me then table.insert(weGive, desc)
-            else table.insert(theyGive, desc) end
-        end
-        if #weGive > 0 or #theyGive > 0 then
-            termsStr = "\\nActual deal terms:"
-            if #weGive > 0 then termsStr = termsStr .. "\\n  We give: " .. table.concat(weGive, ", ") end
-            if #theyGive > 0 then termsStr = termsStr .. "\\n  They give: " .. table.concat(theyGive, ", ") end
-        end
-    else
-        result = "REJECTED"
-    end
-    {_lua_close_diplo_session()}
-end
-print("OK:" .. result .. "|Trade " .. result:lower() .. " with " .. name .. termsStr)
-print("{SENTINEL}")
-"""
+    return (
+        load_lua_template("propose_deal.lua")
+        .replace("__MCP_AGREEMENT_DURATION_HELPER__", lua_agreement_duration_helper())
+        .replace("__MCP_DEAL_VALIDITY_HELPER__", lua_deal_validity_helper())
+        .replace("__MCP_TARGET__", str(int(other_player_id)))
+        .replace("__MCP_PRECHECK__", precheck)
+        .replace("__MCP_ITEMS__", items_lua)
+        .replace("__MCP_VALIDITY_GATE__", invalid_gate)
+        .replace("__MCP_CLOSE_SESSION__", _lua_close_diplo_session())
+        .replace("__MCP_SENTINEL_TAG__", SENTINEL)
+    )
+
+
+def build_deal_answer_query(
+    other_player_id: int, final: bool, after_accept: str = ""
+) -> str:
+    """Lua (InGame), step 2 of a deal proposal (deal_answer.lua): read the
+    AI's answer recorded since :func:`_build_propose_deal`, enact the deal if
+    it was ACCEPTED, and close the session. Prints ``DEAL_WAITING`` (and
+    leaves the session open) while no answer has come, unless ``final``.
+    Read the output with :func:`format_deal_answer`.
+
+    ``after_accept`` runs after an accepted deal is enacted (e.g.
+    :func:`alliance_formed_check_lua`).
+    """
+    return (
+        load_lua_template("deal_answer.lua")
+        .replace("__MCP_DEAL_VALIDITY_HELPER__", lua_deal_validity_helper())
+        .replace("__MCP_TARGET__", str(int(other_player_id)))
+        .replace("__MCP_FINAL__", "true" if final else "false")
+        .replace("__MCP_CLOSE_SESSION__", _lua_close_diplo_session())
+        .replace("__MCP_AFTER_ACCEPT__", after_accept)
+        .replace("__MCP_SENTINEL_TAG__", SENTINEL)
+    )
+
+
+def _counter_offer_command(
+    target: int, items: list[tuple[str, int, str, str, int, int, int]], me: int
+) -> tuple[dict | None, list[str]]:
+    """The propose_trade command that proposes ``items`` (the AI's reply), and
+    the texts of the items propose_trade cannot express.
+
+    ``items`` are ``(text, giver, item_type, name, value, amount, duration)``.
+    """
+    params: dict = {"other_player_id": target}
+    resources: dict[str, list[str]] = {"offer": [], "request": []}
+    left_out: list[str] = []
+    for text, giver, item_type, name, value, amount, duration in items:
+        side = "offer" if giver == me else "request"
+        if item_type == "GOLD":
+            key = f"{side}_gold_per_turn" if duration > 0 else f"{side}_gold"
+            params[key] = params.get(key, 0) + amount
+        elif item_type == "RESOURCES" and name:
+            resources[side].append(name if duration > 0 else f"{name}:{amount}")
+        elif item_type == "FAVOR":
+            params[f"{side}_favor"] = params.get(f"{side}_favor", 0) + amount
+        elif item_type == "AGREEMENTS" and name == "OPEN_BORDERS":
+            params[f"{side}_open_borders"] = True
+        elif item_type == "AGREEMENTS" and name == "JOINT_WAR":
+            params["joint_war_target"] = value
+        else:
+            left_out.append(text)
+    for side, names in resources.items():
+        if names:
+            params[f"{side}_resources"] = ",".join(names)
+    if len(params) == 1:
+        return None, left_out
+    return {"action": "propose_trade", "params": params}, left_out
+
+
+def format_deal_answer(lines: list[str], what: str) -> str:
+    """The agent's result for a deal proposal: the output of the
+    :func:`_build_propose_deal` script when it sent nothing (``ERR:`` lines),
+    else of the final :func:`build_deal_answer_query`.
+
+    ``what`` names the proposal ("trade", "MILITARY alliance"). An answer
+    other than ACCEPTED leaves nothing traded; a counter-offer (ADJUSTED) is
+    reported with a propose_trade command that proposes its terms.
+    """
+    import json
+
+    answer = civ = ""
+    me = target = -1
+    items: list[tuple[str, int, str, str, int, int, int]] = []
+    after: list[str] = []
+    for line in lines:
+        if line.startswith("ERR:"):
+            return f"Error: {line[4:]}"
+        parts = line.split("|")
+        if parts[0] == "DEAL_ANSWER" and len(parts) >= 5:
+            answer, civ = parts[1], "|".join(parts[4:])
+            me, target = int(float(parts[2])), int(float(parts[3]))
+        elif parts[0] == "DEAL_ITEM" and len(parts) >= 8:
+            items.append(
+                (
+                    "|".join(parts[7:]),
+                    int(float(parts[1])),
+                    parts[2],
+                    parts[3],
+                    int(float(parts[4])),
+                    int(float(parts[5])),
+                    int(float(parts[6])),
+                )
+            )
+        elif parts[0] in ("ALLIANCE_FORMED", "ALLIANCE_NOT_FORMED"):
+            after.append(line)
+    if not answer:
+        log.warning("Deal proposal gave no answer line: %s", lines)
+        return "Error: the proposal gave no result: " + " ".join(lines)
+
+    def terms(prefix: str) -> str:
+        give = [t for t, giver, *_ in items if giver == me]
+        get = [t for t, giver, *_ in items if giver != me]
+        return (
+            f"\n  {prefix} give: {', '.join(give) or 'nothing'}"
+            f"\n  {civ} gives: {', '.join(get) or 'nothing'}"
+        )
+
+    # AGREED: the AI answered ADJUSTED with our own terms (deal_answer.lua).
+    if answer in ("ACCEPTED", "AGREED"):
+        result = f"ACCEPTED|{civ} accepted the {what}.{terms('You')}"
+        for line in after:
+            if line.startswith("ALLIANCE_FORMED|"):
+                result += f"\nAlliance formed: {line.split('|', 1)[1]}."
+            else:
+                log.warning("Alliance accepted but not formed: %s", line)
+                result += (
+                    "\nThe alliance does not show as formed "
+                    f"({line.split('|', 1)[1]})."
+                )
+        return result
+    if answer == "ADJUSTED":
+        result = (
+            f"COUNTER_OFFER|{civ} did not accept the {what} as proposed and "
+            f"counter-offered. Nothing was traded.{terms('You would')}"
+        )
+        if what != "trade":
+            return result + (
+                "\nThese terms cannot be proposed back through the tools."
+            )
+        command, left_out = _counter_offer_command(target, items, me)
+        if command is not None:
+            result += (
+                "\nTo accept these terms, propose them: " + json.dumps(command)
+            )
+        if left_out:
+            result += (
+                "\npropose_trade cannot include: " + ", ".join(left_out) + "."
+            )
+        return result
+    if answer == "NONE":
+        log.warning("No answer to a deal proposal was caught: %s", lines)
+        return (
+            f"NO_ANSWER|{civ} gave no answer the server could read. Nothing "
+            "was accepted."
+        )
+    return f"REJECTED|{civ} rejected the {what} ({answer})."
 
 def _eligibility_guard_lua(other_player_id: int, kind: str) -> str:
     """Lua guard that bails with ``ERR:...`` if a peace/alliance proposal is invalid.
@@ -1184,60 +1279,31 @@ def build_form_alliance(other_player_id: int, alliance_type: str) -> str:
 
     alliance_type: MILITARY, RESEARCH, CULTURAL, ECONOMIC, RELIGIOUS
     """
-    alliance_key = f"ALLIANCE_{alliance_type.upper()}"
-    return f"""
-local me = Game.GetLocalPlayer()
-local target = {other_player_id}
-local allianceRow = GameInfo.Alliances["{alliance_key}"]
-local type_idx = allianceRow and allianceRow.Index or 0
-local pDiplo = Players[me]:GetDiplomacy()
-{_eligibility_guard_lua(other_player_id, "ALLIANCE")}
-local name = Locale.Lookup(PlayerConfigurations[target]:GetCivilizationShortDescription())
--- Always clear — see the note in build_propose_trade. A leftover working deal
--- would attach its items to the alliance proposal.
-DealManager.ClearWorkingDeal(DealDirection.OUTGOING, me, target)
-local deal = DealManager.GetWorkingDeal(DealDirection.OUTGOING, me, target)
-if not deal then {_bail("ERR:NO_DEAL_OBJECT|Failed to get working deal")} end
-do local ai_item = deal:AddItemOfType(DealItemTypes.AGREEMENTS, me)
-if ai_item then ai_item:SetSubType(DealAgreementTypes.ALLIANCE) pcall(function() ai_item:SetValueType(type_idx) end) end end
-DiplomacyManager.RequestSession(me, target, "MAKE_DEAL")
-DealManager.SendWorkingDeal(DealProposalAction.PROPOSED, me, target)
-local sid = DiplomacyManager.FindOpenSessionID(me, target)
-local result = "PROPOSED"
-if sid and sid >= 0 then
-    local ok, respDeal = pcall(function()
-        return DealManager.GetWorkingDeal(DealDirection.INCOMING, me, target)
-    end)
-    if ok and respDeal then
-        local itemCount = 0
-        pcall(function() itemCount = respDeal:GetItemCount() or 0 end)
-        if itemCount > 0 then
-            DealManager.SendWorkingDeal(DealProposalAction.ACCEPTED, me, target)
-            result = "ACCEPTED"
-        else
-            result = "REJECTED"
-        end
-    else
-        result = "REJECTED"
-    end
-    {_lua_close_diplo_session()}
-end
-local postState = Players[target]:GetDiplomaticAI():GetDiplomaticStateIndex(me)
-if postState == 0 then
-    local aNames = {{"RESEARCH","CULTURAL","ECONOMIC","MILITARY","RELIGIOUS"}}
-    local typeName = "{alliance_type}"
-    local ok3, aType = pcall(function() return pDiplo:GetAllianceType(target) end)
-    if ok3 and aType and aType >= 0 then typeName = aNames[aType+1] or typeName end
-    print("OK:ACCEPTED|" .. typeName .. " alliance formed with " .. name)
-else
-    if result == "REJECTED" then
-        print("OK:REJECTED|" .. name .. " rejected the " .. "{alliance_type}" .. " alliance proposal")
-    else
-        print("OK:FAILED|Alliance proposal sent but status unclear (state=" .. tostring(postState) .. ")")
-    end
-end
-print("{SENTINEL}")
-"""
+    item = {
+        "type": "AGREEMENT",
+        "subtype": "ALLIANCE",
+        "alliance_type": alliance_type.upper(),
+    }
+    return _build_propose_deal(
+        other_player_id,
+        _eligibility_guard_lua(other_player_id, "ALLIANCE"),
+        _lua_deal_item("me", item),
+    )
+
+
+def alliance_formed_check_lua(alliance_type: str) -> str:
+    """After-accept snippet for :func:`build_deal_answer_query`: the alliance
+    is enacted with the deal; print whether it shows."""
+    return (
+        "local postState = Players[target]:GetDiplomaticAI():GetDiplomaticStateIndex(me) "
+        "if postState == 0 then "
+        "  local ok, aType = pcall(function() return pDiplo:GetAllianceType(target) end) "
+        "  local row = ok and aType and GameInfo.Alliances[aType] "
+        f'  print("ALLIANCE_FORMED|" .. (row and row.AllianceType or "ALLIANCE_{alliance_type.upper()}")) '
+        "else "
+        '  print("ALLIANCE_NOT_FORMED|diplomatic state " .. tostring(postState)) '
+        "end"
+    )
 
 
 def build_propose_peace(other_player_id: int) -> str:

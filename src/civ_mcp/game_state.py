@@ -1220,9 +1220,7 @@ class GameState:
         request_items: list[dict],
     ) -> str:
         lua = lq.build_propose_trade(other_player_id, offer_items, request_items)
-        lines = await self.conn.execute_write(lua)
-        lq.log_deal_warnings(lines)
-        result = _action_result(lines)
+        result = await self._propose_deal(lua, other_player_id, "trade")
         # Dismiss the diplomacy UI the trade session popped.  Same idiom as
         # send_diplomatic_action: the session events reach the view on later
         # frames, so the dismiss is a separate delayed round-trip through the
@@ -1384,8 +1382,47 @@ class GameState:
 
     async def form_alliance(self, other_player_id: int, alliance_type: str) -> str:
         lua = lq.build_form_alliance(other_player_id, alliance_type.upper())
-        lines = await self.conn.execute_write(lua)
-        return _action_result(lines)
+        result = await self._propose_deal(
+            lua,
+            other_player_id,
+            f"{alliance_type.upper()} alliance",
+            lq.alliance_formed_check_lua(alliance_type),
+        )
+        # The deal session may have popped the leader screen (see propose_trade).
+        asyncio.create_task(self._cleanup_diplo_screen())
+        return result
+
+    # The AI's answer to a proposed deal arrives on a later frame: poll for
+    # it this many times, this far apart, before giving up.
+    DEAL_ANSWER_POLLS = 12
+    DEAL_ANSWER_POLL_INTERVAL = 0.25
+
+    async def _propose_deal(
+        self, send_lua: str, other_player_id: int, what: str, after_accept: str = ""
+    ) -> str:
+        """Send a deal to an AI-answered player and act on its answer.
+
+        ``send_lua`` is a ``_build_propose_deal`` script. The answer comes
+        with an event after that script returns, so the answer script is
+        polled until it has one; the last poll closes the session whatever
+        happened, so no session outlives the command.
+        """
+        lines = await self.conn.execute_write(send_lua)
+        lq.log_deal_warnings(lines)
+        if "DEAL_SENT" not in lines:
+            return lq.format_deal_answer(lines, what)
+        for attempt in range(self.DEAL_ANSWER_POLLS):
+            await asyncio.sleep(self.DEAL_ANSWER_POLL_INTERVAL)
+            final = attempt == self.DEAL_ANSWER_POLLS - 1
+            lines = await self.conn.execute_write(
+                lq.build_deal_answer_query(other_player_id, final, after_accept)
+            )
+            if "DEAL_WAITING" not in lines:
+                break
+        for line in lines:
+            if line.startswith("DEAL_TRACE|"):
+                log.info("Deal statement from P%d: %s", other_player_id, line[11:])
+        return lq.format_deal_answer(lines, what)
 
     # ------------------------------------------------------------------
     # Policy methods (InGame context)

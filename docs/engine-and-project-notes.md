@@ -709,6 +709,18 @@ Read from the game's `DiplomacyDealView.lua` on 2026-11-28. Not live-verified.
 
 Open questions, to check in a game at a non-standard speed: whether `entry.Duration` is already scaled, what `GetDuration()` returns after `SetDuration(30)`, and how long an enacted deal really lasts.
 
+### How an AI answers a proposed deal
+
+Verified live at T85 on 2026-12-20 (Maya P1 proposing to Brazil P3, AI) with `run_lua` in InGame. Used by `lua/propose_deal.lua` and `lua/deal_answer.lua`.
+
+- `SendWorkingDeal(PROPOSED, me, target)` after `RequestSession(me, target, "MAKE_DEAL")` returns before the AI's answer is visible. Read in the same script, the INCOMING working deal still holds the reply to the *previous* proposal to that player.
+- The answer arrives on a later frame as `Events.DiplomacyStatement(from, to, kVariants)` with statement type `MAKE_DEAL`. `kVariants.DealAction` is the answer (a `DealProposalAction`); `RespondingToDealAction` was `PROPOSED`. The INCOMING deal is replaced with the AI's reply at the same time. `Events.DiplomacyIncomingDeal` did not fire for an AI answer.
+- Observed answers: "3 Horses for Diamonds" got subtype `AI_REFUSE_DEAL`, action REJECTED, and INCOMING was our deal unchanged. "Diamonds for 3 gold/turn" got subtype `POSITIVE`, action ADJUSTED, and INCOMING held the AI's terms (Diamonds + Open Borders for 8 gold + 7 gold/turn).
+- **An AI answers ADJUSTED, not ACCEPTED, to a deal it agrees to as is.** Proposing the AI's own counter-offer back got ADJUSTED with an item-for-item identical INCOMING deal. The native screen then shows Accept, and the human's click sends `SendWorkingDeal(ACCEPTED)`. So `deal_answer.lua` enacts an ADJUSTED reply whose terms (`mcpDealSignature`: giver, type, subtype, value, amount, duration, in any order) equal what was sent, and reports any other ADJUSTED reply as a counter-offer.
+- INCOMING survives the session closing. The old `build_propose_trade` read it in the same frame as the send and accepted it whenever it had items, so it enacted Brazil's counter-offer to the previous proposal (Diamonds for 3 gold/turn) as the answer to the Horses proposal.
+- `DealProposalAction` values: ACCEPTED=1, REJECTED=2, ADJUSTED=3, PROPOSED=4, DEMANDED=5, EQUALIZE=6, INSPECT=7, CLOSED=8, PENDING=9, EQUALIZE_FAILED=10, REJECTED_PERMANENT=12.
+- `DiplomacyManager.CloseSession` takes effect on a later frame: `FindOpenSessionID` still returned the session in the same script, and returned no value at all (not nil-safe for `tostring`) once it was closed.
+
 ### Reading enacted deals and agreement expiry
 
 Verified from InGame at T85 on 2026-11-30. Used by the "Agreements" and "Deals" lines in `diplomacy.lua`.
