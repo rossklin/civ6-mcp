@@ -63,6 +63,7 @@ from civ_mcp.lua.diplomacy import (
     RESPONSEABLE_DIPLO_ACTIONS,
     SESSION_STRING_TO_ACTION,
     build_trade_resources_check,
+    deal_invalid_reason,
     log_deal_warnings,
 )
 
@@ -889,6 +890,12 @@ def _drain_deal_answers(mailbox: DealMailbox, proposer_pid: int) -> list[str]:
                 f"P{proposal.to_player} accepted your trade proposal "
                 f"{proposal.proposal_id}; the deal is in effect."
             )
+        elif outcome == "invalid":
+            lines.append(
+                f"Your trade proposal {proposal.proposal_id} to "
+                f"P{proposal.to_player} could not go through and was "
+                f"cancelled: {proposal.invalid_reason}."
+            )
         else:
             lines.append(
                 f"P{proposal.to_player} declined your trade proposal "
@@ -905,6 +912,11 @@ async def _report_deal_answers_to_human(
         leader = await _leader_name(conn, proposal.to_player)
         if outcome == "accepted":
             text = f"{leader} accepted your trade proposal — the deal is in effect."
+        elif outcome == "invalid":
+            text = (
+                f"{leader} accepted your trade proposal, but it could not go "
+                f"through and was cancelled: {proposal.invalid_reason}."
+            )
         else:
             text = f"{leader} declined your trade proposal."
         await _push_chat(conn, proposal.to_player, cfg.human_id, text)
@@ -962,6 +974,26 @@ async def _handle_deal_notification_click(
         log_deal_warnings(inject_lines)
     except Exception:
         log.warning("Deal injection failed", exc_info=True)
+        return
+    reason = deal_invalid_reason(inject_lines)
+    if reason is not None:
+        # The deal changed since it was proposed (e.g. a resource was traded
+        # away): do not show it, close it and tell both sides.
+        mailbox.invalidate(proposal_id, reason)
+        try:
+            leader = await _leader_name(conn, agent_pid)
+            await _push_chat(
+                conn,
+                agent_pid,
+                human_pid,
+                f"{leader}'s trade proposal can no longer go through and was "
+                f"cancelled: {reason}.",
+            )
+        except Exception:
+            log.warning("Invalid deal message to the human failed", exc_info=True)
+        return
+    if not any(line.startswith("INJECTED|") for line in inject_lines):
+        log.warning("Deal injection gave no result: %s", inject_lines)
         return
 
     # 2. Open the MAKE_DEAL session.
@@ -4068,10 +4100,6 @@ async def _execute_mailbox_deal(
     try:
         lines = await gs.conn.execute_write(lua, perspective=False)
         log_deal_warnings(lines)
-        result = next(
-            (l for l in lines if l.startswith("DEAL_EXECUTED|")),
-            "DEAL_EXECUTED|unknown",
-        )
     except Exception as e:
         log.warning(
             "Execution of proposal %s failed; it stays pending",
@@ -4080,6 +4108,22 @@ async def _execute_mailbox_deal(
         )
         mailbox.abort_execution(proposal.proposal_id)
         return f"Deal execution failed: {e}"
+    reason = deal_invalid_reason(lines)
+    if reason is not None:
+        mailbox.invalidate(proposal.proposal_id, reason)
+        return (
+            f"The deal can no longer go through and was cancelled: {reason}. "
+            f"P{proposal.from_player} will be told."
+        )
+    result = next((l for l in lines if l.startswith("DEAL_EXECUTED|")), None)
+    if result is None:
+        log.warning(
+            "Execution of proposal %s gave no result; it stays pending: %s",
+            proposal.proposal_id,
+            lines,
+        )
+        mailbox.abort_execution(proposal.proposal_id)
+        return f"Deal execution failed: {' '.join(lines) or 'no output'}"
     mailbox.accept(proposal.proposal_id)
     return (
         f"Deal accepted and executed: {result}\n"

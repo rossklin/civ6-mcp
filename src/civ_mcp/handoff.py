@@ -39,6 +39,8 @@ from civ_mcp.lua._helpers import (
 )
 from civ_mcp.lua.diplomacy import (
     lua_agreement_duration_helper,
+    lua_deal_validity_gate,
+    lua_deal_validity_helper,
     lua_resource_deal_item,
 )
 
@@ -1347,6 +1349,7 @@ def build_inject_deal_lua(
 
     return (
         f"{lua_agreement_duration_helper()}\n"
+        f"{lua_deal_validity_helper()}\n"
         f"local me = {human_pid} "
         f"local other = {agent_pid} "
         # Use the agent as the item source for their offers,
@@ -1355,12 +1358,17 @@ def build_inject_deal_lua(
         f"local toP = {human_pid} "
         "DealManager.ClearWorkingDeal(0, me, other) "
         "local deal = DealManager.GetWorkingDeal(0, me, other) "
-        "if deal then "
-        + " ".join(items_lua)
-        + ' print("INJECTED|" .. tostring(deal:GetItemCount()) .. " items") '
-        "else "
+        "if not deal then "
         ' print("INJECT_FAILED|no deal object") '
+        f' print("{SENTINEL}") '
+        " return "
         "end "
+        + " ".join(items_lua)
+        + " "
+        # A deal that has become invalid since it was proposed (e.g. the
+        # giver traded the resource away) is never shown to the human.
+        + lua_deal_validity_gate("DealManager.ClearWorkingDeal(0, me, other)")
+        + 'print("INJECTED|" .. tostring(deal:GetItemCount()) .. " items") '
         f'print("{SENTINEL}")'
     )
 
@@ -1515,6 +1523,7 @@ def build_execute_deal_lua(
 
     return (
         f"{lua_agreement_duration_helper()}\n"
+        f"{lua_deal_validity_helper()}\n"
         f"local me = {accepter_pid} "
         f"local other = {proposer_pid} "
         "DealManager.ClearWorkingDeal(0, me, other) "
@@ -1526,7 +1535,11 @@ def build_execute_deal_lua(
         "end "
         + " ".join(items_lua)
         + " "
-        "DealManager.SendWorkingDeal(1, me, other) "
+        # The forced-deal primitive skips the engine's own validation, and an
+        # invalid deal just does not happen: check first, as the native
+        # screen does before it enables Accept.
+        + lua_deal_validity_gate("DealManager.ClearWorkingDeal(0, me, other)")
+        + "DealManager.SendWorkingDeal(1, me, other) "
         f"{_lua_close_diplo_session()} "
         'print("DEAL_EXECUTED|" .. tostring(deal:GetItemCount()) .. " items") '
         f'print("{SENTINEL}")'

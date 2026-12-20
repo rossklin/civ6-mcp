@@ -68,7 +68,6 @@ class TestParseTradeParams:
         assert 'GameInfo.Resources["RESOURCE_IRON"]' in lua
         assert "SetAmount(20)" in lua
         assert "SetDuration(0)" in lua
-        assert "IsValid()" in lua
 
 
 class _FakeConn:

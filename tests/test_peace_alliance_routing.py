@@ -302,10 +302,9 @@ class TestLuaAddDealItemResource:
             _item(item_type="RESOURCE", name="RESOURCE_SILK", amount=1, duration=30),
         )
         assert 'GameInfo.Resources["RESOURCE_SILK"]' in lua
-        assert "local vt = -1 " not in lua
+        assert "SetValueType(-1)" not in lua
         assert "SetAmount(1)" in lua
         assert "SetDuration(30)" in lua
-        assert "IsValid()" in lua
 
     def test_strategic_resource_is_a_lump_sum(self):
         lua = _lua_add_deal_item(
@@ -321,14 +320,14 @@ class TestLuaAddDealItemResource:
             "me",
             _item(item_type="RESOURCE", value_type=23, amount=2, duration=30),
         )
-        assert "local vt = 23 " in lua
+        assert "SetValueType(23)" in lua
         assert "GameInfo.Resources" not in lua
 
     def test_resource_without_name_or_value_falls_back_to_minus_one(self):
         lua = _lua_add_deal_item(
             "me", _item(item_type="RESOURCE", amount=1, duration=30)
         )
-        assert "local vt = -1 " in lua
+        assert "SetValueType(-1)" in lua
 
 
 class TestLuaAddDealItemOtherTypes:

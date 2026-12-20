@@ -278,8 +278,7 @@ class TestInjectDealLua:
         )
         lua = handoff.build_inject_deal_lua(0, 1, proposal)
         assert "AddItemOfType(DealItemTypes.RESOURCES, fromP)" in lua
-        assert "local vt = 23 " in lua
-        assert "SetValueType(vt)" in lua
+        assert "SetValueType(23)" in lua
 
     def test_agreement_item_injection(self):
         """Agreement items pass subtype to the deal."""

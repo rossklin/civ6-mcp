@@ -68,6 +68,9 @@ class PendingProposal:
     turn_proposed: int = 0
     # Where the proposal came from — determines the delivery path.
     proposed_by: str = ""  # "agent" or "human"
+    # Why the deal could not go through when it was accepted or shown (set by
+    # DealMailbox.invalidate), e.g. a resource the giver no longer has.
+    invalid_reason: str = ""
 
     @property
     def key(self) -> tuple[int, int]:
@@ -88,7 +91,8 @@ class DealMailbox:
         # They are neither pending nor answered until the execution ends.
         self._executing: dict[str, PendingProposal] = {}
         # Answered proposals the proposer has not been told about yet, as
-        # (proposal, "accepted" | "rejected"). Read once with drain_answered.
+        # (proposal, "accepted" | "rejected" | "invalid"). Read once with
+        # drain_answered.
         self._answered: list[tuple[PendingProposal, str]] = []
 
     # ------------------------------------------------------------------
@@ -165,10 +169,33 @@ class DealMailbox:
             )
         return p
 
+    def invalidate(self, proposal_id: str, reason: str) -> PendingProposal | None:
+        """Close a proposal whose deal the game would no longer accept.
+
+        Works on a pending proposal and on one taken with
+        :meth:`begin_execution`. The proposer is told, with *reason*, through
+        :meth:`drain_answered` (outcome ``"invalid"``).
+        """
+        p = self._executing.pop(proposal_id, None) or self._pending.pop(
+            proposal_id, None
+        )
+        if p:
+            p.invalid_reason = reason
+            self._answered.append((p, "invalid"))
+            log.info(
+                "Mailbox: proposal %s from P%d to P%d is no longer valid: %s",
+                proposal_id,
+                p.from_player,
+                p.to_player,
+                reason,
+            )
+        return p
+
     def drain_answered(self, player_id: int) -> list[tuple[PendingProposal, str]]:
         """Proposals *player_id* sent that have been answered since the last
-        call, each with ``"accepted"`` or ``"rejected"``. An accepted deal
-        has already been executed. Each outcome is returned once."""
+        call, each with ``"accepted"``, ``"rejected"`` or ``"invalid"`` (the
+        deal could no longer go through: see ``invalid_reason``). An accepted
+        deal has already been executed. Each outcome is returned once."""
         mine = [a for a in self._answered if a[0].from_player == player_id]
         self._answered = [a for a in self._answered if a[0].from_player != player_id]
         return mine

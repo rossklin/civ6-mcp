@@ -40,9 +40,9 @@ MULTI_TURN_DEAL_DURATION = 30
 # Line prefix printed by mcpAgreementDuration (deal_agreement_duration.lua)
 # when the engine offers no duration for an agreement.
 DEAL_DURATION_WARN_PREFIX = "WARN:DEAL_DURATION|"
-# Line prefix printed when a deal item the server added fails the engine's
-# IsValid() check (e.g. more of a resource than the giver has).
-DEAL_ITEM_WARN_PREFIX = "WARN:DEAL_ITEM|"
+# Line prefix printed by lua_deal_validity_gate when the engine would not
+# accept a deal (deal_validity.lua); the rest of the line is the reason.
+DEAL_INVALID_PREFIX = "DEAL_INVALID|"
 
 
 def lua_agreement_duration_helper() -> str:
@@ -58,42 +58,62 @@ def lua_agreement_duration_helper() -> str:
 
 
 def log_deal_warnings(lines: list[str]) -> None:
-    """Log the deal warnings a deal-building script printed in its output:
-    agreement durations ``mcpAgreementDuration`` could not set, and items
-    that failed the engine's ``IsValid()`` check."""
+    """Log the agreement durations ``mcpAgreementDuration`` printed that it
+    could not set."""
     for line in lines:
         if line.startswith(DEAL_DURATION_WARN_PREFIX):
             log.warning(
                 "Agreement duration not set: %s",
                 line[len(DEAL_DURATION_WARN_PREFIX):],
             )
-        elif line.startswith(DEAL_ITEM_WARN_PREFIX):
-            log.warning(
-                "Deal item not valid: %s", line[len(DEAL_ITEM_WARN_PREFIX):]
-            )
+
+
+def deal_invalid_reason(lines: list[str]) -> str | None:
+    """The reason a :func:`lua_deal_validity_gate` printed, or None when the
+    deal passed it."""
+    for line in lines:
+        if line.startswith(DEAL_INVALID_PREFIX):
+            return line[len(DEAL_INVALID_PREFIX):]
+    return None
+
+
+def lua_deal_validity_helper() -> str:
+    """Lua defining ``mcpDealProblems(deal)`` (deal_validity.lua): nil when
+    the engine would accept the deal, else a list of readable problems. Put
+    this at the top of any script that uses :func:`lua_deal_validity_gate`."""
+    return load_lua_template("deal_validity.lua")
+
+
+def lua_deal_validity_gate(clear_lua: str) -> str:
+    """Lua snippet, after a working deal's items are added: when the engine
+    would not accept ``deal``, print ``DEAL_INVALID_PREFIX`` + the reason,
+    run ``clear_lua`` (clear the working deal), print the sentinel and stop
+    the script, so the deal is never sent."""
+    return (
+        "do local problems = mcpDealProblems(deal) "
+        "if problems then "
+        f'print("{DEAL_INVALID_PREFIX}" .. table.concat(problems, "; ")) '
+        f"{clear_lua} "
+        f'print("{SENTINEL}") return end end '
+    )
 
 
 def lua_resource_deal_item(
     from_var: str, value_type_expr: str, amount: int, duration: int
 ) -> str:
     """Lua snippet adding one resource item to ``deal``, as the native trade
-    screen does, and printing a ``DEAL_ITEM_WARN_PREFIX`` line if the engine
-    reports the item as invalid (DiplomacyDealView_Expansion2.lua checks
-    ``IsValid()`` after adding and removes the item; we keep it and warn).
+    screen does.
 
     ``value_type_expr`` is a Lua expression for the ``GameInfo.Resources``
     index. ``amount``/``duration``: a lump sum (duration 0) for accumulating
     (strategic) resources, amount 1 for ``MULTI_TURN_DEAL_DURATION`` turns
-    otherwise.
+    otherwise. Whether the item can be given is checked for the whole deal by
+    :func:`lua_deal_validity_gate`.
     """
     return (
-        f"do local vt = {value_type_expr} "
-        f"local ri = deal:AddItemOfType(DealItemTypes.RESOURCES, {from_var}) "
-        f"if ri then ri:SetValueType(vt) ri:SetAmount({int(amount)}) "
-        f"ri:SetDuration({int(duration)}) "
-        f'if not ri:IsValid() then print("{DEAL_ITEM_WARN_PREFIX}resource " .. '
-        f'tostring(vt) .. " x{int(amount)} from P" .. tostring({from_var}) .. '
-        f'" fails IsValid()") end end end '
+        f"do local ri = deal:AddItemOfType(DealItemTypes.RESOURCES, {from_var}) "
+        f"if ri then ri:SetValueType({value_type_expr}) "
+        f"ri:SetAmount({int(amount)}) ri:SetDuration({int(duration)}) end end "
     )
 
 
@@ -1022,8 +1042,15 @@ def build_propose_trade(
     offer_lua = " ".join(_lua_deal_item("me", item) for item in offer_items)
     request_lua = " ".join(_lua_deal_item("target", item) for item in request_items)
 
+    # The engine would refuse an invalid deal without a word; tell the agent.
+    invalid_gate = lua_deal_validity_gate(
+        "DealManager.ClearWorkingDeal(DealDirection.OUTGOING, me, target) "
+        'print("ERR:INVALID_DEAL|The game would not accept this deal: " '
+        '.. table.concat(problems, "; "))'
+    )
     return f"""
 {lua_agreement_duration_helper()}
+{lua_deal_validity_helper()}
 local me = Game.GetLocalPlayer()
 local target = {other_player_id}
 local pDiplo = Players[me]:GetDiplomacy()
@@ -1037,6 +1064,7 @@ local deal = DealManager.GetWorkingDeal(DealDirection.OUTGOING, me, target)
 if not deal then {_bail("ERR:NO_DEAL_OBJECT|Failed to get working deal")} end
 {offer_lua}
 {request_lua}
+{invalid_gate}
 DiplomacyManager.RequestSession(me, target, "MAKE_DEAL")
 DealManager.SendWorkingDeal(DealProposalAction.PROPOSED, me, target)
 local sid = DiplomacyManager.FindOpenSessionID(me, target)
