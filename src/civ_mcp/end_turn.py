@@ -1422,7 +1422,7 @@ async def execute_end_turn(
                     f"End turn requested (turn is still {turn_num}). "
                     f"AI turn processing appears stuck."
                 )
-            return f"End turn requested (turn is still {turn_num}). Check get_pending_diplomacy or dismiss_popup."
+            return f"End turn requested but something went wrong, check in with the human."
 
         # Turn advanced — clear the pending flag
         gs._pending_end_turn = False
