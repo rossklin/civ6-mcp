@@ -57,7 +57,9 @@ class _FakeGame:
 
 
 def _run(gs, commands) -> str:
-    return asyncio.run(execute_commands(gs, json.dumps(commands), 0))
+    lines = asyncio.run(execute_commands(gs, json.dumps(commands)))
+    assert isinstance(lines, list) and all(isinstance(s, str) for s in lines)
+    return "\n".join(lines)
 
 
 class TestSanitizeParams:
@@ -273,7 +275,7 @@ class TestExecuteCommandsValidation:
             ],
         )
         assert gs.calls == [("set_research", "TECH_Y")]
-        assert "[1/2] set_research: BAD PARAMS" in out
+        assert "set_research: BAD PARAMS" in out
 
 
 class TestCongressVotesAreInts:

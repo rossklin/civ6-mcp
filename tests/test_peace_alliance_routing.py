@@ -458,9 +458,9 @@ def _patch(monkeypatch, elig=_elig_ok):
         mailed.append((target, dict(params)))
         return f"mailed-{target}"
 
-    async def fake_exec(gs, js, already_counted):
+    async def fake_exec(gs, js):
         executed.append(js)
-        return "engine-ok"
+        return ["engine-ok"]
 
     monkeypatch.setattr(server, "_logged", _passthrough_logged)
     monkeypatch.setattr(server, "_check_proposal_eligibility", elig)

@@ -451,7 +451,9 @@ def test_unreadable_sources_are_flagged():
 
 
 def _run(gs, commands) -> str:
-    return asyncio.run(execute_commands(gs, json.dumps(commands), 0))
+    lines = asyncio.run(execute_commands(gs, json.dumps(commands)))
+    assert isinstance(lines, list) and all(isinstance(s, str) for s in lines)
+    return "\n".join(lines)
 
 
 _RESEARCH = {"action": "set_research", "params": {"tech_name": "TECH_MINING"}}
@@ -463,7 +465,7 @@ def test_changes_are_reported_after_the_batch():
         read_lines=[_NO_CHANGE, _NO_CHANGE + _LOST_WARRIOR],
     )
     assert _run(gs, [_RESEARCH]).splitlines() == [
-        "[1/1] set_research: RESEARCHING|TECH_MINING",
+        "set_research: RESEARCHING|TECH_MINING",
         "Units no longer on the map:",
         "  UNIT_WARRIOR [id:7] (last recorded at (10,20))",
     ]
@@ -481,7 +483,7 @@ def test_late_changes_and_notes_are_reported_before_the_next_batch():
         "World Congress: a note.",
         "Units no longer on the map:",
         "  UNIT_WARRIOR [id:7] (last recorded at (10,20))",
-        "[1/1] set_research: RESEARCHING|TECH_MINING",
+        "set_research: RESEARCHING|TECH_MINING",
     ]
 
 
@@ -528,5 +530,5 @@ def test_unreadable_watch_is_asked_once_and_the_batch_still_runs():
         write_lines=[RuntimeError("no feedback log")],
         read_lines=[RuntimeError("tuner down")],
     )
-    assert _run(gs, [_RESEARCH]) == "[1/1] set_research: RESEARCHING|TECH_MINING"
+    assert _run(gs, [_RESEARCH]) == "set_research: RESEARCHING|TECH_MINING"
     assert len(gs.conn.reads) == 1

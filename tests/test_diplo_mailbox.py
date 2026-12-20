@@ -299,9 +299,9 @@ def _patch_engine(monkeypatch, validity=(True, ""), diplo_result=(True, "effect 
     executions.  ``validity``/``diplo_result`` seed the respective fakes."""
     rec = types.SimpleNamespace(engine=[], diplo=[])
 
-    async def fake_exec(gs, js, already_counted):
+    async def fake_exec(gs, js):
         rec.engine.append(js)
-        return "engine-ok"
+        return ["engine-ok"]
 
     async def fake_validity(gs, target, action_name):
         return validity

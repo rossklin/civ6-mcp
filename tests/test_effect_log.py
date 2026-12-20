@@ -44,7 +44,9 @@ class _FakeGame:
 
 
 def _run(gs, commands) -> str:
-    return asyncio.run(execute_commands(gs, json.dumps(commands), 0))
+    lines = asyncio.run(execute_commands(gs, json.dumps(commands)))
+    assert isinstance(lines, list) and all(isinstance(s, str) for s in lines)
+    return "\n".join(lines)
 
 
 # --- builder ---------------------------------------------------------------
@@ -279,7 +281,7 @@ def test_feedback_that_landed_after_the_last_batch_opens_the_next(monkeypatch):
         "Since your last command:",
         "    game: Notification: Declaration of War - "
         "Lady Six Sky has declared war on Trajan.",
-        "[1/1] unit_action: ACTION|X done",
+        "unit_action: ACTION|X done",
     ]
     assert gs.conn.since == [20, 21, 21]
 
@@ -313,10 +315,10 @@ def test_feedback_is_listed_under_its_command(monkeypatch):
         ],
     )
     assert out.splitlines() == [
-        "[1/2] unit_action: ACTION|UNITOPERATION_PILLAGE done",
+        "unit_action: ACTION|UNITOPERATION_PILLAGE done",
         "    game: You received 58 Faith in plunder from your pillaging.",
         "    game: +58 Faith at (14,13) [your Scout]",
-        "[2/2] unit_action: ACTION|UNITOPERATION_FORTIFY done",
+        "unit_action: ACTION|UNITOPERATION_FORTIFY done",
         "After the batch:",
         "    game: +5XP at (14,13) [your Scout]",
     ]
@@ -330,7 +332,7 @@ def test_batch_runs_without_feedback_when_the_log_is_unreachable(monkeypatch):
         gs,
         [{"action": "unit_action", "params": {"unit_id": 1, "unit_action": "X"}}],
     )
-    assert out == "[1/1] unit_action: ACTION|X done"
+    assert out == "unit_action: ACTION|X done"
     assert gs.conn.since == [lq.EFFECT_MARK_ONLY]  # asked once, then stopped
 
 

@@ -261,7 +261,7 @@ def _convert_params(params: dict[str, Any]) -> dict[str, Any]:
     return converted
 
 
-async def execute_commands(gs: GameState, commands_json: str, already_counted: int) -> str:
+async def execute_commands(gs: GameState, commands_json: str) -> list[str]:
     """Parse and execute a JSON array of commands.
 
     Args:
@@ -270,21 +270,20 @@ async def execute_commands(gs: GameState, commands_json: str, already_counted: i
             ``[{"action": "move_unit", "params": {...}}, ...]``.
 
     Returns:
-        A multi-line string with one line per command result.
+        A list of strings with one item per command result.
     """
     try:
         commands: list[dict[str, Any]] = json.loads(commands_json)
     except json.JSONDecodeError as e:
-        return f"Invalid JSON: {e}"
+        return [f"Invalid JSON: {e}"]
 
     if not isinstance(commands, list):
-        return "Error: commands_json must be a JSON array of command objects."
+        return ["Error: commands_json must be a JSON array of command objects."]
 
     if not commands:
-        return "No commands to execute."
+        return ["No commands to execute."]
 
     results: list[str] = []
-    total = len(commands) + already_counted
 
     # What changed since this seat's last read (change_tracker.py): the
     # game feedback (notifications, popups, floating text) and the world
@@ -303,18 +302,18 @@ async def execute_commands(gs: GameState, commands_json: str, already_counted: i
 
     for i, cmd in enumerate(commands):
         if not isinstance(cmd, dict):
-            results.append(f"[{i + 1}/{total}] SKIPPED: not a dict")
+            results.append(f"SKIPPED: not a dict")
             continue
 
         action = cmd.get("action", "")
         params = cmd.get("params", {})
 
         if not action:
-            results.append(f"[{i + 1}/{total}] SKIPPED: no action specified")
+            results.append(f"SKIPPED: no action specified")
             continue
 
         if not isinstance(params, dict):
-            results.append(f"[{i + 1}/{total}] {action}: SKIPPED: params must be a dict")
+            results.append(f"{action}: SKIPPED: params must be a dict")
             continue
 
         # Convert params (legacy names → unit_id, etc.), then validate them.
@@ -322,12 +321,12 @@ async def execute_commands(gs: GameState, commands_json: str, already_counted: i
             converted = sanitize_params(str(action), _convert_params(params))
         except ParamError as e:
             log.warning("Rejected params for %s: %s", action, e)
-            results.append(f"[{i + 1}/{total}] {action}: BAD PARAMS — {e}")
+            results.append(f"{action}: BAD PARAMS — {e}")
             continue
         except Exception:
             log.warning("Param conversion failed for %s", action, exc_info=True)
             results.append(
-                f"[{i + 1}/{total}] {action}: ERROR converting params"
+                f"{action}: ERROR converting params"
             )
             continue
 
@@ -340,7 +339,7 @@ async def execute_commands(gs: GameState, commands_json: str, already_counted: i
         )
         if method is None or not inspect.iscoroutinefunction(method):
             results.append(
-                f"[{i + 1}/{total}] {action}: UNKNOWN — no such command"
+                f"{action}: UNKNOWN — no such command"
             )
             continue
 
@@ -348,7 +347,7 @@ async def execute_commands(gs: GameState, commands_json: str, already_counted: i
             converted = _bind_to_signature(method, converted)
         except ParamError as e:
             log.warning("Rejected params for %s: %s", action, e)
-            results.append(f"[{i + 1}/{total}] {action}: BAD PARAMS — {e}")
+            results.append(f"{action}: BAD PARAMS — {e}")
             continue
 
         # Execute
@@ -357,14 +356,14 @@ async def execute_commands(gs: GameState, commands_json: str, already_counted: i
             result = await method(**converted)
             if isinstance(result, str):
                 result = _cap_result(result)
-            results.append(f"[{i + 1}/{total}] {action}: {result}")
+            results.append(f"{action}: {result}")
         except TypeError as e:
             results.append(
-                f"[{i + 1}/{total}] {action}: BAD PARAMS — {e}"
+                f"{action}: BAD PARAMS — {e}"
             )
         except Exception as e:
             results.append(
-                f"[{i + 1}/{total}] {action}: ERROR — {e}"
+                f"{action}: ERROR — {e}"
             )
         if feedback_on:
             results.extend(feedback_lines(await collect_feedback(gs) or []))
@@ -388,4 +387,4 @@ async def execute_commands(gs: GameState, commands_json: str, already_counted: i
         if world_on:
             results.extend(await collect_world_changes(gs) or [])
 
-    return "\n".join(results)
+    return results
