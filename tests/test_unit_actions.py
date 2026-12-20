@@ -746,6 +746,33 @@ class TestGameStateUnitAction:
         assert "UnitManager.GetUnit(me, 11)" in conn.lua_sent
 
 
+class TestSkipRemainingUnits:
+    def test_template_keeps_queued_moves_and_uses_ingame_ops(self):
+        lua = lq.build_skip_remaining_units()
+        assert "__MCP_SENTINEL_TAG__" not in lua
+        assert "unit:IsReadyToMove()" in lua
+        assert "UNITOPERATION_SKIP_TURN" in lua
+        # The GameCore-only FinishMoves path is gone
+        assert "FinishMoves" not in lua
+
+    def test_single_ingame_call_and_warnings_logged(self, caplog):
+        conn = _StubConnection(
+            [
+                "WARN:operation failed for unit 4: boom",
+                "OK:1 fortified, 0 healing, 2 skipped; could not skip (id): 4",
+                "---END---",
+            ],
+            read_lines=[],
+        )
+        gs = GameState.__new__(GameState)
+        gs.conn = conn
+        with caplog.at_level("WARNING"):
+            result = asyncio.run(gs.skip_remaining_units())
+        assert result == "1 fortified, 0 healing, 2 skipped; could not skip (id): 4"
+        assert "UNITOPERATION_SKIP_TURN" in conn.lua_sent
+        assert "operation failed for unit 4" in caplog.text
+
+
 class TestGameStateAttackUnit:
     """The GameCore poll settles the outcomes the Lua layer cannot prove:
     damage (any attack changes at least one combatant's HP or the district

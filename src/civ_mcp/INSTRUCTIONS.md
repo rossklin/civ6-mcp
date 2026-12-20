@@ -83,7 +83,7 @@ Units:
 - `{"action": "attack_unit", "params": {"unit_id": 0, "target_x": 10, "target_y": 20}}` — attack enemy at tile
 - `{"action": "unit_action", "params": {"unit_id": 0, "unit_action": "UNITCOMMAND_PLUNDER_TRADE_ROUTE"}}` — generic executor for any action shown in the unit's ">> unit_action:" list in the Units section (e.g. UNITCOMMAND_CONDEMN_HERETIC, UNITCOMMAND_PLUNDER_TRADE_ROUTE, UNITOPERATION_COASTAL_RAID). `unit_action` (the param) is the full action id exactly as listed. Add extra params to `params` only when the action needs them: `target_x`/`target_y`, `target_unit_id`, `improvement`, `promotion_type`, `wmd_type` — e.g. `{"action": "unit_action", "params": {"unit_id": 0, "unit_action": "UNITOPERATION_BUILD_IMPROVEMENT", "improvement": "IMPROVEMENT_MINE"}}`. The suffix in the list tells you which params it needs: `(x,y)` -> target_x/target_y; `(target_unit_id)` -> the partner unit (formations, corps/army — valid partner ids are in [partners:..]); `(improvement)` -> improvement=IMPROVEMENT_X (types shown in the unit's "Can build" list); `(promotion_type)` -> promotion_type=PROMOTION_X (options shown as CAN PROMOTE); `(wmd_type,x,y)` -> wmd_type (WMD_NUCLEAR_DEVICE | WMD_THERMONUCLEAR_DEVICE, types shown in [types:..]) plus the target tile. No suffix -> no extra params.
 - `{"action": "skip_unit", "params": {"unit_id": 0}}` — end the unit's turn (always works), consumes all movement
-- `{"action": "skip_remaining_units", "params": {}}` — fortify combat units, then skip the rest. This will also cancel queued moves that were not issued this turn.
+- `{"action": "skip_remaining_units", "params": {}}` — for every unit still waiting for orders: heal or fortify combat units, skip the rest. Units with a queued move keep it, and units that already have a standing order (fortified, on alert, auto-exploring) are left alone.
 
 Settling & cities:
 - `{"action": "found_city", "params": {"unit_id": 0}}` — settle; must be at least 4 steps away from any other city
@@ -190,7 +190,7 @@ Command output:
 - `moves_left:N` at the end of a move's output is the unit's movement points after the move.
 - The attacker's position is not reported after a melee kill, because the attacker always moves to the target's tile.
 - A formation move reports the position of one unit only. All units of a formation are by definition on the same tile.
-- `skip_remaining_units` reports how many units it fortified and skipped, not which ones.
+- `skip_remaining_units` reports how many units it fortified, healed and skipped, not which ones.
 - When one of your units dies, the report does not say what killed it.
 - A tribal village gives one random reward out of many: gold, faith, XP, era score, a tech or civic boost, population, a unit and others. What the `game:` lines show is the whole reward, also when it is only XP and era score.
 - The population reward of a tribal village is reported at the tile of the unit that entered the village, and the city that grew is not named. The population goes to your nearest city.
@@ -450,7 +450,7 @@ Military Engineers (requires Encampment + Armory): `{"action": "unit_action", "p
 
 | Other unit tools | |
 |--------|--------|
-| `skip_remaining_units` | Skip all units with remaining moves (useful after diplomacy) |
+| `skip_remaining_units` | Give every unit still waiting for orders one (heal, fortify or skip); queued moves are kept |
 | `{"action": "unit_action", "params": {"unit_id": 0, "unit_action": "UNITCOMMAND_UPGRADE"}}` | Upgrade to next type (requires tech + resources + gold) |
 
 Different unit actions require different numbers of movement points, so an action can be unavailable for a unit that still has some movement left. For example a ranged attack, promoting or upgrading works with any movement left above zero, a melee attack needs the cost of entering the target tile and pillaging needs 3 points. Taking an action with a unit other than movement generally consumes all movement points.

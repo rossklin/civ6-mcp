@@ -491,61 +491,16 @@ print("{SENTINEL}")
 """
 
 
-def build_fortify_remaining_units() -> str:
-    """Fortify/heal combat units with remaining moves (InGame context).
-
-    Tries to fortify (or heal if damaged) combat units. Non-combat units
-    and units that can't fortify are left for skip_remaining_units to handle.
-    """
-    return """
-local me = Game.GetLocalPlayer()
-local fortified = 0
-local healed = 0
-local healHash = GameInfo.UnitOperations["UNITOPERATION_HEAL"] and GameInfo.UnitOperations["UNITOPERATION_HEAL"].Hash
-for _, unit in Players[me]:GetUnits():Members() do
-    local x = unit:GetX()
-    if x ~= -9999 and unit:GetMovesRemaining() > 0 then
-        local info = GameInfo.Units[unit:GetType()]
-        local isCombat = info and info.Combat > 0
-        if isCombat then
-            if unit:GetDamage() > 0 and healHash then
-                local ok = pcall(function()
-                    if UnitManager.CanStartOperation(unit, healHash, nil, true) then
-                        UnitManager.RequestOperation(unit, healHash)
-                        healed = healed + 1
-                    end
-                end)
-            else
-                local ok = pcall(function()
-                    if UnitManager.CanStartOperation(unit, UnitOperationTypes.FORTIFY, nil, true) then
-                        UnitManager.RequestOperation(unit, UnitOperationTypes.FORTIFY)
-                        fortified = fortified + 1
-                    end
-                end)
-            end
-        end
-    end
-end
-print("OK:FORTIFIED|" .. fortified .. " fortified, " .. healed .. " healing")
-print("{SENTINEL}")
-""".replace("{SENTINEL}", SENTINEL)
-
-
 def build_skip_remaining_units() -> str:
-    """Skip all units with moves remaining (GameCore context — FinishMoves for each)."""
-    return """
-local me = Game.GetLocalPlayer()
-local count = 0
-for _, unit in Players[me]:GetUnits():Members() do
-    local x = unit:GetX()
-    if x ~= -9999 and unit:GetMovesRemaining() > 0 then
-        UnitManager.FinishMoves(unit)
-        count = count + 1
-    end
-end
-print("OK:SKIPPED|" .. count .. " units")
-print("{SENTINEL}")
-""".replace("{SENTINEL}", SENTINEL)
+    """InGame context: give every unit that needs orders one.
+
+    Only units the engine reports ready to move are touched, so queued
+    moves and standing orders are kept; combat units heal or fortify, the
+    rest skip their turn. See ``skip_remaining_units.lua``.
+    """
+    return load_lua_template("skip_remaining_units.lua").replace(
+        "__MCP_SENTINEL_TAG__", SENTINEL
+    )
 
 
 def _parse_attack_target(token: str) -> AttackTarget:

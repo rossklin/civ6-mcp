@@ -699,21 +699,11 @@ class GameState:
         return _action_result(lines)
 
     async def skip_remaining_units(self) -> str:
-        # First try to fortify/heal combat units (InGame context)
-        fortify_result = ""
-        try:
-            lua_fort = lq.build_fortify_remaining_units()
-            fort_lines = await self.conn.execute_write(lua_fort)
-            fortify_result = _action_result(fort_lines)
-        except Exception as e:
-            log.debug("Fortify remaining failed: %s", e)
-        # Then skip anything still with moves (GameCore context)
-        lua = lq.build_skip_remaining_units()
-        lines = await self.conn.execute_read(lua)
-        skip_result = _action_result(lines)
-        if fortify_result and not fortify_result.startswith("Error"):
-            return f"{fortify_result}\n{skip_result}"
-        return skip_result
+        lines = await self.conn.execute_write(lq.build_skip_remaining_units())
+        for line in lines:
+            if line.startswith("WARN:"):
+                log.warning("skip_remaining_units: %s", line[5:])
+        return _action_result(lines)
 
     async def set_city_production(
         self,

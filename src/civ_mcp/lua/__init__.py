@@ -230,7 +230,6 @@ from civ_mcp.lua.units import (  # noqa: F401
     build_capture_outcome_query,
     build_combat_estimate_query,
     parse_combat_estimate,
-    build_fortify_remaining_units,
     build_pathing_estimate_query,
     WorldChanges,
     build_world_watch_query,
