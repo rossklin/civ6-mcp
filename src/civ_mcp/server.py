@@ -3152,7 +3152,7 @@ async def get_pathing_estimate(
         _run,
     )
 
-@seat_tool(annotations={"readOnlyHint": True})
+@seat_tool(serialized=True, annotations={"readOnlyHint": True})
 async def get_trade_options(ctx: Context, other_player_id: int) -> str:
     """List what you and another civ can put into a deal with each other.
 
