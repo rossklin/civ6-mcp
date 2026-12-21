@@ -228,6 +228,7 @@ from civ_mcp.lua.tech import (  # noqa: F401
     build_set_civic_gamecore,
     build_set_research,
     build_set_research_gamecore,
+    build_tech_civics_query,
 )
 from civ_mcp.lua.units import (  # noqa: F401
     build_attack_outcome_query,

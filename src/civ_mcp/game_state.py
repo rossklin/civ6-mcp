@@ -20,7 +20,6 @@ from civ_mcp.connection import GameConnection
 from pathlib import Path
 
 from civ_mcp import diary, game_store
-from civ_mcp.lua._helpers import load_lua_template
 from civ_mcp.lua.game_key import build_game_key_query, new_game_id, parse_game_key
 from civ_mcp.lua.diplomacy import (
     RESPONSEABLE_DIPLO_ACTIONS,
@@ -1967,9 +1966,7 @@ class GameState:
 
         # Append the tech/civics query output
         lines: list[str] = await self.conn.execute_write(
-            load_lua_template("tech_civics.lua").replace(
-                "__MCP_SENTINEL_TAG__", lq.SENTINEL
-            )
+            lq.build_tech_civics_query(locked_only=False)
         )
         text = text + "\n\n## Research & Civics\n" + "\n".join(lines)
 

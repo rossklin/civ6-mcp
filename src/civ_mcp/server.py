@@ -39,6 +39,7 @@ from civ_mcp.game_state import GameState
 from civ_mcp.handoff import HandoffConfig, HandoffKeeper, TurnOwnership
 from civ_mcp.logger import GameLogger
 from civ_mcp.lua._helpers import FreeText, _int
+from civ_mcp.lua.tech import build_tech_civics_query
 from civ_mcp.lua.units import (
     build_combat_estimate_query,
     build_pathing_estimate_query,
@@ -3175,6 +3176,25 @@ async def get_trade_options(ctx: Context, other_player_id: int) -> str:
     return await _logged(
         ctx, "get_trade_options", {"other_player_id": other_player_id}, _run
     )
+
+@seat_tool(serialized=True, annotations={"readOnlyHint": True})
+async def get_locked_techs_civics(ctx: Context) -> str:
+    """List the techs and civics you cannot research yet.
+
+    Lists every tech and civic whose prerequisites are still missing,
+    grouped by era: the missing prerequisites, the boost condition (and
+    whether it is already triggered), what it unlocks and its abilities.
+    Civics the game has not revealed yet (the future era) are left out.
+    Completed and available techs and civics are in the Research & Civics
+    section of get_full_game_state.
+    """
+    gs = _get_game(ctx)
+
+    async def _run():
+        lines = await gs.conn.execute_write(build_tech_civics_query(locked_only=True))
+        return "\n".join(lines)
+
+    return await _logged(ctx, "get_locked_techs_civics", {}, _run)
 
 @seat_tool(annotations={"readOnlyHint": True})
 async def get_combat_estimate(

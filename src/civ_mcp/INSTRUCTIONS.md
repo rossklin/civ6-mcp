@@ -107,7 +107,7 @@ All builder actions go through unit_action with the ids shown in the unit's ">> 
 - `{"action": "unit_action", "params": {"unit_id": 0, "unit_action": "UNITOPERATION_BUILD_ROUTE"}}` — Military Engineer road/railroad
 - `{"action": "unit_action", "params": {"unit_id": 0, "unit_action": "UNITCOMMAND_PROJECT_PRODUCTION"}}` — sacrifice builder charges into a district project (Royal Society)
 
-Research & civics: you should only set those that are listed as available to research.
+Research & civics: you should only set those that are listed as available to research. To plan further ahead, `get_locked_techs_civics` (a separate tool) lists the techs and civics whose prerequisites are still missing, with their boosts and unlocks.
 - `{"action": "set_research", "params": {"tech_name": "TECH_IRON_WORKING"}}`
 - `{"action": "set_civic", "params": {"civic_name": "CIVIC_CRAFTSMANSHIP"}}`
 
@@ -172,7 +172,7 @@ Each update is filed under the turn you played, also when you write it after `en
 The behaviour below has been checked and works as intended. Most of it is simply what the game engine provides. Work with it, and do not include it in your issue report.
 
 Game state:
-- The game state is large (30-50k tokens), and it lists the full tech and civic trees, including the locked ones, every turn. This is intended and fits comfortably in your context. If the application warns that the tool output is big, ignore the warning.
+- The game state is large (30-50k tokens), and it lists the completed and available techs and civics every turn. The locked ones (prerequisites missing) are listed by `get_locked_techs_civics`. This is intended and fits comfortably in your context. If the application warns that the tool output is big, ignore the warning.
 - Unappointed governors are only listed via `get_available_governors`.
 - Positive Y is north on the map, positive X is east.
 - Your own units show HP only when they are damaged. A unit without an HP tag is at full health.
@@ -549,6 +549,7 @@ get_religion_beliefs
 get_dedications
 get_trade_destinations
 get_trade_options
+get_locked_techs_civics
 civilopedia_search
 civilopedia_page
 

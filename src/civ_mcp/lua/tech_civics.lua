@@ -1,7 +1,12 @@
--- Tech & civics status, emitted as natural text (same format that
--- narrate_tech_civics used to produce from the pipe-delimited roundtrip).
+-- Tech & civics status, emitted as natural text.
+-- __MCP_LOCKED_ONLY__ is true or false (see build_tech_civics_query in
+-- tech.py):
+--   false: current research/civic, completed and available techs and civics
+--          (the Research & Civics section of get_full_game_state).
+--   true:  only the locked techs and civics (get_locked_techs_civics).
 -- __MCP_SENTINEL_TAG__ is replaced with the response sentinel
 -- (see _helpers.SENTINEL).
+local LOCKED_ONLY = __MCP_LOCKED_ONLY__
 local id = Game.GetLocalPlayer()
 local te = Players[id]:GetTechs()
 local cu = Players[id]:GetCulture()
@@ -10,50 +15,11 @@ local cu = Players[id]:GetCulture()
 local out = {}
 local function emit(s) table.insert(out, s) end
 
--- Current research / civic
-local techIdx = te:GetResearchingTech()
-local civicIdx = cu:GetProgressingCivic()
-local techName = "None"
-local techTurns = -1
-if techIdx >= 0 then
-    techName = Locale.Lookup(GameInfo.Technologies[techIdx].Name)
-    techTurns = te:GetTurnsToResearch(techIdx)
-end
-local civicName = "None"
-local civicTurns = -1
-if civicIdx >= 0 then
-    civicName = Locale.Lookup(GameInfo.Civics[civicIdx].Name)
-    civicTurns = cu:GetTurnsLeft()
-end
-
--- Completed counts (header shows these)
-local completedTechs = 0
-for tech in GameInfo.Technologies() do
-    if te:HasTech(tech.Index) then completedTechs = completedTechs + 1 end
-end
-local completedCivics = 0
-for civic in GameInfo.Civics() do
-    if cu:HasCivic(civic.Index) then completedCivics = completedCivics + 1 end
-end
-local completed = ""
-if completedTechs > 0 or completedCivics > 0 then
-    completed = " | Completed: " .. completedTechs .. " techs, " .. completedCivics .. " civics"
-end
 -- The engine gives -1 turns while there is no science or culture income
 -- (before the first city). yieldName is "science" or "culture".
 local function turnsText(turns, yieldName)
     if turns == nil or turns < 0 then return "no " .. yieldName .. " yet" end
     return turns .. " turns"
-end
-if techName ~= "None" then
-    emit("Researching: " .. techName .. " (" .. turnsText(techTurns, "science") .. ")" .. completed)
-else
-    emit("No technology being researched!" .. completed)
-end
-if civicName ~= "None" then
-    emit("Civic: " .. civicName .. " (" .. turnsText(civicTurns, "culture") .. ")")
-else
-    emit("No civic being progressed!")
 end
 
 -- Boost lookup
@@ -184,187 +150,241 @@ local function eraLabel(eraType)
     return (eraType:gsub("ERA_", ""))
 end
 -- Emit a by-era table (eraType -> list of lines) sorted chronologically,
--- each era under a "-- ERA --" header. No-op when empty.
+-- each era under a "-- ERA --" header. No-op when empty. Returns whether
+-- anything was emitted.
 local function emitByEra(header, byEra)
     local eras = {}
     for era in pairs(byEra) do table.insert(eras, era) end
-    if #eras == 0 then return end
+    if #eras == 0 then return false end
     table.sort(eras, function(a, b) return (eraRank[a] or 99) < (eraRank[b] or 99) end)
-    emit("")
+    if #out > 0 then emit("") end
     emit(header)
     for _, era in ipairs(eras) do
         emit("  -- " .. eraLabel(era) .. " --")
         for _, line in ipairs(byEra[era]) do emit(line) end
     end
+    return true
 end
 
--- Completed techs (grouped by era, full detail)
-local completedTechsByEra = {}
-for tech in GameInfo.Technologies() do
-    if te:HasTech(tech.Index) then
-        local eraStr = tech.EraType and (" [" .. eraLabel(tech.EraType) .. "]") or ""
-        local unlocksStr = buildUnlocks("PrereqTech", "InitiatorPrereqTech", tech.TechnologyType, false)
-        local abilityStr = descStrFor(tech)
-        local line = "  " .. Locale.Lookup(tech.Name):gsub("|", "/") .. " (" .. tech.TechnologyType .. ")" .. eraStr .. unlocksStr .. abilityStr
-        local eraKey = tech.EraType or "UNKNOWN"
-        if not completedTechsByEra[eraKey] then completedTechsByEra[eraKey] = {} end
-        table.insert(completedTechsByEra[eraKey], line)
+-- Current research / civic, completed and available techs and civics.
+local function emitOverview()
+    local techIdx = te:GetResearchingTech()
+    local civicIdx = cu:GetProgressingCivic()
+    local techName = "None"
+    local techTurns = -1
+    if techIdx >= 0 then
+        techName = Locale.Lookup(GameInfo.Technologies[techIdx].Name)
+        techTurns = te:GetTurnsToResearch(techIdx)
     end
-end
-emitByEra("Completed techs:", completedTechsByEra)
-
--- Completed civics (grouped by era, full detail)
-local completedCivicsByEra = {}
-for civic in GameInfo.Civics() do
-    if cu:HasCivic(civic.Index) then
-        local eraStr = civic.EraType and (" [" .. eraLabel(civic.EraType) .. "]") or ""
-        local unlocksStr = buildUnlocks("PrereqCivic", "InitiatorPrereqCivic", civic.CivicType, true)
-        local abilityStr = descStrFor(civic)
-        local line = "  " .. Locale.Lookup(civic.Name):gsub("|", "/") .. " (" .. civic.CivicType .. ")" .. eraStr .. unlocksStr .. abilityStr
-        local eraKey = civic.EraType or "UNKNOWN"
-        if not completedCivicsByEra[eraKey] then completedCivicsByEra[eraKey] = {} end
-        table.insert(completedCivicsByEra[eraKey], line)
+    local civicName = "None"
+    local civicTurns = -1
+    if civicIdx >= 0 then
+        civicName = Locale.Lookup(GameInfo.Civics[civicIdx].Name)
+        civicTurns = cu:GetTurnsLeft()
     end
-end
-emitByEra("Completed civics:", completedCivicsByEra)
 
--- Available techs (researchable, not yet completed)
-local techOptions = {}
-for tech in GameInfo.Technologies() do
-    if te:CanResearch(tech.Index) and not te:HasTech(tech.Index) then
-        local cost = te:GetResearchCost(tech.Index)
-        local progress = te:GetResearchProgress(tech.Index)
-        local turns = te:GetTurnsToResearch(tech.Index)
-        local pct = cost > 0 and math.floor(progress * 100 / cost) or 0
-        local boosted = te:HasBoostBeenTriggered(tech.Index)
-        local boostDesc = ""
-        local b = boostsByTech[tech.TechnologyType]
-        if b and b.TriggerDescription then
-            boostDesc = Locale.Lookup(b.TriggerDescription):gsub("|", "/")
+    -- Completed counts (header shows these)
+    local completedTechs = 0
+    for tech in GameInfo.Technologies() do
+        if te:HasTech(tech.Index) then completedTechs = completedTechs + 1 end
+    end
+    local completedCivics = 0
+    for civic in GameInfo.Civics() do
+        if cu:HasCivic(civic.Index) then completedCivics = completedCivics + 1 end
+    end
+    local completed = ""
+    if completedTechs > 0 or completedCivics > 0 then
+        completed = " | Completed: " .. completedTechs .. " techs, " .. completedCivics .. " civics"
+    end
+    if techName ~= "None" then
+        emit("Researching: " .. techName .. " (" .. turnsText(techTurns, "science") .. ")" .. completed)
+    else
+        emit("No technology being researched!" .. completed)
+    end
+    if civicName ~= "None" then
+        emit("Civic: " .. civicName .. " (" .. turnsText(civicTurns, "culture") .. ")")
+    else
+        emit("No civic being progressed!")
+    end
+
+    -- Completed techs (grouped by era, full detail)
+    local completedTechsByEra = {}
+    for tech in GameInfo.Technologies() do
+        if te:HasTech(tech.Index) then
+            local eraStr = tech.EraType and (" [" .. eraLabel(tech.EraType) .. "]") or ""
+            local unlocksStr = buildUnlocks("PrereqTech", "InitiatorPrereqTech", tech.TechnologyType, false)
+            local abilityStr = descStrFor(tech)
+            local line = "  " .. Locale.Lookup(tech.Name):gsub("|", "/") .. " (" .. tech.TechnologyType .. ")" .. eraStr .. unlocksStr .. abilityStr
+            local eraKey = tech.EraType or "UNKNOWN"
+            if not completedTechsByEra[eraKey] then completedTechsByEra[eraKey] = {} end
+            table.insert(completedTechsByEra[eraKey], line)
         end
-        local eraStr = tech.EraType and (" [" .. eraLabel(tech.EraType) .. "]") or ""
-        local boostStr = boosted and " BOOSTED" or ""
-        local boostDescStr = (boostDesc ~= "" and (" [Boost: " .. boostDesc .. "]")) or ""
-        local unlocksStr = buildUnlocks("PrereqTech", "InitiatorPrereqTech", tech.TechnologyType, false)
-        local abilityStr = descStrFor(tech)
-        local prereqStr = ""
-        if techPrereqs[tech.TechnologyType] then
-            prereqStr = " (needs: " .. table.concat(techPrereqs[tech.TechnologyType], ",") .. ")"
-        end
-        local flag = (turns >= 0 and turns <= 2) and " !! GRAB THIS" or ""
-        local line = "  " .. Locale.Lookup(tech.Name) .. " (" .. tech.TechnologyType .. ")" .. eraStr .. " - " .. pct .. "%, " .. turnsText(turns, "science") .. boostStr .. boostDescStr .. unlocksStr .. abilityStr .. prereqStr .. flag
-        table.insert(techOptions, {turns = turns, line = line})
     end
-end
-if #techOptions > 0 then
-    table.sort(techOptions, function(a, b) return a.turns < b.turns end)
-    emit("")
-    emit("Available techs:")
-    for _, t in ipairs(techOptions) do emit(t.line) end
-end
+    emitByEra("Completed techs:", completedTechsByEra)
 
--- Available civics. Ask the engine (CanProgress, as the native civics
--- chooser does) instead of checking GameInfo.CivicPrereqs: most future-era
--- civics have no rows there because their prerequisites are randomized per
--- game, so a static check wrongly reads them as having none.
-local civicOptions = {}
-for civic in GameInfo.Civics() do
-    if not cu:HasCivic(civic.Index) then
-        if cu:CanProgress(civic.Index) then
-            local cost = cu:GetCultureCost(civic.Index)
-            local currentProg = 0
-            pcall(function() currentProg = cu:GetCulturalProgress(civic.Index) end)
-            local pct2 = cost > 0 and math.floor(currentProg * 100 / cost) or 0
-            local turns2 = cu:GetTurnsToProgressCivic(civic.Index)
-            local boosted2 = cu:HasBoostBeenTriggered(civic.Index)
-            local boostDesc2 = ""
-            local b2 = boostsByCivic[civic.CivicType]
-            if b2 and b2.TriggerDescription then
-                boostDesc2 = Locale.Lookup(b2.TriggerDescription):gsub("|", "/")
-            end
+    -- Completed civics (grouped by era, full detail)
+    local completedCivicsByEra = {}
+    for civic in GameInfo.Civics() do
+        if cu:HasCivic(civic.Index) then
             local eraStr = civic.EraType and (" [" .. eraLabel(civic.EraType) .. "]") or ""
-            local boostStr = boosted2 and " BOOSTED" or ""
-            local boostDescStr = (boostDesc2 ~= "" and (" [Boost: " .. boostDesc2 .. "]")) or ""
             local unlocksStr = buildUnlocks("PrereqCivic", "InitiatorPrereqCivic", civic.CivicType, true)
             local abilityStr = descStrFor(civic)
-            local prereqStr = ""
-            if civicPrereqs[civic.CivicType] then
-                prereqStr = " (needs: " .. table.concat(civicPrereqs[civic.CivicType], ",") .. ")"
-            end
-            local flag = (turns2 >= 0 and turns2 <= 2) and " !! GRAB THIS" or ""
-            local line = "  " .. Locale.Lookup(civic.Name) .. " (" .. civic.CivicType .. ")" .. eraStr .. " - " .. pct2 .. "%, " .. turnsText(turns2, "culture") .. boostStr .. boostDescStr .. unlocksStr .. abilityStr .. prereqStr .. flag
-            table.insert(civicOptions, {turns = turns2, line = line})
+            local line = "  " .. Locale.Lookup(civic.Name):gsub("|", "/") .. " (" .. civic.CivicType .. ")" .. eraStr .. unlocksStr .. abilityStr
+            local eraKey = civic.EraType or "UNKNOWN"
+            if not completedCivicsByEra[eraKey] then completedCivicsByEra[eraKey] = {} end
+            table.insert(completedCivicsByEra[eraKey], line)
         end
     end
-end
-if #civicOptions > 0 then
-    table.sort(civicOptions, function(a, b) return a.turns < b.turns end)
-    emit("")
-    emit("Available civics:")
-    for _, c in ipairs(civicOptions) do emit(c.line) end
-end
+    emitByEra("Completed civics:", completedCivicsByEra)
 
--- Locked techs (all eras, prerequisites missing)
-local lockedTechsByEra = {}
-for tech in GameInfo.Technologies() do
-    if not te:HasTech(tech.Index) and not te:CanResearch(tech.Index) then
-        local missing = {}
-        if techPrereqs[tech.TechnologyType] then
-            for _, pType in ipairs(techPrereqs[tech.TechnologyType]) do
-                local pEntry = GameInfo.Technologies[pType]
-                if pEntry and not te:HasTech(pEntry.Index) then
-                    table.insert(missing, (Locale.Lookup(pEntry.Name):gsub("|", "/")))
-                end
-            end
-        end
-        if #missing > 0 then
+    -- Available techs (researchable, not yet completed)
+    local techOptions = {}
+    for tech in GameInfo.Technologies() do
+        if te:CanResearch(tech.Index) and not te:HasTech(tech.Index) then
+            local cost = te:GetResearchCost(tech.Index)
+            local progress = te:GetResearchProgress(tech.Index)
+            local turns = te:GetTurnsToResearch(tech.Index)
+            local pct = cost > 0 and math.floor(progress * 100 / cost) or 0
+            local boosted = te:HasBoostBeenTriggered(tech.Index)
             local boostDesc = ""
             local b = boostsByTech[tech.TechnologyType]
-            if b and b.TriggerDescription then boostDesc = Locale.Lookup(b.TriggerDescription):gsub("|", "/") end
-            local boostTag = te:HasBoostBeenTriggered(tech.Index) and " BOOSTED" or ""
+            if b and b.TriggerDescription then
+                boostDesc = Locale.Lookup(b.TriggerDescription):gsub("|", "/")
+            end
+            local eraStr = tech.EraType and (" [" .. eraLabel(tech.EraType) .. "]") or ""
+            local boostStr = boosted and " BOOSTED" or ""
             local boostDescStr = (boostDesc ~= "" and (" [Boost: " .. boostDesc .. "]")) or ""
             local unlocksStr = buildUnlocks("PrereqTech", "InitiatorPrereqTech", tech.TechnologyType, false)
             local abilityStr = descStrFor(tech)
-            local line = "  " .. Locale.Lookup(tech.Name):gsub("|", "/") .. " (" .. tech.TechnologyType .. ") - needs: " .. table.concat(missing, ", ") .. boostTag .. boostDescStr .. unlocksStr .. abilityStr
-            local eraKey = tech.EraType or "UNKNOWN"
-            if not lockedTechsByEra[eraKey] then lockedTechsByEra[eraKey] = {} end
-            table.insert(lockedTechsByEra[eraKey], line)
+            local prereqStr = ""
+            if techPrereqs[tech.TechnologyType] then
+                prereqStr = " (needs: " .. table.concat(techPrereqs[tech.TechnologyType], ",") .. ")"
+            end
+            local flag = (turns >= 0 and turns <= 2) and " !! GRAB THIS" or ""
+            local line = "  " .. Locale.Lookup(tech.Name) .. " (" .. tech.TechnologyType .. ")" .. eraStr .. " - " .. pct .. "%, " .. turnsText(turns, "science") .. boostStr .. boostDescStr .. unlocksStr .. abilityStr .. prereqStr .. flag
+            table.insert(techOptions, {turns = turns, line = line})
         end
     end
-end
-emitByEra("Locked techs (prerequisites missing):", lockedTechsByEra)
+    if #techOptions > 0 then
+        table.sort(techOptions, function(a, b) return a.turns < b.turns end)
+        emit("")
+        emit("Available techs:")
+        for _, t in ipairs(techOptions) do emit(t.line) end
+    end
 
--- Locked civics (all eras, prerequisites missing). Civics the engine has not
--- revealed yet (the future era) are left out, as the native civics tree
--- hides them.
-local lockedCivicsByEra = {}
-for civic in GameInfo.Civics() do
-    if not cu:HasCivic(civic.Index) and not cu:CanProgress(civic.Index) and cu:IsCivicRevealed(civic.Index) then
-        local missing = {}
-        if civicPrereqs[civic.CivicType] then
-            for _, pType in ipairs(civicPrereqs[civic.CivicType]) do
-                local pEntry = GameInfo.Civics[pType]
-                if pEntry and not cu:HasCivic(pEntry.Index) then
-                    table.insert(missing, (Locale.Lookup(pEntry.Name):gsub("|", "/")))
+    -- Available civics. Ask the engine (CanProgress, as the native civics
+    -- chooser does) instead of checking GameInfo.CivicPrereqs: most future-era
+    -- civics have no rows there because their prerequisites are randomized per
+    -- game, so a static check wrongly reads them as having none.
+    local civicOptions = {}
+    for civic in GameInfo.Civics() do
+        if not cu:HasCivic(civic.Index) then
+            if cu:CanProgress(civic.Index) then
+                local cost = cu:GetCultureCost(civic.Index)
+                local currentProg = 0
+                pcall(function() currentProg = cu:GetCulturalProgress(civic.Index) end)
+                local pct2 = cost > 0 and math.floor(currentProg * 100 / cost) or 0
+                local turns2 = cu:GetTurnsToProgressCivic(civic.Index)
+                local boosted2 = cu:HasBoostBeenTriggered(civic.Index)
+                local boostDesc2 = ""
+                local b2 = boostsByCivic[civic.CivicType]
+                if b2 and b2.TriggerDescription then
+                    boostDesc2 = Locale.Lookup(b2.TriggerDescription):gsub("|", "/")
                 end
+                local eraStr = civic.EraType and (" [" .. eraLabel(civic.EraType) .. "]") or ""
+                local boostStr = boosted2 and " BOOSTED" or ""
+                local boostDescStr = (boostDesc2 ~= "" and (" [Boost: " .. boostDesc2 .. "]")) or ""
+                local unlocksStr = buildUnlocks("PrereqCivic", "InitiatorPrereqCivic", civic.CivicType, true)
+                local abilityStr = descStrFor(civic)
+                local prereqStr = ""
+                if civicPrereqs[civic.CivicType] then
+                    prereqStr = " (needs: " .. table.concat(civicPrereqs[civic.CivicType], ",") .. ")"
+                end
+                local flag = (turns2 >= 0 and turns2 <= 2) and " !! GRAB THIS" or ""
+                local line = "  " .. Locale.Lookup(civic.Name) .. " (" .. civic.CivicType .. ")" .. eraStr .. " - " .. pct2 .. "%, " .. turnsText(turns2, "culture") .. boostStr .. boostDescStr .. unlocksStr .. abilityStr .. prereqStr .. flag
+                table.insert(civicOptions, {turns = turns2, line = line})
             end
         end
-        if #missing > 0 then
-            local boostDesc = ""
-            local b = boostsByCivic[civic.CivicType]
-            if b and b.TriggerDescription then boostDesc = Locale.Lookup(b.TriggerDescription):gsub("|", "/") end
-            local boostTag = cu:HasBoostBeenTriggered(civic.Index) and " BOOSTED" or ""
-            local boostDescStr = (boostDesc ~= "" and (" [Boost: " .. boostDesc .. "]")) or ""
-            local unlocksStr = buildUnlocks("PrereqCivic", "InitiatorPrereqCivic", civic.CivicType, true)
-            local abilityStr = descStrFor(civic)
-            local line = "  " .. Locale.Lookup(civic.Name):gsub("|", "/") .. " (" .. civic.CivicType .. ") - needs: " .. table.concat(missing, ", ") .. boostTag .. boostDescStr .. unlocksStr .. abilityStr
-            local eraKey = civic.EraType or "UNKNOWN"
-            if not lockedCivicsByEra[eraKey] then lockedCivicsByEra[eraKey] = {} end
-            table.insert(lockedCivicsByEra[eraKey], line)
+    end
+    if #civicOptions > 0 then
+        table.sort(civicOptions, function(a, b) return a.turns < b.turns end)
+        emit("")
+        emit("Available civics:")
+        for _, c in ipairs(civicOptions) do emit(c.line) end
+    end
+
+    emit("")
+    emit("Locked techs and civics (prerequisites missing) are listed by get_locked_techs_civics.")
+end
+
+-- Locked techs and civics (all eras, prerequisites missing).
+local function emitLocked()
+    local lockedTechsByEra = {}
+    for tech in GameInfo.Technologies() do
+        if not te:HasTech(tech.Index) and not te:CanResearch(tech.Index) then
+            local missing = {}
+            if techPrereqs[tech.TechnologyType] then
+                for _, pType in ipairs(techPrereqs[tech.TechnologyType]) do
+                    local pEntry = GameInfo.Technologies[pType]
+                    if pEntry and not te:HasTech(pEntry.Index) then
+                        table.insert(missing, (Locale.Lookup(pEntry.Name):gsub("|", "/")))
+                    end
+                end
+            end
+            if #missing > 0 then
+                local boostDesc = ""
+                local b = boostsByTech[tech.TechnologyType]
+                if b and b.TriggerDescription then boostDesc = Locale.Lookup(b.TriggerDescription):gsub("|", "/") end
+                local boostTag = te:HasBoostBeenTriggered(tech.Index) and " BOOSTED" or ""
+                local boostDescStr = (boostDesc ~= "" and (" [Boost: " .. boostDesc .. "]")) or ""
+                local unlocksStr = buildUnlocks("PrereqTech", "InitiatorPrereqTech", tech.TechnologyType, false)
+                local abilityStr = descStrFor(tech)
+                local line = "  " .. Locale.Lookup(tech.Name):gsub("|", "/") .. " (" .. tech.TechnologyType .. ") - needs: " .. table.concat(missing, ", ") .. boostTag .. boostDescStr .. unlocksStr .. abilityStr
+                local eraKey = tech.EraType or "UNKNOWN"
+                if not lockedTechsByEra[eraKey] then lockedTechsByEra[eraKey] = {} end
+                table.insert(lockedTechsByEra[eraKey], line)
+            end
         end
     end
+    local anyTechs = emitByEra("Locked techs (prerequisites missing):", lockedTechsByEra)
+
+    -- Civics the engine has not revealed yet (the future era) are left out,
+    -- as the native civics tree hides them.
+    local lockedCivicsByEra = {}
+    for civic in GameInfo.Civics() do
+        if not cu:HasCivic(civic.Index) and not cu:CanProgress(civic.Index) and cu:IsCivicRevealed(civic.Index) then
+            local missing = {}
+            if civicPrereqs[civic.CivicType] then
+                for _, pType in ipairs(civicPrereqs[civic.CivicType]) do
+                    local pEntry = GameInfo.Civics[pType]
+                    if pEntry and not cu:HasCivic(pEntry.Index) then
+                        table.insert(missing, (Locale.Lookup(pEntry.Name):gsub("|", "/")))
+                    end
+                end
+            end
+            if #missing > 0 then
+                local boostDesc = ""
+                local b = boostsByCivic[civic.CivicType]
+                if b and b.TriggerDescription then boostDesc = Locale.Lookup(b.TriggerDescription):gsub("|", "/") end
+                local boostTag = cu:HasBoostBeenTriggered(civic.Index) and " BOOSTED" or ""
+                local boostDescStr = (boostDesc ~= "" and (" [Boost: " .. boostDesc .. "]")) or ""
+                local unlocksStr = buildUnlocks("PrereqCivic", "InitiatorPrereqCivic", civic.CivicType, true)
+                local abilityStr = descStrFor(civic)
+                local line = "  " .. Locale.Lookup(civic.Name):gsub("|", "/") .. " (" .. civic.CivicType .. ") - needs: " .. table.concat(missing, ", ") .. boostTag .. boostDescStr .. unlocksStr .. abilityStr
+                local eraKey = civic.EraType or "UNKNOWN"
+                if not lockedCivicsByEra[eraKey] then lockedCivicsByEra[eraKey] = {} end
+                table.insert(lockedCivicsByEra[eraKey], line)
+            end
+        end
+    end
+    local anyCivics = emitByEra("Locked civics (prerequisites missing):", lockedCivicsByEra)
+
+    if not anyTechs and not anyCivics then
+        emit("No locked techs or civics.")
+    end
 end
-emitByEra("Locked civics (prerequisites missing):", lockedCivicsByEra)
+
+if LOCKED_ONLY then emitLocked() else emitOverview() end
 
 print(table.concat(out, "\n"))
 print("__MCP_SENTINEL_TAG__")
