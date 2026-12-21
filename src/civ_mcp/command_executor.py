@@ -104,8 +104,16 @@ _INT_PARAMS: frozenset[str] = frozenset(
         "request_gold",
         "request_gold_per_turn",
         "request_favor",
+        "offer_third_party_war",
+        "request_third_party_war",
     }
 )
+# Flat trade params that are lists of IDs from get_trade_options.
+_INT_LIST_PARAMS: frozenset[str] = frozenset(
+    {"offer_great_works", "request_great_works", "offer_captives", "request_captives"}
+)
+# Flat trade params that are lists of [owner player ID, city ID] pairs.
+_CITY_LIST_PARAMS: frozenset[str] = frozenset({"offer_cities", "request_cities"})
 _RESOURCE_LIST_PARAMS: frozenset[str] = frozenset(
     {"offer_resources", "request_resources"}
 )
@@ -208,6 +216,22 @@ def sanitize_params(action: str, params: dict[str, Any]) -> dict[str, Any]:
                 raise ParamError(f"{where} must be a string")
         elif key in _INT_PARAMS:
             clean[key] = _as_int(value, where)
+        elif key in _INT_LIST_PARAMS:
+            if not isinstance(value, list):
+                raise ParamError(f"{where} must be a list of IDs, got {value!r}")
+            clean[key] = [_as_int(v, f"{where}[{i}]") for i, v in enumerate(value)]
+        elif key in _CITY_LIST_PARAMS:
+            if not isinstance(value, list) or not all(
+                isinstance(v, list) and len(v) == 2 for v in value
+            ):
+                raise ParamError(
+                    f"{where} must be a list of [owner player ID, city ID] pairs, "
+                    f"e.g. [[0, 393221]], got {value!r}"
+                )
+            clean[key] = [
+                [_as_int(owner, f"{where}[{i}][0]"), _as_int(city, f"{where}[{i}][1]")]
+                for i, (owner, city) in enumerate(value)
+            ]
         elif key in _RESOURCE_LIST_PARAMS:
             if not isinstance(value, str):
                 raise ParamError(

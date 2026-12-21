@@ -21,13 +21,14 @@
 --   DEAL_TERMS|SENT                       the deal is enacted but the AI's
 --                                         reply was empty: the items below are
 --                                         the deal we sent
---   DEAL_ITEM|<giver>|<item type>|<name>|<value>|<amount>|<duration>|<text>
+--   DEAL_ITEM|<giver>|<item type>|<name>|<value>|<amount>|<duration>|<extra>|<text>
 --     one per item of the AI's reply; <name> is the resource type or the
---     agreement type, <value> the item's value type
+--     agreement type, <value> the item's value type, <extra> the city's owner
+--     (CITIES) or the tech type (RESEARCH_AGREEMENT)
 --   then the sentinel. The effects of an enacted deal (peace, an alliance)
 --   show on a later frame, so callers check them on a later round trip.
 
-__MCP_DEAL_VALIDITY_HELPER__
+__MCP_DEAL_HELPERS__
 
 local me = Game.GetLocalPlayer()
 local target = __MCP_TARGET__
@@ -76,20 +77,31 @@ end
 if shown then
     for item in shown:Items() do
         local iType = item:GetType()
+        local giver = item:GetFromPlayerID()
         local itemName = ""
+        local extra = ""
         if iType == DealItemTypes.RESOURCES then
             local res = GameInfo.Resources[item:GetValueType() or -1]
             itemName = res and res.ResourceType or ""
         elseif iType == DealItemTypes.AGREEMENTS then
             itemName = mcpEnumName(DealAgreementTypes, item:GetSubType())
+            if item:GetSubType() == DealAgreementTypes.RESEARCH_AGREEMENT then
+                local tech = GameInfo.Technologies[item:GetValueType() or -1]
+                extra = tech and tech.TechnologyType or ""
+            end
+        elseif iType == DealItemTypes.CITIES then
+            -- Subtype 1: a city the receiver occupies (see mcpCityText).
+            local receiver = (giver == me) and target or me
+            extra = tostring((item:GetSubType() == 1) and receiver or giver)
         end
-        print("DEAL_ITEM|" .. item:GetFromPlayerID()
+        print("DEAL_ITEM|" .. giver
             .. "|" .. mcpEnumName(DealItemTypes, iType)
             .. "|" .. itemName
             .. "|" .. tostring(item:GetValueType() or -1)
             .. "|" .. tostring(item:GetAmount() or 0)
             .. "|" .. tostring(item:GetDuration() or 0)
-            .. "|" .. mcpDealItemText(item))
+            .. "|" .. extra
+            .. "|" .. mcpDealItemText(item, me, target))
     end
 end
 if __MCP_dealStatements then __MCP_dealStatements[key] = nil end

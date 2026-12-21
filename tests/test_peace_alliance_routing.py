@@ -19,7 +19,8 @@ import types
 
 from civ_mcp import server, seats as seats_mod
 from civ_mcp.deal_mailbox import SerializedDealItem
-from civ_mcp.handoff import HandoffConfig, _lua_add_deal_item
+from civ_mcp.handoff import HandoffConfig
+from civ_mcp.lua.diplomacy import lua_add_deal_item
 from civ_mcp.lua.diplomacy import (
     _eligibility_guard_lua,
     build_check_proposal_eligibility,
@@ -115,7 +116,7 @@ class TestBuildersReuseGuard:
         assert "action.TargetPrereqCivic" in lua
         # And it still adds the ALLIANCE agreement item with a value type.
         assert "SetSubType(DealAgreementTypes.ALLIANCE)" in lua
-        assert "ai:SetValueType(aRow.Index)" in lua
+        assert "ai:SetValueType(r.Index)" in lua
         assert 'GameInfo.Alliances["ALLIANCE_MILITARY"]' in lua
 
 
@@ -187,8 +188,12 @@ class TestParseTradeParamsPeaceAlliance:
 
 
 # ---------------------------------------------------------------------------
-# _lua_add_deal_item
+# lua_add_deal_item (the single item builder of every deal path)
 # ---------------------------------------------------------------------------
+
+
+def _lua_add_deal_item(from_var, item):
+    return lua_add_deal_item(item, from_var, "other")
 
 
 def _item(**kw):
@@ -273,19 +278,25 @@ class TestLuaAddDealItemAgreement:
         assert "SetSubType(DealAgreementTypes.ALLIANCE)" in lua
         assert 'GameInfo.Alliances["ALLIANCE_MILITARY"]' in lua
         assert "ai:SetValueType(r.Index)" in lua
-        # The value set is guarded by an alliance check.
-        assert "DealAgreementTypes.ALLIANCE == DealAgreementTypes.ALLIANCE" in lua
 
-    def test_alliance_human_uses_int_value_type(self):
-        """Human alliance items carry the int alliance-type index from the
-        engine; no GameInfo lookup, but still guarded by the alliance check."""
+    def test_human_agreement_value_is_set_as_is(self):
+        """Human agreement items carry the engine's value (alliance type
+        index, war target); it is set as it came, with no GameInfo lookup."""
         lua = _lua_add_deal_item(
-            "me", _item(subtype=547027585, value_type=2)
+            "me", _item(subtype=1764885355, value_type=2)
         )
-        assert "SetSubType(547027585)" in lua
+        assert "SetSubType(1764885355)" in lua
         assert "ai:SetValueType(2)" in lua
-        assert "547027585 == DealAgreementTypes.ALLIANCE" in lua
         assert "GameInfo.Alliances" not in lua
+
+    def test_war_type_from_the_engine_option(self):
+        """A third-party war carries the WarType the engine's option gave."""
+        lua = _lua_add_deal_item(
+            "me", _item(subtype="THIRD_PARTY_WAR", value_type=0, war_type=1941490022)
+        )
+        assert "ai:SetValueType(0)" in lua
+        assert 'ai:SetParameterValue("WarType", 1941490022)' in lua
+        assert 'GameInfo.Wars["JOINT_WAR"]' not in lua
 
     def test_non_alliance_agreement_has_no_value_type(self):
         lua = _lua_add_deal_item("me", _item(subtype="OPEN_BORDERS"))
@@ -342,12 +353,27 @@ class TestLuaAddDealItemOtherTypes:
         assert "SetAmount(100)" in lua
         assert "SetDuration(0)" in lua
 
-    def test_city_uses_value_type(self):
+    def test_city_uses_the_native_five_argument_add(self):
+        """OnClickAvailableCity: AddItemOfType(CITIES, from, to, subType, id)."""
         lua = _lua_add_deal_item(
-            "me", _item(item_type="CITY", value_type=7)
+            "me", _item(item_type="CITY", subtype=1, value_type=393221)
         )
-        assert "AddItemOfType(DealItemTypes.CITIES, me)" in lua
-        assert "SetValueType(7)" in lua
+        assert "AddItemOfType(DealItemTypes.CITIES, me, other, 1, 393221)" in lua
+        assert "ci:SetSubType(1)" in lua
+        assert "ci:SetValueType(393221)" in lua
+
+    def test_great_work_sets_type_and_index(self):
+        lua = _lua_add_deal_item(
+            "me", _item(item_type="GREAT_WORK", subtype=55, value_type=4)
+        )
+        assert "AddItemOfType(DealItemTypes.GREATWORK, me)" in lua
+        assert "gw:SetSubType(55)" in lua
+        assert "gw:SetValueType(4)" in lua
+
+    def test_captive_sets_value(self):
+        lua = _lua_add_deal_item("me", _item(item_type="CAPTIVE", value_type=9))
+        assert "AddItemOfType(DealItemTypes.CAPTIVE, me)" in lua
+        assert "cp:SetValueType(9)" in lua
 
 
 # ---------------------------------------------------------------------------

@@ -192,10 +192,10 @@ def _command_in(result):
 # The live T85 counter-offer to "Diamonds for 3 gold/turn": Brazil wanted
 # Diamonds + Open Borders for 8 gold + 7 gold/turn.
 BRAZIL_COUNTER = [
-    "1|RESOURCES|RESOURCE_DIAMONDS|10|1|30|RESOURCE_DIAMONDS (30 turns) from P1",
-    "1|AGREEMENTS|OPEN_BORDERS|-1|0|30|OPEN_BORDERS (30 turns) from P1",
-    "3|GOLD||-1|8|0|8 gold from P3",
-    "3|GOLD||-1|7|30|7 gold/turn from P3",
+    "1|RESOURCES|RESOURCE_DIAMONDS|10|1|30||RESOURCE_DIAMONDS (30 turns) from P1",
+    "1|AGREEMENTS|OPEN_BORDERS|-1|0|30||OPEN_BORDERS (30 turns) from P1",
+    "3|GOLD||-1|8|0||8 gold from P3",
+    "3|GOLD||-1|7|30||7 gold/turn from P3",
 ]
 
 
@@ -226,18 +226,32 @@ class TestFormatDealAnswer:
 
     def test_counter_offer_strategic_amount_and_unsupported_items(self):
         items = [
-            "3|RESOURCES|RESOURCE_HORSES|2|6|0|6 RESOURCE_HORSES from P3",
-            "1|CITIES||5|0|0|city from P1",
+            "3|RESOURCES|RESOURCE_HORSES|2|6|0||6 RESOURCE_HORSES from P3",
+            "1|UNITS||5|0|0||item of type UNITS from P1",
         ]
         result = format_deal_answer(_answer("ADJUSTED", items), TRADE_COMMAND)
         assert '"request_resources": "RESOURCE_HORSES:6"' in result
-        assert "propose_trade cannot include: city from P1." in result
+        assert "propose_trade cannot include: item of type UNITS from P1." in result
+
+    def test_counter_offer_with_cities_great_works_and_wars(self):
+        items = [
+            "1|CITIES||131073|0|0|1|city Coba [owner P1, id 131073] from P1",
+            "3|CITIES||393221|0|0|3|city Uxmal [owner P3, id 393221] from P3",
+            "3|GREATWORK||4|0|0||great work X [index 4] from P3",
+            "3|AGREEMENTS|THIRD_PARTY_WAR|0|0|30||THIRD_PARTY_WAR against Cree (P0) from P3",
+        ]
+        command = _command_in(format_deal_answer(_answer("ADJUSTED", items), TRADE_COMMAND))
+        assert command["params"]["offer_cities"] == [[1, 131073]]
+        assert command["params"]["request_cities"] == [[3, 393221]]
+        assert command["params"]["request_great_works"] == [4]
+        assert command["params"]["request_third_party_war"] == 0
+        sanitize_params("propose_trade", command["params"])
 
     def test_alliance_counter_offer_is_a_form_alliance_command(self):
         items = [
-            "1|AGREEMENTS|ALLIANCE|3|0|30|ALLIANCE (30 turns) from P1",
-            "3|AGREEMENTS|ALLIANCE|3|0|30|ALLIANCE (30 turns) from P3",
-            "1|GOLD||-1|50|0|50 gold from P1",
+            "1|AGREEMENTS|ALLIANCE|3|0|30||ALLIANCE (30 turns) from P1",
+            "3|AGREEMENTS|ALLIANCE|3|0|30||ALLIANCE (30 turns) from P3",
+            "1|GOLD||-1|50|0||50 gold from P1",
         ]
         result = format_deal_answer(_answer("ADJUSTED", items), alliance_command("military"))
         assert "MILITARY alliance" in result
@@ -248,9 +262,9 @@ class TestFormatDealAnswer:
 
     def test_peace_counter_offer_is_a_propose_peace_command(self):
         items = [
-            "1|AGREEMENTS|MAKE_PEACE|-1|0|0|MAKE_PEACE from P1",
-            "3|AGREEMENTS|MAKE_PEACE|-1|0|0|MAKE_PEACE from P3",
-            "1|GOLD||-1|5|30|5 gold/turn from P1",
+            "1|AGREEMENTS|MAKE_PEACE|-1|0|0||MAKE_PEACE from P1",
+            "3|AGREEMENTS|MAKE_PEACE|-1|0|0||MAKE_PEACE from P3",
+            "1|GOLD||-1|5|30||5 gold/turn from P1",
         ]
         result = format_deal_answer(_answer("ADJUSTED", items), PEACE_COMMAND)
         assert "cannot include" not in result

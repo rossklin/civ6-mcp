@@ -61,7 +61,7 @@ class TestAgreementDuration:
         for sub, item in items.items():
             lua = build_propose_trade(0, [], [item])
             lookup = (
-                "local dur = mcpAgreementDuration(deal, target, me, target, "
+                "local dur = mcpAgreementDuration(deal, target, target, me, "
                 f"DealAgreementTypes.{sub}) "
             )
             assert lookup in lua

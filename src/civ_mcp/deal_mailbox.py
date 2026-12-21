@@ -41,11 +41,31 @@ class SerializedDealItem:
     subtype: int | str = -1
     name: str = ""  # resource type string for agent-constructed RESOURCE items
     alliance_type: str = ""  # e.g. "MILITARY" for agent-constructed ALLIANCE items
+    # The WarType parameter of a war agreement (THIRD_PARTY_WAR), from the
+    # engine's option entry; -1 when the item has none.
+    war_type: int = -1
     # Agent-readable label resolved by the deal shim at serialization time
     # (enum names + GameInfo are only available in the game's Lua states):
     # e.g. "Peace Treaty", "Joint War vs Rome (30 turns)", "Research Alliance".
     # Display-only — the executor reads the raw fields above.
     label: str = ""
+
+    @classmethod
+    def from_params(cls, item: dict, from_player_id: int) -> SerializedDealItem:
+        """The item for one deal-item dict the server built from an agent's
+        flat params (``server._parse_trade_params``)."""
+        return cls(
+            item_type=item["type"],
+            from_player_id=from_player_id,
+            amount=item.get("amount", 0),
+            duration=item.get("duration", 0),
+            value_type=item.get("value_type", -1),
+            subtype=item.get("subtype", -1),
+            name=item.get("name", ""),
+            alliance_type=item.get("alliance_type", ""),
+            war_type=item.get("war_type", -1),
+            label=item.get("label", ""),
+        )
 
     @property
     def is_gold_lump(self) -> bool:

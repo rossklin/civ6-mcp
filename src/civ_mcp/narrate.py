@@ -606,54 +606,6 @@ def narrate_own_abilities(own: lq.OwnAbilities) -> str:
     return "\n".join(lines)
 
 
-def narrate_deal_options(opts: lq.DealOptions) -> str:
-    lines = [
-        f"Trade options with {opts.other_civ_name} (player {opts.other_player_id}):"
-    ]
-    lines.append("\nEconomy:")
-    lines.append(
-        f"  Our gold: {opts.our_gold} ({opts.our_gpt:+d}/turn) | Favor: {opts.our_favor}"
-    )
-    lines.append(
-        f"  Their gold: {opts.their_gold} ({opts.their_gpt:+d}/turn) | Favor: {opts.their_favor}"
-    )
-    if opts.our_luxuries or opts.our_strategics:
-        lines.append("\nOur tradeable resources:")
-        if opts.our_luxuries:
-            lines.append(f"  Luxuries: {', '.join(opts.our_luxuries)}")
-        if opts.our_strategics:
-            lines.append(f"  Strategics: {', '.join(opts.our_strategics)}")
-    if opts.their_luxuries or opts.their_strategics:
-        lines.append("\nTheir tradeable resources:")
-        if opts.their_luxuries:
-            lines.append(f"  Luxuries: {', '.join(opts.their_luxuries)}")
-        if opts.their_strategics:
-            lines.append(f"  Strategics: {', '.join(opts.their_strategics)}")
-    if opts.our_cities:
-        lines.append(f"\nOur cities ({len(opts.our_cities)}):")
-        for c in opts.our_cities:
-            cap = " (CAPITAL)" if c.is_capital else ""
-            lines.append(f"  {c.name} (id={c.city_id}, pop {c.population}){cap}")
-    if opts.their_cities:
-        lines.append(f"\nTheir cities ({len(opts.their_cities)}):")
-        for c in opts.their_cities:
-            cap = " (CAPITAL)" if c.is_capital else ""
-            lines.append(f"  {c.name} (id={c.city_id}, pop {c.population}){cap}")
-    lines.append("\nAgreements:")
-    ob_status = "active" if opts.has_open_borders else "not active (available)"
-    lines.append(f"  Open borders: {ob_status}")
-    if opts.current_alliance:
-        lines.append(f"  Alliance: {opts.current_alliance} (active)")
-    elif opts.alliance_eligible:
-        lines.append(
-            "  Alliance: eligible (MILITARY, RESEARCH, CULTURAL, ECONOMIC, RELIGIOUS)"
-        )
-    else:
-        lines.append(
-            "  Alliance: not eligible (requires declared friendship + Civil Service civic on both sides)"
-        )
-    return "\n".join(lines)
-
 def city_state_lines(cs: lq.CityStateInfo, tokens_available: int) -> list[str]:
     """The lines of one city-state, as the City-States section lists it."""
     suz = f" (Suzerain: {cs.suzerain_name})" if cs.suzerain_id >= 0 else ""

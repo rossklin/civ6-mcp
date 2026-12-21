@@ -597,35 +597,6 @@ class PendingDeal:
     items_from_us: list[DealItem] = field(default_factory=list)
 
 
-@dataclass
-class TradeableCity:
-    city_id: int
-    name: str
-    population: int
-    is_capital: bool
-
-
-@dataclass
-class DealOptions:
-    """What's available to trade with a civilization."""
-
-    other_player_id: int
-    other_civ_name: str
-    our_gold: int = 0
-    our_gpt: int = 0
-    our_favor: int = 0
-    their_gold: int = 0
-    their_gpt: int = 0
-    their_favor: int = 0
-    our_luxuries: list[str] = field(default_factory=list)
-    our_strategics: list[str] = field(default_factory=list)
-    their_luxuries: list[str] = field(default_factory=list)
-    their_strategics: list[str] = field(default_factory=list)
-    our_cities: list[TradeableCity] = field(default_factory=list)
-    their_cities: list[TradeableCity] = field(default_factory=list)
-    has_open_borders: bool = False
-    alliance_eligible: bool = False
-    current_alliance: str | None = None
 
 @dataclass
 class PromotionOption:

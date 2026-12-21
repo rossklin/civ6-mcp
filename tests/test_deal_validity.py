@@ -1,6 +1,6 @@
 """A mailbox deal can become invalid between proposal and acceptance (e.g. the
 giver trades the resource away). The engine then silently refuses it, so
-every path that sends a deal checks it first (deal_validity.lua) and an
+every path that sends a deal checks it first (mcpDealProblems in deal_helpers.lua) and an
 invalid proposal is cancelled with a reason the proposer is told."""
 
 import asyncio
@@ -27,8 +27,8 @@ def _proposal() -> PendingProposal:
     )
 
 
-GATE = "local problems = mcpDealProblems(deal)"
-HELPER = "local function mcpDealProblems(deal)"
+GATE = "local problems = mcpDealProblems(deal, "
+HELPER = "local function mcpDealProblems(deal, a, b)"
 
 
 class TestBuildersCheckBeforeSending:

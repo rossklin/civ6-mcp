@@ -17,7 +17,7 @@
 -- otherwise DEAL_SENT; then the sentinel.
 
 __MCP_AGREEMENT_DURATION_HELPER__
-__MCP_DEAL_VALIDITY_HELPER__
+__MCP_DEAL_HELPERS__
 
 local me = Game.GetLocalPlayer()
 local target = __MCP_TARGET__

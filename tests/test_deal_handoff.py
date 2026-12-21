@@ -588,13 +588,13 @@ class TestLuaAddDealItem:
             items_from_proposer=[
                 SerializedDealItem(
                     item_type="CITY", from_player_id=1, amount=0,
-                    duration=0, value_type=42
+                    duration=0, value_type=42, subtype=2,
                 ),
             ],
         )
         lua = handoff.build_inject_deal_lua(0, 1, proposal)
-        assert "AddItemOfType(DealItemTypes.CITIES, fromP)" in lua
-        assert "SetValueType(42)" in lua
+        # The native 5-argument form: giver, receiver, subtype, city ID.
+        assert "AddItemOfType(DealItemTypes.CITIES, fromP, toP, 2, 42)" in lua
 
     def test_great_work_item(self):
         proposal = PendingProposal(

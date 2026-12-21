@@ -34,14 +34,13 @@ from civ_mcp.lua._helpers import (
     SENTINEL,
     FreeText,
     load_lua_template,
-    lua_quote,
     lua_user_notification,
 )
 from civ_mcp.lua.diplomacy import (
+    lua_add_deal_item,
     lua_agreement_duration_helper,
+    lua_deal_helpers,
     lua_deal_validity_gate,
-    lua_deal_validity_helper,
-    lua_resource_deal_item,
 )
 
 log = logging.getLogger(__name__)
@@ -955,6 +954,7 @@ def build_deal_shim_install_lua(managed_ids: tuple[int, ...]) -> str:
 
     return (
         load_lua_template("deal_shim.lua")
+        .replace("__MCP_DEAL_HELPERS__", lua_deal_helpers())
         .replace("__MCP_MANAGED_IDS_TAG__", managed_table)
         .replace("__MCP_SENTINEL_TAG__", SENTINEL)
     )
@@ -1343,13 +1343,13 @@ def build_inject_deal_lua(
     # Build item-adding snippets
     items_lua: list[str] = []
     for item in proposal.items_from_proposer:
-        items_lua.append(_lua_add_deal_item("fromP", item))
+        items_lua.append(lua_add_deal_item(item, "fromP", "toP"))
     for item in proposal.items_from_target:
-        items_lua.append(_lua_add_deal_item("toP", item))
+        items_lua.append(lua_add_deal_item(item, "toP", "fromP"))
 
     return (
         f"{lua_agreement_duration_helper()}\n"
-        f"{lua_deal_validity_helper()}\n"
+        f"{lua_deal_helpers()}\n"
         f"local me = {human_pid} "
         f"local other = {agent_pid} "
         # Use the agent as the item source for their offers,
@@ -1367,7 +1367,7 @@ def build_inject_deal_lua(
         + " "
         # A deal that has become invalid since it was proposed (e.g. the
         # giver traded the resource away) is never shown to the human.
-        + lua_deal_validity_gate("DealManager.ClearWorkingDeal(0, me, other)")
+        + lua_deal_validity_gate("DealManager.ClearWorkingDeal(0, me, other)", "me", "other")
         + 'print("INJECTED|" .. tostring(deal:GetItemCount()) .. " items") '
         f'print("{SENTINEL}")'
     )
@@ -1517,13 +1517,17 @@ def build_execute_deal_lua(
     # Build item-adding snippets
     items_lua: list[str] = []
     for item in proposal.items_from_proposer:
-        items_lua.append(_lua_add_deal_item(str(item.from_player_id), item))
+        items_lua.append(
+            lua_add_deal_item(item, str(proposal.from_player), str(proposal.to_player))
+        )
     for item in proposal.items_from_target:
-        items_lua.append(_lua_add_deal_item(str(item.from_player_id), item))
+        items_lua.append(
+            lua_add_deal_item(item, str(proposal.to_player), str(proposal.from_player))
+        )
 
     return (
         f"{lua_agreement_duration_helper()}\n"
-        f"{lua_deal_validity_helper()}\n"
+        f"{lua_deal_helpers()}\n"
         f"local me = {accepter_pid} "
         f"local other = {proposer_pid} "
         "DealManager.ClearWorkingDeal(0, me, other) "
@@ -1538,7 +1542,7 @@ def build_execute_deal_lua(
         # The forced-deal primitive skips the engine's own validation, and an
         # invalid deal just does not happen: check first, as the native
         # screen does before it enables Accept.
-        + lua_deal_validity_gate("DealManager.ClearWorkingDeal(0, me, other)")
+        + lua_deal_validity_gate("DealManager.ClearWorkingDeal(0, me, other)", "me", "other")
         + "DealManager.SendWorkingDeal(1, me, other) "
         f"{_lua_close_diplo_session()} "
         'print("DEAL_EXECUTED|" .. tostring(deal:GetItemCount()) .. " items") '
@@ -1546,135 +1550,3 @@ def build_execute_deal_lua(
     )
 
 
-# ---------------------------------------------------------------------------
-# Item serialisation helpers
-# ---------------------------------------------------------------------------
-
-# Map item type names to DealItemTypes enum members for Lua.
-_DEAL_ITEM_TYPE_LUA: dict[str, str] = {
-    "GOLD": "DealItemTypes.GOLD",
-    "RESOURCE": "DealItemTypes.RESOURCES",
-    "AGREEMENT": "DealItemTypes.AGREEMENTS",
-    "FAVOR": "DealItemTypes.FAVOR",
-    "CITY": "DealItemTypes.CITIES",
-    "GREAT_WORK": "DealItemTypes.GREATWORK",
-}
-
-
-def _lua_add_deal_item(from_var: str, item) -> str:
-    """One Lua snippet adding a :class:`SerializedDealItem` to ``deal``.
-
-    ``from_var`` is the Lua variable/expression for the player id that
-    *provides* the item (e.g. ``"me"`` or ``"other"``).
-
-    Agreement ``subtype`` has two encodings (see :class:`SerializedDealItem`):
-    agent-constructed items carry the enum *name* (rendered as
-    ``DealAgreementTypes.<name>``); human-constructed items carry the enum's
-    integer value (rendered bare, since the enum members are ints).  Alliance
-    items additionally need ``SetValueType`` with the ``GameInfo.Alliances``
-    index — agent items carry the type *name* and resolve it in Lua; human
-    items carry the int ``value_type`` straight from the engine.
-    """
-    t = item.item_type.upper()
-    dt = _DEAL_ITEM_TYPE_LUA.get(t, "DealItemTypes.GOLD")
-    amount = item.amount
-    duration = item.duration
-
-    if t == "GOLD":
-        return (
-            f"do local gi = deal:AddItemOfType({dt}, {from_var}) "
-            f"if gi then gi:SetAmount({amount}) "
-            f"gi:SetDuration({duration}) end end "
-        )
-    elif t == "RESOURCE":
-        # Agent-constructed items carry the resource type name (resolve via
-        # GameInfo here); human-constructed items carry the int value_type
-        # from the engine.
-        if item.value_type is not None and item.value_type >= 0:
-            vt = f"{int(item.value_type)}"
-        elif item.name:
-            q = lua_quote(item.name)
-            vt = f"(GameInfo.Resources[{q}] and GameInfo.Resources[{q}].Index or -1)"
-        else:
-            vt = "-1"
-        return lua_resource_deal_item(from_var, vt, amount, duration)
-    elif t == "FAVOR":
-        return (
-            f"do local fi = deal:AddItemOfType({dt}, {from_var}) "
-            f"if fi then fi:SetAmount({amount}) end end "
-        )
-    elif t == "AGREEMENT":
-        sub = item.subtype
-        if isinstance(sub, str) and sub:
-            sub_expr = f"DealAgreementTypes.{sub}"
-        else:
-            sub_expr = str(sub)  # int — enum members are ints, so this works
-        # Duration: read from the engine's list of possible deal items before
-        # the item is added, as the native trade screen does
-        # (DiplomacyDealView.lua PopulateAvailableAgreements ->
-        # OnClickAvailableAgreement).  mcpAgreementDuration comes from
-        # lua_agreement_duration_helper(); me/other are the deal's parties.
-        # A human-constructed item carries the duration the engine reported
-        # for it, used only when the lookup finds nothing.
-        dur_expr = f"mcpAgreementDuration(deal, {from_var}, me, other, {sub_expr})"
-        if duration and duration > 0:
-            dur_expr += f" or {duration}"
-        parts = [
-            f"ai:SetSubType({sub_expr})",
-            "if dur then ai:SetDuration(dur) end",
-        ]
-        has_vt = item.value_type is not None and item.value_type >= 0
-        # Joint war: ValueType = the TARGET player ID, plus the WarType
-        # parameter (native flow: DiplomacyDealView.lua
-        # OnSelectAgreementOption).  Without the
-        # ValueType the item is a joint war against nobody — invalid — and
-        # the engine's deal validation silently drops it (live-observed as
-        # an empty deal table).  Detected in LUA so both subtype encodings
-        # work: agent items carry the enum NAME (DealAgreementTypes.JOINT_WAR),
-        # human items the enum's integer value — both compare equal to
-        # DealAgreementTypes.JOINT_WAR.
-        if has_vt:
-            parts.append(
-                f"if {sub_expr} == DealAgreementTypes.JOINT_WAR then "
-                f"ai:SetValueType({item.value_type}) "
-                'pcall(function() local w = GameInfo.Wars["JOINT_WAR"] '
-                'if w then ai:SetParameterValue("WarType", w.Index) end end) '
-                "end"
-            )
-        # Alliance items additionally need SetValueType with the
-        # GameInfo.Alliances index.  Detect in Lua so it works for both
-        # encodings (agent name → DealAgreementTypes.ALLIANCE; human int →
-        # the enum's integer value).
-        at = getattr(item, "alliance_type", "") or ""
-        if at:
-            # Agent item: resolve the index by alliance-type name.
-            vt_lua = (
-                f'pcall(function() local r=GameInfo.Alliances["ALLIANCE_{at.upper()}"] '
-                f"if r then ai:SetValueType(r.Index) end end)"
-            )
-        elif has_vt:
-            # Human item: int alliance-type index straight from the engine.
-            vt_lua = f"ai:SetValueType({item.value_type})"
-        else:
-            vt_lua = ""
-        if vt_lua:
-            parts.append(
-                f"if {sub_expr} == DealAgreementTypes.ALLIANCE then {vt_lua} end"
-            )
-        return (
-            f"do local dur = {dur_expr} "
-            f"local ai = deal:AddItemOfType({dt}, {from_var}) "
-            f"if ai then {' '.join(parts)} end end "
-        )
-    elif t == "CITY":
-        return (
-            f"do local ci = deal:AddItemOfType({dt}, {from_var}) "
-            f"if ci then ci:SetValueType({item.value_type}) end end "
-        )
-    elif t == "GREAT_WORK":
-        return (
-            f"do local gw = deal:AddItemOfType({dt}, {from_var}) "
-            f"if gw then gw:SetValueType({item.value_type}) end end "
-        )
-    else:
-        return f"-- unsupported deal item type: {t} "

@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
+from civ_mcp.deal_mailbox import SerializedDealItem
 from civ_mcp.lua._helpers import (
     SENTINEL,
     _bail,
@@ -15,11 +16,9 @@ from civ_mcp.lua._helpers import (
 )
 from civ_mcp.lua.models import (
     DealItem,
-    DealOptions,
     DiplomacySession,
     OwnAbilities,
     PendingDeal,
-    TradeableCity,
     TraitInfo,
     UniqueInfo,
 )
@@ -42,7 +41,8 @@ MULTI_TURN_DEAL_DURATION = 30
 # when the engine offers no duration for an agreement.
 DEAL_DURATION_WARN_PREFIX = "WARN:DEAL_DURATION|"
 # Line prefix printed by lua_deal_validity_gate when the engine would not
-# accept a deal (deal_validity.lua); the rest of the line is the reason.
+# accept a deal (mcpDealProblems in deal_helpers.lua); the rest of the line is
+# the reason.
 DEAL_INVALID_PREFIX = "DEAL_INVALID|"
 
 
@@ -78,20 +78,22 @@ def deal_invalid_reason(lines: list[str]) -> str | None:
     return None
 
 
-def lua_deal_validity_helper() -> str:
-    """Lua defining ``mcpDealProblems(deal)`` (deal_validity.lua): nil when
-    the engine would accept the deal, else a list of readable problems. Put
-    this at the top of any script that uses :func:`lua_deal_validity_gate`."""
-    return load_lua_template("deal_validity.lua")
+def lua_deal_helpers() -> str:
+    """Lua defining the shared deal helpers (deal_helpers.lua):
+    ``mcpEnumName``, ``mcpItemText``, ``mcpDealItemText``,
+    ``mcpDealSignature`` and ``mcpDealProblems``. Put this at the top of any
+    script that builds, checks, answers or lists deals."""
+    return load_lua_template("deal_helpers.lua")
 
 
-def lua_deal_validity_gate(clear_lua: str) -> str:
+def lua_deal_validity_gate(clear_lua: str, party_a: str, party_b: str) -> str:
     """Lua snippet, after a working deal's items are added: when the engine
     would not accept ``deal``, print ``DEAL_INVALID_PREFIX`` + the reason,
     run ``clear_lua`` (clear the working deal), print the sentinel and stop
-    the script, so the deal is never sent."""
+    the script, so the deal is never sent. ``party_a``/``party_b`` are the
+    Lua variables of the deal's two players."""
     return (
-        "do local problems = mcpDealProblems(deal) "
+        f"do local problems = mcpDealProblems(deal, {party_a}, {party_b}) "
         "if problems then "
         f'print("{DEAL_INVALID_PREFIX}" .. table.concat(problems, "; ")) '
         f"{clear_lua} "
@@ -99,43 +101,136 @@ def lua_deal_validity_gate(clear_lua: str) -> str:
     )
 
 
-def lua_resource_deal_item(
-    from_var: str, value_type_expr: str, amount: int, duration: int
-) -> str:
-    """Lua snippet adding one resource item to ``deal``, as the native trade
-    screen does.
+def lua_add_deal_item(item: SerializedDealItem, from_var: str, to_var: str) -> str:
+    """Lua snippet adding one deal item to ``deal``, as the native trade
+    screen does (DiplomacyDealView.lua, OnClickAvailable*). The single item
+    builder for every deal path: agent proposals to AI civs, and mailbox
+    deals shown to the human or executed for an agent.
 
-    ``value_type_expr`` is a Lua expression for the ``GameInfo.Resources``
-    index. ``amount``/``duration``: a lump sum (duration 0) for accumulating
-    (strategic) resources, amount 1 for ``MULTI_TURN_DEAL_DURATION`` turns
-    otherwise. Whether the item can be given is checked for the whole deal by
-    :func:`lua_deal_validity_gate`.
+    ``from_var``/``to_var`` are the Lua expressions of the giving and the
+    receiving player. Items an agent named carry the values the engine's
+    possible-items entry gave (:func:`build_trade_items_check`); items the
+    human built carry the values read off the engine (deal_shim.lua).
+
+    Agreement ``subtype`` has two encodings (see :class:`SerializedDealItem`):
+    agent-built items carry the enum *name* (``DealAgreementTypes.<name>``);
+    human-built items the enum's integer value. Alliance items need
+    ``SetValueType`` with the ``GameInfo.Alliances`` index: agent items carry
+    the type name, human items the int ``value_type``.
     """
-    return (
-        f"do local ri = deal:AddItemOfType(DealItemTypes.RESOURCES, {from_var}) "
-        f"if ri then ri:SetValueType({value_type_expr}) "
-        f"ri:SetAmount({int(amount)}) ri:SetDuration({int(duration)}) end end "
-    )
+    t = item.item_type.upper()
+    amount = int(item.amount)
+    duration = int(item.duration)
+    value = item.value_type
+    has_value = value is not None and value >= 0
+
+    if t == "GOLD":
+        return (
+            f"do local gi = deal:AddItemOfType(DealItemTypes.GOLD, {from_var}) "
+            f"if gi then gi:SetAmount({amount}) gi:SetDuration({duration}) end end "
+        )
+    if t == "RESOURCE":
+        if has_value:
+            vt = str(int(value))
+        elif item.name:
+            q = lua_quote(item.name)
+            vt = f"(GameInfo.Resources[{q}] and GameInfo.Resources[{q}].Index or -1)"
+        else:
+            vt = "-1"
+        return (
+            f"do local ri = deal:AddItemOfType(DealItemTypes.RESOURCES, {from_var}) "
+            f"if ri then ri:SetValueType({vt}) "
+            f"ri:SetAmount({amount}) ri:SetDuration({duration}) end end "
+        )
+    if t == "FAVOR":
+        return (
+            f"do local fi = deal:AddItemOfType(DealItemTypes.FAVOR, {from_var}) "
+            f"if fi then fi:SetAmount({amount}) end end "
+        )
+    if t == "CITY":
+        # OnClickAvailableCity: the 5-argument form, then subtype and value.
+        sub = int(item.subtype)
+        return (
+            f"do local ci = deal:AddItemOfType(DealItemTypes.CITIES, {from_var}, "
+            f"{to_var}, {sub}, {int(value)}) "
+            f"if ci then ci:SetSubType({sub}) ci:SetValueType({int(value)}) end end "
+        )
+    if t == "GREAT_WORK":
+        # OnClickAvailableGreatWork: subtype = the great work's type
+        # (entry.ForTypeDescriptionID), value = its index.
+        return (
+            f"do local gw = deal:AddItemOfType(DealItemTypes.GREATWORK, {from_var}) "
+            f"if gw then gw:SetSubType({int(item.subtype)}) "
+            f"gw:SetValueType({int(value)}) end end "
+        )
+    if t == "CAPTIVE":
+        # OnClickAvailableBasic: value only.
+        return (
+            f"do local cp = deal:AddItemOfType(DealItemTypes.CAPTIVE, {from_var}) "
+            f"if cp then cp:SetValueType({int(value)}) end end "
+        )
+    if t == "AGREEMENT":
+        sub = item.subtype
+        sub_expr = f"DealAgreementTypes.{sub}" if isinstance(sub, str) and sub else str(sub)
+        # Duration: read from the engine's list of possible deal items before
+        # the item is added, as the native screen does (OnClickAvailableAgreement).
+        # The item's own duration (engine-reported) is only a fallback.
+        dur_expr = f"mcpAgreementDuration(deal, {from_var}, {from_var}, {to_var}, {sub_expr})"
+        if duration > 0:
+            dur_expr += f" or {duration}"
+        parts = [f"ai:SetSubType({sub_expr})", "if dur then ai:SetDuration(dur) end"]
+        if item.alliance_type:
+            parts.append(
+                f'local r = GameInfo.Alliances["ALLIANCE_{item.alliance_type.upper()}"] '
+                "if r then ai:SetValueType(r.Index) end"
+            )
+        elif has_value:
+            # OnSelectAgreementOption: the option's value (alliance type,
+            # war target, research tech), plus the WarType parameter of a
+            # war agreement.
+            parts.append(f"ai:SetValueType({int(value)})")
+            if item.war_type is not None and item.war_type != -1:
+                parts.append(
+                    f'pcall(function() ai:SetParameterValue("WarType", {int(item.war_type)}) end)'
+                )
+            else:
+                parts.append(
+                    f"if {sub_expr} == DealAgreementTypes.JOINT_WAR then "
+                    'pcall(function() local w = GameInfo.Wars["JOINT_WAR"] '
+                    'if w then ai:SetParameterValue("WarType", w.Index) end end) end'
+                )
+        return (
+            f"do local dur = {dur_expr} "
+            f"local ai = deal:AddItemOfType(DealItemTypes.AGREEMENTS, {from_var}) "
+            f"if ai then {' '.join(parts)} end end "
+        )
+    log.error("Deal item of unsupported type %r left out of the deal", t)
+    return f"-- unsupported deal item type: {t}\n"
 
 
-def build_trade_resources_check(
-    proposer_id: int, target_id: int, entries: list[tuple[str, int]]
-) -> str:
-    """Lua reporting, for each ``(RESOURCE_TYPE, giver_player_id)`` entry,
-    how the engine trades that resource and how much the giver can give
-    (InGame context, where diplomacy state is fresh).
+def build_trade_items_check(refs: list[dict]) -> str:
+    """Lua resolving the items an agent named for a deal against the
+    engine's possible deal items (trade_items_check.lua, InGame context).
 
-    Output: one ``RES|name|giver|lump|class|max|valid`` line per entry (see
-    trade_resources_check.lua), then the sentinel.
+    Each ref is ``{"kind", "from", "to", ...}`` with ``name`` (RESOURCE),
+    ``owner`` and ``id`` (CITY), ``id`` (GREATWORK, CAPTIVE), or ``sub`` and
+    ``value`` or ``tech`` (AGREEMENT). Output: one ``REF|<index>|...`` line
+    per ref, then the sentinel.
     """
-    items = ", ".join(
-        f"{{name={lua_quote(name)}, from={int(giver)}}}" for name, giver in entries
-    )
+
+    def field(key: str, value) -> str:
+        if isinstance(value, str):
+            return f"{key}={lua_quote(value)}"
+        return f"{key}={int(value)}"
+
+    entries = []
+    for i, ref in enumerate(refs):
+        fields = [f"i={i}"] + [field(k, v) for k, v in ref.items()]
+        entries.append("{" + ", ".join(fields) + "}")
     return (
-        load_lua_template("trade_resources_check.lua")
-        .replace("__MCP_PROPOSER__", str(int(proposer_id)))
-        .replace("__MCP_TARGET__", str(int(target_id)))
-        .replace("__MCP_ITEMS__", "{" + items + "}")
+        load_lua_template("trade_items_check.lua")
+        .replace("__MCP_DEAL_HELPERS__", lua_deal_helpers())
+        .replace("__MCP_REFS__", "{" + ", ".join(entries) + "}")
         .replace("__MCP_SENTINEL_TAG__", SENTINEL)
     )
 
@@ -724,132 +819,121 @@ print("{sentinel}")
 """
 
 
-def build_deal_options_query(other_player_id: int) -> str:
-    """Show what both sides can trade — resources, gold, favor, agreements (InGame)."""
-    return f"""
-local me = Game.GetLocalPlayer()
-local target = {other_player_id}
-local pDiplo = Players[me]:GetDiplomacy()
-if not Players[target] or not Players[target]:IsAlive() then {_bail(f"ERR:INVALID_PLAYER|Player {other_player_id} not found")} end
-if not pDiplo:HasMet(target) then {_bail(f"ERR:NOT_MET|Have not met player {other_player_id}")} end
-local name = Locale.Lookup(PlayerConfigurations[target]:GetCivilizationShortDescription())
-print("CIV|" .. target .. "|" .. name:gsub("|","/"))
-local ourGold = math.floor(Players[me]:GetTreasury():GetGoldBalance())
-local ourGPT = math.floor(Players[me]:GetTreasury():GetGoldYield() - Players[me]:GetTreasury():GetTotalMaintenance())
-local ourFavor = 0
-pcall(function() ourFavor = math.floor(Players[me]:GetFavor() or 0) end)
-local theirGold = math.floor(Players[target]:GetTreasury():GetGoldBalance())
-local theirGPT = math.floor(Players[target]:GetTreasury():GetGoldYield() - Players[target]:GetTreasury():GetTotalMaintenance())
-local theirFavor = 0
-pcall(function() theirFavor = math.floor(Players[target]:GetFavor() or 0) end)
-print("ECON|" .. ourGold .. "|" .. ourGPT .. "|" .. ourFavor .. "|" .. theirGold .. "|" .. theirGPT .. "|" .. theirFavor)
-for row in GameInfo.Resources() do
-    local ourAmt = Players[me]:GetResources():GetResourceAmount(row.Index)
-    local theirAmt = Players[target]:GetResources():GetResourceAmount(row.Index)
-    if ourAmt > 0 or theirAmt > 0 then
-        local rClass = row.ResourceClassType or ""
-        local rName = Locale.Lookup(row.Name)
-        print("RES|" .. rName:gsub("|","/") .. "|" .. row.ResourceType .. "|" .. rClass .. "|" .. ourAmt .. "|" .. theirAmt)
-    end
-end
-local hasOB = false
-pcall(function() hasOB = pDiplo:HasOpenBordersFrom(target) end)
-if not hasOB then pcall(function() hasOB = pDiplo:GetVisibilityOn(target) >= 2 end) end
-print("OB|" .. (hasOB and "1" or "0"))
-local ai = Players[target]:GetDiplomaticAI()
-local stateIdx = ai:GetDiplomaticStateIndex(me)
-{_lua_alliance_civics()}
-local myMissingCivic, theirMissingCivic = mcpAllianceMissingCivics(me, target)
-local allianceEligible = (stateIdx == 1 and myMissingCivic == nil and theirMissingCivic == nil)
-local currentAlliance = ""
-if stateIdx == 0 then
-    local ok3, aType = pcall(function() return pDiplo:GetAllianceType(target) end)
-    if ok3 and aType and aType >= 0 then
-        local aNames = {{"RESEARCH","CULTURAL","ECONOMIC","MILITARY","RELIGIOUS"}}
-        currentAlliance = aNames[aType+1] or ""
-    end
-end
-print("ALLIANCE|" .. (allianceEligible and "1" or "0") .. "|" .. currentAlliance)
-for _, city in Players[me]:GetCities():Members() do
-    local cName = Locale.Lookup(city:GetName()):gsub("|", "/")
-    local cid = city:GetID()
-    local pop = city:GetPopulation()
-    local isCapital = city:IsCapital() and "1" or "0"
-    print("CITY|OURS|" .. cid .. "|" .. cName .. "|" .. pop .. "|" .. isCapital)
-end
-for _, city in Players[target]:GetCities():Members() do
-    local cName = Locale.Lookup(city:GetName()):gsub("|", "/")
-    local cid = city:GetID()
-    local pop = city:GetPopulation()
-    local isCapital = city:IsCapital() and "1" or "0"
-    print("CITY|THEIRS|" .. cid .. "|" .. cName .. "|" .. pop .. "|" .. isCapital)
-end
-print("{SENTINEL}")
-"""
+def build_trade_options_query(other_player_id: int) -> str:
+    """Lua (InGame) listing what each side can put into a deal with the
+    player: the engine's possible deal items (trade_options.lua). Read the
+    output with :func:`format_trade_options`."""
+    return (
+        load_lua_template("trade_options.lua")
+        .replace("__MCP_DEAL_HELPERS__", lua_deal_helpers())
+        .replace("__MCP_TARGET__", str(int(other_player_id)))
+        .replace("__MCP_SENTINEL_TAG__", SENTINEL)
+    )
 
 
-def parse_deal_options_response(lines: list[str]) -> DealOptions:
-    """Parse the deal options query response."""
-    opts = DealOptions(other_player_id=0, other_civ_name="")
+# How an agent puts each agreement into a deal command: {side} is offer or
+# request. None means the agreement has its own command.
+_AGREEMENT_PARAMS: dict[str, str | None] = {
+    "OPEN_BORDERS": "{side}_open_borders: true",
+    "JOINT_WAR": "joint_war_target: <player ID>",
+    "THIRD_PARTY_WAR": "{side}_third_party_war: <player ID>",
+    "RESEARCH_AGREEMENT": "research_agreement_tech: <TECH type>",
+    "MAKE_PEACE": None,
+    "ALLIANCE": None,
+}
+_AGREEMENT_COMMANDS = {"MAKE_PEACE": "propose_peace", "ALLIANCE": "form_alliance"}
+
+
+def format_trade_options(lines: list[str], other_player_id: int) -> str:
+    """The agent's text for :func:`build_trade_options_query`: per side, each
+    tradeable item with the deal param that puts it into a deal."""
+    civ = f"P{other_player_id}"
+    at_war = False
+    errors: list[str] = []
+    by_side: dict[str, list[str]] = {"offer": [], "request": []}
+    options: dict[tuple[str, str], list[str]] = {}
+    cede_occupied = False
     for line in lines:
-        if line.startswith("CIV|"):
-            parts = line.split("|")
-            if len(parts) >= 3:
-                opts.other_player_id = int(parts[1])
-                opts.other_civ_name = parts[2]
-        elif line.startswith("ECON|"):
-            parts = line.split("|")
-            if len(parts) >= 7:
-                opts.our_gold = int(parts[1])
-                opts.our_gpt = int(parts[2])
-                opts.our_favor = int(parts[3])
-                opts.their_gold = int(parts[4])
-                opts.their_gpt = int(parts[5])
-                opts.their_favor = int(parts[6])
-        elif line.startswith("RES|"):
-            parts = line.split("|")
-            if len(parts) >= 6:
-                name = parts[1]
-                res_type = parts[2]
-                res_class = parts[3]
-                our_amt = int(parts[4])
-                their_amt = int(parts[5])
-                is_luxury = "LUXURY" in res_class
-                is_strategic = "STRATEGIC" in res_class
-                if our_amt > 0:
-                    label = f"{name} x{our_amt}" if our_amt > 1 else name
-                    if is_luxury:
-                        opts.our_luxuries.append(label)
-                    elif is_strategic:
-                        opts.our_strategics.append(label)
-                if their_amt > 0:
-                    label = f"{name} x{their_amt}" if their_amt > 1 else name
-                    if is_luxury:
-                        opts.their_luxuries.append(label)
-                    elif is_strategic:
-                        opts.their_strategics.append(label)
-        elif line.startswith("OB|"):
-            opts.has_open_borders = line.split("|")[1] == "1"
-        elif line.startswith("ALLIANCE|"):
-            parts = line.split("|")
-            if len(parts) >= 3:
-                opts.alliance_eligible = parts[1] == "1"
-                if parts[2]:
-                    opts.current_alliance = parts[2]
-        elif line.startswith("CITY|"):
-            parts = line.split("|")
-            if len(parts) >= 6:
-                city = TradeableCity(
-                    city_id=int(parts[2]),
-                    name=parts[3],
-                    population=int(parts[4]),
-                    is_capital=parts[5] == "1",
-                )
-                if parts[1] == "OURS":
-                    opts.our_cities.append(city)
+        if line.startswith("ERR:"):
+            if line.startswith(("ERR:INVALID_PLAYER", "ERR:NOT_MET")):
+                return f"Error: {line[4:]}"
+            log.warning("Trade options: %s", line)
+            errors.append(line[4:])
+            continue
+        parts = line.split("|")
+        if parts[0] == "CIV" and len(parts) >= 3:
+            civ = f"{parts[1]} (P{other_player_id})"
+            at_war = parts[2] == "1"
+        elif parts[0] == "OPT" and len(parts) >= 4 and parts[1] in by_side:
+            side, kind, f = parts[1], parts[2], parts[3:]
+            out = by_side[side]
+            if kind == "GOLD":
+                if int(float(f[1])) > 0:
+                    out.append(f"Gold per turn: up to {f[0]} ({side}_gold_per_turn)")
                 else:
-                    opts.their_cities.append(city)
-    return opts
+                    out.append(f"Gold: up to {f[0]} ({side}_gold)")
+            elif kind == "FAVOR":
+                out.append(f"Diplomatic favor: up to {f[0]} ({side}_favor)")
+            elif kind == "RESOURCE":
+                res, lump, max_amount, valid = f[0], f[1] == "1", f[2], f[3] == "1"
+                ref = f"{res}:<1-{max_amount}>" if lump else res
+                note = "strategic, one-off amount" if lump else f"luxury, {MULTI_TURN_DEAL_DURATION} turns"
+                if not valid:
+                    note += "; the receiver has no room for it now"
+                out.append(f"{ref} ({note}) ({side}_resources)")
+            elif kind == "AGREEMENT":
+                name, duration, usable = f[0], f[1], f[2] == "1"
+                if name in _AGREEMENT_PARAMS and _AGREEMENT_PARAMS[name] is None:
+                    how = f"use {_AGREEMENT_COMMANDS[name]}"
+                else:
+                    how = (_AGREEMENT_PARAMS.get(name) or "not supported by the tools").format(side=side)
+                dur = f", {duration} turns" if duration not in ("", "0") else ""
+                note = "" if usable else " — not possible now"
+                out.append(f"{name}{dur} ({how}){note}")
+                options[(side, name)] = []
+            elif kind == "AGREEMENT_OPTION":
+                options.setdefault((side, f[0]), []).append(f"{f[1]} ({f[2]})")
+            elif kind == "CITY":
+                owner, city_id, usable, text = f[0], f[1], f[2] == "1", "|".join(f[3:])
+                cede_occupied = cede_occupied or "formally ceded" in text
+                note = "" if usable else " — not possible now"
+                out.append(f"[{owner}, {city_id}] {text} ({side}_cities){note}")
+            elif kind in ("GREATWORK", "CAPTIVE"):
+                ident, usable, text = f[0], f[1] == "1", "|".join(f[2:])
+                key = "great_works" if kind == "GREATWORK" else "captives"
+                note = "" if usable else " — not possible now"
+                out.append(f"{ident}: {text} ({side}_{key}){note}")
+
+    for (side, name), opts in options.items():
+        if opts:
+            for i, line in enumerate(by_side[side]):
+                if line.startswith(name):
+                    by_side[side][i] = line + "; options: " + ", ".join(opts)
+
+    out = [f"Trade options with {civ}:"]
+    if at_war:
+        out.append(
+            "At war: only a peace deal is possible (propose_peace, with the items "
+            "below as trade items)."
+        )
+    if cede_occupied:
+        out.append(
+            "A city one side holds that the other side owned before (occupied) "
+            "is formally ceded in a peace deal by default; to get it back "
+            "instead, request its return item."
+        )
+    for side, title in (
+        ("offer", "You can give (offer_* params)"),
+        ("request", f"{civ} can give you (request_* params)"),
+    ):
+        out.append(f"{title}:")
+        if by_side[side]:
+            out.extend(f"  {line}" for line in by_side[side])
+        else:
+            out.append("  nothing")
+    if errors:
+        out.append("Could not read: " + "; ".join(errors))
+    return "\n".join(out)
 
 
 def build_pending_deals_query() -> str:
@@ -943,99 +1027,17 @@ print("{SENTINEL}")
 """
 
 
-def _lua_deal_item(from_var: str, item: dict) -> str:
-    """Generate Lua snippet to add one item to the working deal.
-
-    from_var: Lua variable name for the player ID (e.g. "me" or "target").
-    item: dict with keys type, amount, and optionally name, duration.
-    """
-    t = item["type"].upper()
-    amount = item.get("amount", 0)
-    duration = item.get("duration", 0)
-
-    if t == "GOLD":
-        return (
-            f"do local gi = deal:AddItemOfType(DealItemTypes.GOLD, {from_var}) "
-            f"if gi then gi:SetAmount({amount}) gi:SetDuration({duration}) end end"
-        )
-    elif t == "RESOURCE":
-        res_name = lua_quote(item["name"])
-        return (
-            f"if GameInfo.Resources[{res_name}] then "
-            + lua_resource_deal_item(
-                from_var,
-                f"GameInfo.Resources[{res_name}].Index",
-                item["amount"],
-                item["duration"],
-            )
-            + "end"
-        )
-    elif t == "FAVOR":
-        return (
-            f"do local fi = deal:AddItemOfType(DealItemTypes.FAVOR, {from_var}) "
-            f"if fi then fi:SetAmount({amount}) end end"
-        )
-    elif t == "AGREEMENT":
-        subtype = item["subtype"]  # "OPEN_BORDERS", "JOINT_WAR", "ALLIANCE"
-        # Every agreement takes its duration from the engine's list of
-        # possible deal items, read before the item is added — the native
-        # flow (DiplomacyDealView.lua PopulateAvailableAgreements ->
-        # OnClickAvailableAgreement). mcpAgreementDuration comes from
-        # lua_agreement_duration_helper(); me/target are the deal's parties.
-        head = (
-            f"do local dur = mcpAgreementDuration(deal, {from_var}, me, target, "
-            f"DealAgreementTypes.{subtype}) "
-            f"local ai = deal:AddItemOfType(DealItemTypes.AGREEMENTS, {from_var}) "
-            f"if ai then ai:SetSubType(DealAgreementTypes.{subtype}) "
-            f"if dur then ai:SetDuration(dur) end "
-        )
-        if subtype == "JOINT_WAR":
-            # Native flow (DiplomacyDealView.lua OnSelectAgreementOption):
-            # ValueType = the TARGET PLAYER ID of the war, plus a WarType
-            # parameter (GameInfo.Wars row, display naming). Without the
-            # ValueType the deal is a joint war against nobody.  Key is
-            # "value_type" (the mailbox/filing convention); "value" kept as a
-            # legacy fallback.
-            target = item.get("value_type", item.get("value", 0))
-            return (
-                f"{head}"
-                f"ai:SetValueType({target}) "
-                f'local warRow = GameInfo.Wars["JOINT_WAR"] '
-                f'if warRow then pcall(function() ai:SetParameterValue("WarType", warRow.Index) end) end '
-                f"end end"
-            )
-        if subtype == "ALLIANCE":
-            # ValueType = the alliance type index (GameInfo.Alliances row),
-            # same as build_form_alliance. Without it the deal defaults to
-            # index 0 (Research) regardless of the requested type.
-            a_type = item.get("alliance_type", "")
-            return (
-                f"{head}"
-                f'local aRow = GameInfo.Alliances["ALLIANCE_{a_type}"] '
-                f"if aRow then pcall(function() ai:SetValueType(aRow.Index) end) end "
-                f"end end"
-            )
-        return f"{head}end end"
-    elif t == "CITY":
-        city_id = item["city_id"]
-        return (
-            f"do local ci = deal:AddItemOfType(DealItemTypes.CITIES, {from_var}) "
-            f"if ci then ci:SetValueType({city_id}) end end"
-        )
-    else:
-        return f"-- unsupported deal item type: {t}"
-
-
 def build_propose_trade(
     other_player_id: int,
     offer_items: list[dict],
     request_items: list[dict],
 ) -> str:
-    """Build a trade deal proposal and send it (InGame context).
+    """Build a trade deal proposal and send it (InGame context, step 1 of 2).
 
     offer_items: items we give to them (from us).
     request_items: items we want from them.
-    Each item dict: {type: GOLD|RESOURCE|FAVOR|AGREEMENT|CITY, amount: int, name: str, duration: int, subtype: str, city_id: int}
+    Each item is a dict built by ``server._parse_trade_params`` (see
+    :meth:`SerializedDealItem.from_params`).
     """
     precheck = (
         f'if not pDiplo:HasMet(target) then {_bail("ERR:NOT_MET|Have not met player " + str(other_player_id))} end '
@@ -1050,8 +1052,14 @@ def _trade_items_lua(offer_items: list[dict], request_items: list[dict]) -> str:
     """Lua adding the trade items of a proposal to ``deal``: ``offer_items``
     from us (``me``), ``request_items`` from ``target``."""
     return " ".join(
-        [_lua_deal_item("me", item) for item in offer_items]
-        + [_lua_deal_item("target", item) for item in request_items]
+        [
+            lua_add_deal_item(SerializedDealItem.from_params(item, -1), "me", "target")
+            for item in offer_items
+        ]
+        + [
+            lua_add_deal_item(SerializedDealItem.from_params(item, -1), "target", "me")
+            for item in request_items
+        ]
     )
 
 
@@ -1068,12 +1076,14 @@ def _build_propose_deal(other_player_id: int, precheck: str, items_lua: str) -> 
     invalid_gate = lua_deal_validity_gate(
         "DealManager.ClearWorkingDeal(DealDirection.OUTGOING, me, target) "
         'print("ERR:INVALID_DEAL|The game would not accept this deal: " '
-        '.. table.concat(problems, "; "))'
+        '.. table.concat(problems, "; "))',
+        "me",
+        "target",
     )
     return (
         load_lua_template("propose_deal.lua")
         .replace("__MCP_AGREEMENT_DURATION_HELPER__", lua_agreement_duration_helper())
-        .replace("__MCP_DEAL_VALIDITY_HELPER__", lua_deal_validity_helper())
+        .replace("__MCP_DEAL_HELPERS__", lua_deal_helpers())
         .replace("__MCP_TARGET__", str(int(other_player_id)))
         .replace("__MCP_PRECHECK__", precheck)
         .replace("__MCP_ITEMS__", items_lua)
@@ -1092,7 +1102,7 @@ def build_deal_answer_query(other_player_id: int, final: bool) -> str:
     """
     return (
         load_lua_template("deal_answer.lua")
-        .replace("__MCP_DEAL_VALIDITY_HELPER__", lua_deal_validity_helper())
+        .replace("__MCP_DEAL_HELPERS__", lua_deal_helpers())
         .replace("__MCP_TARGET__", str(int(other_player_id)))
         .replace("__MCP_FINAL__", "true" if final else "false")
         .replace("__MCP_CLOSE_SESSION__", _lua_close_diplo_session())
@@ -1116,40 +1126,68 @@ class DealCommand:
 TRADE_COMMAND = DealCommand()
 
 
+@dataclass(frozen=True)
+class ReplyItem:
+    """One ``DEAL_ITEM`` line of deal_answer.lua: an item of the AI's reply."""
+
+    text: str
+    giver: int
+    item_type: str  # DealItemTypes name: GOLD, RESOURCES, CITIES, ...
+    name: str  # resource type or agreement type
+    value: int
+    amount: int
+    duration: int
+    extra: str  # city owner (CITIES) or tech type (RESEARCH_AGREEMENT)
+
+
 def _counter_offer_command(
-    command: DealCommand,
-    target: int,
-    items: list[tuple[str, int, str, str, int, int, int]],
-    me: int,
+    command: DealCommand, target: int, items: list[ReplyItem], me: int
 ) -> tuple[dict, list[str]]:
     """The command that proposes ``items`` (the AI's reply), and the texts of
-    the items it cannot express.
-
-    ``items`` are ``(text, giver, item_type, name, value, amount, duration)``.
-    """
+    the items it cannot express. The params are those of
+    ``server._parse_trade_params``."""
     params: dict = {"other_player_id": target, **dict(command.params)}
-    resources: dict[str, list[str]] = {"offer": [], "request": []}
+    lists: dict[str, list] = {}
     left_out: list[str] = []
-    for text, giver, item_type, name, value, amount, duration in items:
-        side = "offer" if giver == me else "request"
-        if item_type == "AGREEMENTS" and name == command.own_agreement:
+
+    def add(key: str, value) -> None:
+        lists.setdefault(key, []).append(value)
+
+    for it in items:
+        side = "offer" if it.giver == me else "request"
+        if it.item_type == "AGREEMENTS" and it.name == command.own_agreement:
             continue
-        if item_type == "GOLD":
-            key = f"{side}_gold_per_turn" if duration > 0 else f"{side}_gold"
-            params[key] = params.get(key, 0) + amount
-        elif item_type == "RESOURCES" and name:
-            resources[side].append(name if duration > 0 else f"{name}:{amount}")
-        elif item_type == "FAVOR":
-            params[f"{side}_favor"] = params.get(f"{side}_favor", 0) + amount
-        elif item_type == "AGREEMENTS" and name == "OPEN_BORDERS":
+        if it.item_type == "GOLD":
+            key = f"{side}_gold_per_turn" if it.duration > 0 else f"{side}_gold"
+            params[key] = params.get(key, 0) + it.amount
+        elif it.item_type == "RESOURCES" and it.name:
+            add(f"{side}_resources", it.name if it.duration > 0 else f"{it.name}:{it.amount}")
+        elif it.item_type == "FAVOR":
+            params[f"{side}_favor"] = params.get(f"{side}_favor", 0) + it.amount
+        elif it.item_type == "CITIES" and it.extra:
+            add(f"{side}_cities", [int(it.extra), it.value])
+        elif it.item_type == "GREATWORK":
+            add(f"{side}_great_works", it.value)
+        elif it.item_type == "CAPTIVE":
+            add(f"{side}_captives", it.value)
+        elif it.item_type == "AGREEMENTS" and it.name == "OPEN_BORDERS":
             params[f"{side}_open_borders"] = True
-        elif item_type == "AGREEMENTS" and name == "JOINT_WAR":
-            params["joint_war_target"] = value
+        elif it.item_type == "AGREEMENTS" and it.name == "JOINT_WAR":
+            params["joint_war_target"] = it.value
+        elif it.item_type == "AGREEMENTS" and it.name == "THIRD_PARTY_WAR":
+            params[f"{side}_third_party_war"] = it.value
+        elif it.item_type == "AGREEMENTS" and it.name == "RESEARCH_AGREEMENT" and it.extra:
+            params["research_agreement_tech"] = it.extra
         else:
-            left_out.append(text)
-    for side, names in resources.items():
-        if names:
-            params[f"{side}_resources"] = ",".join(names)
+            left_out.append(it.text)
+    for key, values in lists.items():
+        if key.endswith("_resources"):
+            params[key] = ",".join(values)
+        elif key.endswith("_cities"):
+            # Both sides' copies of a mutual item come back once per side.
+            params[key] = [list(v) for v in dict.fromkeys(tuple(v) for v in values)]
+        else:
+            params[key] = list(dict.fromkeys(values))
     return {"action": command.action, "params": params}, left_out
 
 
@@ -1167,7 +1205,7 @@ def format_deal_answer(lines: list[str], command: DealCommand) -> str:
     what = command.what
     answer = civ = ""
     me = target = -1
-    items: list[tuple[str, int, str, str, int, int, int]] = []
+    items: list[ReplyItem] = []
     for line in lines:
         if line.startswith("ERR:"):
             return f"Error: {line[4:]}"
@@ -1175,16 +1213,17 @@ def format_deal_answer(lines: list[str], command: DealCommand) -> str:
         if parts[0] == "DEAL_ANSWER" and len(parts) >= 5:
             answer, civ = parts[1], "|".join(parts[4:])
             me, target = int(float(parts[2])), int(float(parts[3]))
-        elif parts[0] == "DEAL_ITEM" and len(parts) >= 8:
+        elif parts[0] == "DEAL_ITEM" and len(parts) >= 9:
             items.append(
-                (
-                    "|".join(parts[7:]),
-                    int(float(parts[1])),
-                    parts[2],
-                    parts[3],
-                    int(float(parts[4])),
-                    int(float(parts[5])),
-                    int(float(parts[6])),
+                ReplyItem(
+                    text="|".join(parts[8:]),
+                    giver=int(float(parts[1])),
+                    item_type=parts[2],
+                    name=parts[3],
+                    value=int(float(parts[4])),
+                    amount=int(float(parts[5])),
+                    duration=int(float(parts[6])),
+                    extra=parts[7],
                 )
             )
     if not answer:
@@ -1192,8 +1231,8 @@ def format_deal_answer(lines: list[str], command: DealCommand) -> str:
         return "Error: the proposal gave no result: " + " ".join(lines)
 
     def terms(prefix: str) -> str:
-        give = [t for t, giver, *_ in items if giver == me]
-        get = [t for t, giver, *_ in items if giver != me]
+        give = [it.text for it in items if it.giver == me]
+        get = [it.text for it in items if it.giver != me]
         return (
             f"\n  {prefix} give: {', '.join(give) or 'nothing'}"
             f"\n  {civ} gives: {', '.join(get) or 'nothing'}"
@@ -1314,7 +1353,8 @@ def build_form_alliance(
     return _build_propose_deal(
         other_player_id,
         _eligibility_guard_lua(other_player_id, "ALLIANCE"),
-        _lua_deal_item("me", item) + " " + _trade_items_lua(offer_items, request_items),
+        lua_add_deal_item(SerializedDealItem.from_params(item, -1), "me", "target")
+        + _trade_items_lua(offer_items, request_items),
     )
 
 
