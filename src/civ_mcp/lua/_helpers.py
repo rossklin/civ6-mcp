@@ -272,15 +272,41 @@ def lua_production_check() -> str:
     return load_lua_template("production_check.lua")
 
 
+#: The kinds of notification the server sends the human, by the prefix of
+#: their hidden marker: (notification type, icon name). Each kind has a type
+#: of its own, because the notification panel stacks by type and shows one
+#: icon per stack. The base game defines no icon for the user-defined types,
+#: so notification_icon_hook.lua sets these in the panel. The icons are the
+#: game's own (Base/Assets/UI/Icons/Icons_Notifications.xml).
+USER_NOTIFICATION_KINDS: dict[str, tuple[str, str]] = {
+    "MCPDEAL": ("NOTIFICATION_USER_DEFINED_1", "ICON_NOTIFICATION_DIPLOMACY_SESSION"),
+    "MCPDIPLO": ("NOTIFICATION_USER_DEFINED_2", "ICON_NOTIFICATION_PLAYER_MET"),
+    "MCPCHAT": ("NOTIFICATION_USER_DEFINED_3", "ICON_NOTIFICATION_CITYSTATE_QUEST_COMPLETED"),
+}
+
+
+def lua_notification_kinds() -> str:
+    """:data:`USER_NOTIFICATION_KINDS` as a Lua table literal,
+    ``{MCPDEAL = {type = "...", icon = "..."}, ...}``."""
+    rows = ", ".join(
+        f'{prefix} = {{type = "{ntype}", icon = "{icon}"}}'
+        for prefix, (ntype, icon) in USER_NOTIFICATION_KINDS.items()
+    )
+    return "{" + rows + "}"
+
+
 def lua_user_notification() -> str:
     """Lua snippet defining ``mcpSendUserNotification(pid, marker, summary)``.
 
     The one way the server sends the human a clickable notification (deal,
     diplomacy and chat), with ``AlwaysUnique`` set so the engine does not
-    drop it as a duplicate of another one of the same type. See
+    drop it as a duplicate of another one of the same type. The type follows
+    from the marker's prefix (:data:`USER_NOTIFICATION_KINDS`). See
     ``user_notification.lua``.
     """
-    return load_lua_template("user_notification.lua")
+    return load_lua_template("user_notification.lua").replace(
+        "__MCP_NOTIFICATION_KINDS__", lua_notification_kinds()
+    )
 
 
 # Maximum number of religions in this game — defines maxReligions().

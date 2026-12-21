@@ -480,11 +480,19 @@ class TestSendDealNotificationLua:
         )
         assert "Leader\\'s deal" in lua
 
-    def test_uses_user_defined_notification_type(self):
+    def test_type_follows_from_marker_prefix(self):
+        """Each kind has its own user-defined type, so the panel stacks
+        deals, diplomacy and chat apart, each with its own icon."""
         lua = handoff.build_send_deal_notification_lua(
             0, 1, "abc123", "Test"
         )
-        assert "NOTIFICATION_USER_DEFINED_1" in lua
+        assert (
+            'MCPDEAL = {type = "NOTIFICATION_USER_DEFINED_1", '
+            'icon = "ICON_NOTIFICATION_DIPLOMACY_SESSION"}' in lua
+        )
+        assert 'marker:match("^(MCP%a+):")' in lua
+        assert "DB.MakeHash(typeName)" in lua
+        assert "__MCP_" + "NOTIFICATION_KINDS__" not in lua
 
     def test_confirmation_output(self):
         lua = handoff.build_send_deal_notification_lua(

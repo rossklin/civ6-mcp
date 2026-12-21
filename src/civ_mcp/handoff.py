@@ -42,6 +42,10 @@ from civ_mcp.lua.diplomacy import (
     lua_deal_helpers,
     lua_deal_validity_gate,
 )
+from civ_mcp.lua.notification_icons import (
+    NOTIFICATION_PANEL_STATE,
+    build_notification_icon_hook_lua,
+)
 
 log = logging.getLogger(__name__)
 
@@ -497,6 +501,26 @@ async def install_notification_handler(conn: GameConnection) -> str:
     return state or "unknown"
 
 
+async def install_notification_icons(conn: GameConnection) -> str:
+    """Give the server's notifications their icons in the notification panel.
+
+    Without this they show whatever icon the panel's reused control last
+    had. See ``notification_icon_hook.lua``.
+    """
+    lines = await conn.execute_in_named_state(
+        NOTIFICATION_PANEL_STATE, build_notification_icon_hook_lua()
+    )
+    if not lines:
+        return "absent"
+    state = next((l[10:] for l in lines if l.startswith("NOTEICONS|")), None)
+    if state is None:
+        log.warning("Notification icons: unexpected reply %r", lines)
+        return "unknown"
+    if state.startswith("failed"):
+        log.warning("Notification icons: %s", state)
+    return state
+
+
 async def unhide_chat_panel(conn: GameConnection) -> str:
     """Show the native chat panel, which single-player hides."""
     lines = await conn.execute_in_named_state(
@@ -540,6 +564,7 @@ async def install_all(
         ("Chat panel", lambda: unhide_chat_panel(conn)),
         ("Unit operation bridge", lambda: install_unit_operation_bridge(conn)),
         ("Notification handler", lambda: install_notification_handler(conn)),
+        ("Notification icons", lambda: install_notification_icons(conn)),
     ]
     report: dict[str, str] = {}
     for name, step in steps:

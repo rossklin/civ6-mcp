@@ -461,13 +461,15 @@ class TestInstallAll:
             "unhide_chat_panel",
             "install_unit_operation_bridge",
             "install_notification_handler",
+            "install_notification_icons",
         ):
             monkeypatch.setattr(handoff, name, ok)
         monkeypatch.setattr(handoff, "install_deal_shim", boom)
         report = asyncio.run(handoff.install_all(object(), HandoffConfig()))
         assert report["Deal shim"] == "failed: state gone"
         assert report["Notification handler"] == "installed"
-        assert len(report) == 10
+        assert report["Notification icons"] == "installed"
+        assert len(report) == 11
 
 
 # ---------------------------------------------------------------------------
