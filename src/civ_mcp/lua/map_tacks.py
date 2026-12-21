@@ -12,14 +12,15 @@ All templates run in the InGame context.
 
 from __future__ import annotations
 
-from civ_mcp.lua._helpers import SENTINEL, load_lua_template, lua_quote
+from civ_mcp.lua._helpers import SENTINEL, load_lua_template, lua_game_text, lua_quote
 
 
 def _template(filename: str) -> str:
     """Load a map tack template with the shared helpers and sentinel filled in."""
+    common = lua_game_text() + "\n" + load_lua_template("map_tack_common.lua")
     return (
         load_lua_template(filename)
-        .replace("__LUA_MAP_TACK_COMMON__", load_lua_template("map_tack_common.lua"))
+        .replace("__LUA_MAP_TACK_COMMON__", common)
         .replace("__MCP_SENTINEL_TAG__", SENTINEL)
     )
 

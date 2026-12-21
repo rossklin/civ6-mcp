@@ -4,6 +4,7 @@
 --   __MCP_ONLY_IDS_TAG__  -> nil for every met city-state, or a Lua table of
 --                            player ids ({[7]=true}) to list only those
 --   __MCP_SENTINEL_TAG__  -> the response sentinel (see _helpers.SENTINEL)
+--   LUA_GAME_TEXT         -> mcpLocText (see _helpers.lua_game_text)
 --
 -- Emits:
 --   TOKENS|<envoy tokens we can give>
@@ -11,6 +12,7 @@
 --      levyCost|levyLeft|suzerainBonus|otherEnvoys     one per city-state
 --   WARN|<text>   a lookup that failed
 -- Parsed by parse_city_states_response.
+__LUA_GAME_TEXT__
 local ONLY_IDS = __MCP_ONLY_IDS_TAG__
 local me = Game.GetLocalPlayer()
 local pInfluence = Players[me]:GetInfluence()
@@ -57,7 +59,7 @@ for i = 0, 61 do
         if not okLevy then print("WARN|levy lookup failed for player " .. i .. ": " .. tostring(errLevy):gsub("|", "/")) end
         -- The unique bonus its suzerain gets, as the game's CityStates.lua
         -- (GetSuzerainBonusText) reads it: the Description of every trait
-        -- of the city-state's leader. Markup and line breaks are removed.
+        -- of the city-state's leader.
         local suzBonus = ""
         local okBonus, errBonus = pcall(function()
             local texts = {}
@@ -65,9 +67,7 @@ for i = 0, 61 do
                 if lt.LeaderType == leaderType then
                     local trait = GameInfo.Traits[lt.TraitType]
                     if trait and trait.Description ~= nil then
-                        local t = Locale.Lookup(trait.Description)
-                        -- The game's texts spell the icon tag both [ICON_x] and [Icon_x].
-                        t = t:gsub("%[NEWLINE%]", " "):gsub("%[[Ii][Cc][Oo][Nn]_[%w_]+%]%s*", ""):gsub("%[COLOR[^%]]*%]", ""):gsub("%[ENDCOLOR%]", ""):gsub("|", "/"):gsub("%s+", " ")
+                        local t = mcpLocText(trait.Description)
                         if t ~= "" then texts[#texts + 1] = t end
                     end
                 end

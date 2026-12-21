@@ -36,6 +36,7 @@ from civ_mcp import narrate as nr
 from civ_mcp.change_tracker import collect_changes
 from civ_mcp.connection import GameConnection, LuaError
 from civ_mcp.game_state import GameState
+from civ_mcp.game_text import strip_markup
 from civ_mcp.handoff import HandoffConfig, HandoffKeeper, TurnOwnership
 from civ_mcp.logger import GameLogger
 from civ_mcp.lua._helpers import FreeText, _int
@@ -2233,6 +2234,10 @@ async def _logged(
             exc_info=True,
         )
         raise
+    # The one place game markup ([ICON_x], [COLOR_x], [NEWLINE]) becomes
+    # plain text; the Lua scripts leave it in. run_lua shows the raw output.
+    if tool_name != "run_lua":
+        result = strip_markup(result)
     ms = int((time.monotonic() - start) * 1000)
     log.info(
         "[T%s] %s(%s) OK %dms: %s",

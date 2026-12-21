@@ -250,13 +250,31 @@ end"""
 def lua_attack_rules() -> str:
     """Lua snippet: the attack rules shared by the attack listing and command.
 
-    The occupancyClass helper followed by ``attack_rules.lua``, which defines
+    The :func:`lua_game_text` helpers and the occupancyClass helper, followed
+    by ``attack_rules.lua``, which defines
     ``attackProfile``, ``classifyAttackTile`` and ``simulateAttack`` (see
     that file). Builders substitute it for a template's
     ``__LUA_ATTACK_RULES__`` line, so ``units.lua`` and ``attack_unit.lua``
     decide what is a target, and how it is fought, by one definition.
     """
-    return _LUA_OCCUPANCY_CLASS + "\n" + load_lua_template("attack_rules.lua")
+    return (
+        lua_game_text()
+        + "\n"
+        + _LUA_OCCUPANCY_CLASS
+        + "\n"
+        + load_lua_template("attack_rules.lua")
+    )
+
+
+def lua_game_text() -> str:
+    """Lua snippet defining ``mcpCleanText(s)`` and ``mcpLocText(key)``.
+
+    They make game text safe for line and ``|`` field parsing and leave its
+    markup in; the server cleans markup in every tool result
+    (:func:`civ_mcp.game_text.strip_markup`). Builders substitute it for a
+    template's ``__LUA_GAME_TEXT__`` line. See ``game_text.lua``.
+    """
+    return load_lua_template("game_text.lua")
 
 
 def lua_production_check() -> str:
@@ -264,12 +282,13 @@ def lua_production_check() -> str:
 
     ``production_check.lua`` defines ``mcpProductionStartCheck`` (whether a
     city can start an item now, with the engine's reasons when it cannot),
-    ``mcpFailureReasons``, ``mcpTraderCap`` and ``mcpCleanText``. Builders
-    substitute it for a template's ``__LUA_PRODUCTION_CHECK__`` line, so the
-    production tables (``cities.lua``) and ``set_city_production``
-    (``produce_item.lua``) give the same verdict and reasons.
+    ``mcpFailureReasons`` and ``mcpTraderCap``, and comes with the
+    :func:`lua_game_text` helpers. Builders substitute it for a template's
+    ``__LUA_PRODUCTION_CHECK__`` line, so the production tables
+    (``cities.lua``) and ``set_city_production`` (``produce_item.lua``) give
+    the same verdict and reasons.
     """
-    return load_lua_template("production_check.lua")
+    return lua_game_text() + "\n" + load_lua_template("production_check.lua")
 
 
 #: The kinds of notification the server sends the human, by the prefix of

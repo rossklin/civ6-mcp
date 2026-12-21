@@ -17,14 +17,19 @@ Terms used throughout:
 
 This bites on nullable `GameInfo` columns. `Units`, `Buildings`, `Districts` and `Improvements` rows often have a nil `Description`. `Traits` rows can have nil `Name` and `Description` for marker traits. Some civics (Political Philosophy, Mysticism, Civil Service) have a nil `Description`.
 
-Always guard before the lookup:
+Always guard before the lookup. The shared `mcpLocText(key)` in `lua/game_text.lua` does this (see "Game text carries markup" below).
 
-```lua
-local function _loc(rawKey)
-    if rawKey == nil then return "" end
-    return _cleanText(Locale.Lookup(rawKey))
-end
-```
+### Game text carries markup
+
+Localized text holds the UI's markup: `[ICON_x]` icons, `[COLOR_x]` / `[COLOR:x]` ... `[ENDCOLOR]` colours (also `[/COLOR]`) and `[NEWLINE]`. The game spells icon tags both `[ICON_Science]` and `[Icon_Science]` (Nalanda's trait text uses the second), so markup must be matched case-insensitively. Some text also holds real line breaks.
+
+Markup is turned into plain text in one place: `strip_markup` in `src/civ_mcp/game_text.py`, which `_logged` in `server.py` runs on every tool result except `run_lua`. Lua scripts leave the markup in. They only make text safe for our line and `|` parsing with `mcpCleanText(s)` / `mcpLocText(key)` from `lua/game_text.lua` (real line breaks become `[NEWLINE]`, `|` becomes `/`), included through a template's `LUA_GAME_TEXT` placeholder line (`_helpers.lua_game_text`). Do not write another local cleaner. Python code that needs one piece of text as a plain line (a model field, a comparison) uses `clean_game_text` from the same module.
+
+The rules, from what the game's text does:
+
+- An icon usually stands before the term it illustrates (`58 [ICON_Faith] Faith`, `[ICON_Strength] Unit Combat Strength`, `[ICON_Citizen] Citizens`, `([ICON_GreatWork_Writing] Writing)`). It is dropped when one of the next three words starts with the first four letters of a word of its name; otherwise it becomes its name as a word (`+58 [ICON_Faith]` reads `+58 Faith`). `[ICON_GoingTo]` is an arrow, `[ICON_Bullet]` is dropped.
+- `[NEWLINE]` becomes `; `, or a space after `.`, `:`, `;`, `!` or `?`, so a description stays on its line. The Civilopedia keeps the game's line breaks and bullets instead (`civilopedia.py`).
+- Printing markup is safe from the `%` problem below: every `%` is escaped by the print wrapper.
 
 ### `print()` formats its text, and a `%` can crash the game
 
@@ -434,7 +439,7 @@ Details that the implementation depends on:
 - **The event arrives on a later frame.** A script that calls `UI.AddWorldViewText` does not see its own event before it returns. After a real command the feedback was in the log by the next round-trip, but `execute_commands` still reads once more after a short wait.
 - **Gossip uses `StatusMessage` too**, with `type == ReportingStatusTypes.GOSSIP`. Combat and plunder popups have `ReportingStatusTypes.DEFAULT`. Only the latter are logged.
 - **`NotificationAdded` repeats.** The engine raises it again for every open notification at the start of a turn, and "Command Units" gets a new id after almost every command. The listener logs each (player, id) pair once, and `effects.py` drops the notification types that carry no news.
-- **Text is marked up** with `[COLOR_*]`, `[ENDCOLOR]`, `[NEWLINE]` and `[ICON_*]` tags. `clean_game_text` in `effects.py` removes them.
+- **Text is marked up** with `[COLOR_*]`, `[ENDCOLOR]`, `[NEWLINE]` and `[ICON_*]` tags. `clean_game_text` (`game_text.py`) removes them; see "Game text carries markup".
 - **The listener notes which units stand on a floater's tile** with `Units.GetUnitsInPlotLayerID(x, y, MapLayers.ANY)`. `Units.GetUnitsInPlot(plot)` works in InGame too, but leaves out religious units and traders (see "`Map.GetUnitsAt` misses religious units and traders").
 - **The listeners must read the real local player.** `connection.apply_perspective` replaces the text `Game.GetLocalPlayer()` with the seat's id in every script, including function bodies that are installed once and then run during other players' turns. `effect_log.lua` therefore calls `Game["GetLocalPlayer"]()` inside its listeners. The same applies to anything run through `run_lua`.
 - `Events.GoodyHutReward(playerID, unitID, rewardType, rewardSubType)` and `Events.ImprovementActivated` also fire in InGame for a tribal village, but carry only type hashes. The floating text has the finished wording.
@@ -694,8 +699,6 @@ Observed:
 
 Other civs' envoys come from `Players[cs]:GetInfluence():GetTokensReceived(pid)` for each id in `PlayerManager.GetAliveMajorIDs()`, as in the same UI file (seen live: Cardiff had Russia 3 and Inca 3).
 
-Icon tags in game text are spelled both `[ICON_Science]` and `[Icon_Science]` (Nalanda's trait text uses the second), so a cleaner must match the tag case-insensitively.
-
 The typed wars (formal, holy, ...) exist only as session strings, and the operation carries no war type, so wars on major civs stay on the session path. `Players[a]:GetDiplomacy():DeclareWarOn(b, warType, true)` is used by scenario scripts in the simulation context; it was not tried, since it likely bypasses the rule checks.
 
 ### Deal item durations
@@ -922,7 +925,7 @@ Read from the game's `Base/Assets/UI/Civilopedia/CivilopediaSupport.lua` and the
 - **Turning a page into text.** A layout function (`PageLayouts[_PageLayoutScriptTemplates[page.PageLayoutId]]`) computes the page content and hands it to global functions such as `AddChapter`, `AddHeaderBody` and `AddRightColumnStatBox`, which create the controls. `civilopedia_page.lua` replaces those globals with text collectors, calls the layout function and restores them within one script. The screen is not touched, and the content is exactly the game's, including DLC and mod pages. A layout that called a function we do not replace would draw into the hidden screen.
 - **This state has no `_G`, `getfenv` or `setfenv`.** `loadstring` exists and its chunks see the globals, so a global is read by name with `loadstring("return " .. name)()` and assigned with `loadstring(name .. " = ...")(value)`.
 - **Verified through the tools** on 2026-12-04 for the Unit, Simple, FrontPage, Civilization, Governor and Government layouts. Afterwards the game's own `NavigateTo` still drew a page with its header and both columns, so the originals were restored.
-- **Icons precede the term they illustrate** (`[ICON_Strength] Combat Strength`, `[ICON_GreatPerson] Great People`). `civilopedia.py` drops such an icon and only turns an icon into a word when the following words do not name it.
+- **Icons precede the term they illustrate** (`[ICON_Strength] Combat Strength`, `[ICON_GreatPerson] Great People`). The shared cleaner handles them (see "Game text carries markup"); `civilopedia.py` only adds line breaks for `[NEWLINE]` and dashes for bullets.
 - **Links.** Icons are passed as `{icon, tooltip, searchTerm}`; the third element is the page id the native screen navigates to on a click. We print it in braces after the name.
 - **Historical Context chapters** have the header key `LOC_PEDIA_PAGE_CHAPTER_HISTORY_TITLE` (chapter id `HISTORY`). They and the quotes are left out as flavour text.
 - Text arguments are either text keys or already localized text. `Locale.Lookup` returns the latter unchanged, as the game's `LocalizeAndSetText` does.
@@ -1034,14 +1037,13 @@ These column names were verified in a live game at T60. Cree, Rome and Brazil ea
 Notes:
 
 - Marker traits are filtered out by requiring a non-empty `Traits.Description`.
-- Descriptions are cleaned of `[ICON_*]`, `[NEWLINE]` and `[COLOR]` tokens by a `_cleanText` Lua helper. Agendas are not cleaned.
-- All lookups go through the nil-safe `_loc` helper described above.
+- All lookups, agendas included, go through `_loc`, the nil-safe `mcpLocText`. Markup is cleaned by the server (see "Game text carries markup").
 
 ### Tech and civic ability text
 
 The abilities shown in the tech and civic trees come from the sources below. See `descStrFor`, `buildUnlocks` and `awardsByCivic` in `src/civ_mcp/lua/tech_civics.lua`.
 
-1. **The `Description` field** on `GameInfo.Technologies` and `GameInfo.Civics` rows. This is the authored prose and covers almost all ability text, for example "Allows Builders to embark." (Sailing) and "Allows clearing of Marsh, and harvesting of Bananas." (Irrigation). Do not hand-build clear and harvest text from `Features.RemoveTech` and `Resource_Harvests.PrereqTech`; `Description` already contains it. Strip the `[ICON_*]` and `[NEWLINE]` tags.
+1. **The `Description` field** on `GameInfo.Technologies` and `GameInfo.Civics` rows. This is the authored prose and covers almost all ability text, for example "Allows Builders to embark." (Sailing) and "Allows clearing of Marsh, and harvesting of Bananas." (Irrigation). Do not hand-build clear and harvest text from `Features.RemoveTech` and `Resource_Harvests.PrereqTech`; `Description` already contains it. Its markup is cleaned by the server.
 2. **Unlockable items.** The canonical API is `GetUnlockablesForTech` and `GetUnlockablesForCivic` in `Base/Assets/UI/TechAndCivicUnlockables.lua`. That file has no `include()` calls, so it is usable from InGame. It matches `PrereqTech`/`PrereqCivic` or `InitiatorPrereqTech`/`InitiatorPrereqCivic`, and covers governments, policies, buildings, districts, units, improvements, projects, resources and diplomatic actions. Diplomatic actions use `InitiatorPrereqCivic`, for example Joint War from Foreign Trade and Alliance from Civil Service. Skip `DiplomaticActions` rows with a nil `Name`; they are alliance subtypes.
 3. **Envoy awards.** `GameInfo.CivicModifiers` joined to `GameInfo.Modifiers` where `ModifierType == "MODIFIER_PLAYER_GRANT_INFLUENCE_TOKEN"`. The count is the `Amount` argument in `GameInfo.ModifierArguments`. This is the only modifier type the civic tree draws as its own icon.
 4. **Governor titles.** The same join with `ModifierType == "MODIFIER_PLAYER_ADJUST_GOVERNOR_POINTS"` and the `Delta` argument. The tree shows no icon for these, but we surface them. Thirteen civics grant one.

@@ -2,6 +2,7 @@
 --
 -- This file is a TEMPLATE loaded by build_builder_tasks_query() in units.py.
 -- __MCP_SENTINEL_TAG__ is replaced with the response sentinel.
+-- The game text placeholder brings mcpCleanText (see _helpers.lua_game_text).
 --
 -- The recommendations are the ones the game shows as icons on the map when
 -- a builder is selected (WorldViewIconsManager.lua,
@@ -30,13 +31,11 @@
 --   BUILDER|id|x,y|charges|moves
 --   WARN:...           (logged by the parser)
 
+__LUA_GAME_TEXT__
 local me = Game.GetLocalPlayer()
 
 -- Text made safe for the pipe-delimited reply.
-local function clean(s)
-    local t = tostring(s):gsub("%b[]", ""):gsub("|", "/"):gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
-    return t
-end
+local clean = mcpCleanText
 
 -- All builders with charges
 local builders = {}

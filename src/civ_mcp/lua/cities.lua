@@ -34,7 +34,7 @@ local function CityProductionOptions(cityId)
     local bq = pCity:GetBuildQueue()
     local goldIdx = GameInfo.Yields["YIELD_GOLD"].Index
     local cityGold = pCity:GetGold()
-    local cleanText = mcpCleanText
+    local cleanText = mcpLocText
     -- Last column of a production table line: "" when the item can be
     -- started now, else "|CANNOT START: <reasons>" or "|NEEDS TILE
     -- PURCHASE: ..." from the shared start check. A check that raised is

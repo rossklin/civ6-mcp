@@ -11,6 +11,7 @@ from civ_mcp.lua._helpers import (
     _int,
     _lua_get_city,
     load_lua_template,
+    lua_game_text,
     lua_quote,
 )
 from civ_mcp.lua.models import (
@@ -35,6 +36,7 @@ def build_policies_query(slots_only: bool = False) -> str:
     """
     return (
         load_lua_template("policies.lua")
+        .replace("__LUA_GAME_TEXT__", lua_game_text())
         .replace("__MCP_SLOTS_ONLY__", "true" if slots_only else "false")
         .replace("__MCP_SENTINEL_TAG__", SENTINEL)
     )
@@ -92,6 +94,7 @@ def build_governors_query(include_unappointed: bool = False) -> str:
     """
     return (
         load_lua_template("governors.lua")
+        .replace("__LUA_GAME_TEXT__", lua_game_text())
         .replace("__MCP_INCLUDE_UNAPPOINTED__", "true" if include_unappointed else "false")
         .replace("__MCP_SENTINEL_TAG__", SENTINEL)
     )
@@ -199,6 +202,7 @@ def build_city_states_query(only_player_ids: list[int] | None = None) -> str:
     )
     return (
         load_lua_template("city_states.lua")
+        .replace("__LUA_GAME_TEXT__", lua_game_text())
         .replace("__MCP_ONLY_IDS_TAG__", only)
         .replace("__MCP_SENTINEL_TAG__", SENTINEL)
     )

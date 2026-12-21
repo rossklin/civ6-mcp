@@ -27,25 +27,11 @@ local checkActions = {"DIPLOACTION_DIPLOMATIC_DELEGATION","DIPLOACTION_DECLARE_F
 local out = {}
 local function emit(s) table.insert(out, s) end
 
--- Clean localized text: strip icon/newline/color markup tokens and collapse
--- whitespace (from _LUA_CLEAN_TEXT in lua/diplomacy.py).
-local function _cleanText(s)
-    if s == nil then return "" end
-    s = tostring(s)
-    s = s:gsub("%[ICON_[%w_]+%]", "")
-    s = s:gsub("%[NEWLINE%]", " ")
-    s = s:gsub("%[COLOR[%w_]*%]", "")
-    s = s:gsub("%[/COLOR%]", "")
-    s = s:gsub("|", "/")
-    s = s:gsub("%s+", " ")
-    return s
-end
--- Nil-safe localized lookup: GameInfo rows may have nil Name/Description and
--- Locale.Lookup(nil) raises.
-local function _loc(rawKey)
-    if rawKey == nil then return "" end
-    return _cleanText(Locale.Lookup(rawKey))
-end
+-- Game text helpers (see _helpers.lua_game_text): _loc is the nil-safe
+-- localized lookup, as GameInfo rows may have a nil Name or Description.
+__LUA_GAME_TEXT__
+local _cleanText = mcpCleanText
+local _loc = mcpLocText
 
 -- Python str.title() equivalent for action labels: capitalize each word,
 -- lowercase the rest ("DECLARE_WAR" -> "Declare War").
@@ -586,9 +572,9 @@ for i = 0, 62 do
                         local aDef = GameInfo.Agendas[agIdx]
                         if aDef then
                             if histSet[agIdx] then
-                                line("    Agenda: " .. Locale.Lookup(aDef.Name) .. " — " .. Locale.Lookup(aDef.Description))
+                                line("    Agenda: " .. _loc(aDef.Name) .. " — " .. _loc(aDef.Description))
                             elseif vis >= 3 then
-                                line("    Agenda: [Hidden] " .. Locale.Lookup(aDef.Name) .. " — " .. Locale.Lookup(aDef.Description))
+                                line("    Agenda: [Hidden] " .. _loc(aDef.Name) .. " — " .. _loc(aDef.Description))
                             else
                                 line("    Agenda: [Hidden] — Requires Secret diplomatic visibility (spy or alliance)")
                             end

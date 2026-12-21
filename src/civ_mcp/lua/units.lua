@@ -43,14 +43,11 @@ local id = Game.GetLocalPlayer()
 -- pair units that pass the filter.
 local ONLY_IDS = __ONLY_UNIT_IDS__
 local tileUnits = {}
--- Localized game text made safe for the pipe-delimited reply: markup tags
--- ([ICON_..], [NEWLINE], ...) and the token delimiters are removed.
--- Locale.Lookup raises on nil, and a promotion row can lack a Description.
+-- Localized game text made safe for the promotion tokens: the ";" and "~"
+-- that separate them are removed as well. A promotion row can lack a
+-- Description, which mcpLocText turns into "".
 local function promoText(rawKey)
-    if rawKey == nil then return "" end
-    local t = tostring(Locale.Lookup(rawKey))
-    t = t:gsub("%b[]", " "):gsub("[|;~]", " "):gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
-    return t
+    return (mcpLocText(rawKey):gsub("[;~]", " "))
 end
 -- "TYPE~Name~Description" for a GameInfo.UnitPromotions index, used for both
 -- the promotions a unit has and the ones it can take. nil (with a trace
@@ -555,12 +552,8 @@ local function cleanReason(s)
     if s == nil then return "" end
     local t = tostring(s)
     pcall(function() t = tostring(Locale.Lookup(s)) end)
-    t = t:gsub("%b[]", "")
-         :gsub("[,;|~]", " ")
-         :gsub("%s+", " ")
-         :gsub("^%s+", "")
-         :gsub("%s+$", "")
-    if #t > 80 then t = t:sub(1, 80) .. "..." end
+    t = mcpCleanText(t):gsub("[,;~]", " ")
+    if #t > 80 then t = t:sub(1, 80):gsub("%[[^%]]*$", "") .. "..." end
     return t
 end
 -- Extract up to two cleaned failure reasons from a strict-check results

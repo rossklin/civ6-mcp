@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 
-from civ_mcp.lua._helpers import SENTINEL, _bail, load_lua_template
+from civ_mcp.lua._helpers import SENTINEL, _bail, load_lua_template, lua_game_text
 from civ_mcp.lua.models import (
     BeliefInfo,
     CityReligionInfo,
@@ -17,6 +17,12 @@ from civ_mcp.lua.models import (
 )
 
 log = logging.getLogger(__name__)
+
+
+def _belief_helpers() -> str:
+    """The shared belief helpers (religion_beliefs.lua) with the game text
+    helpers they use."""
+    return lua_game_text() + "\n" + load_lua_template("religion_beliefs.lua")
 
 
 def _belief_option(fields: list[str]) -> ReligionBeliefOption:
@@ -105,7 +111,7 @@ print("STATUS|relCreated=" .. relCreated .. "|pantheon=" .. pantheon .. "|faith=
 if pantheon >= 0 then
     local pRow = GameInfo.Beliefs[pantheon]
     if pRow then
-        print("PANTHEON|" .. pRow.BeliefType .. "|" .. mcpBeliefText(pRow.Name))
+        print("PANTHEON|" .. pRow.BeliefType .. "|" .. mcpLocText(pRow.Name))
     end
 end
 -- Beliefs of our own religion
@@ -151,14 +157,12 @@ local classes = {"BELIEF_CLASS_FOLLOWER", "BELIEF_CLASS_FOUNDER", "BELIEF_CLASS_
 for _, cls in ipairs(classes) do
     for belief in GameInfo.Beliefs() do
         if belief.BeliefClassType == cls and not takenBeliefs[belief.Index] then
-            print("BELIEF|" .. cls .. "|" .. belief.BeliefType .. "|" .. mcpBeliefText(belief.Name) .. "|" .. mcpBeliefText(belief.Description))
+            print("BELIEF|" .. cls .. "|" .. belief.BeliefType .. "|" .. mcpLocText(belief.Name) .. "|" .. mcpLocText(belief.Description))
         end
     end
 end
 print("{SENTINEL}")
-""".replace("{SENTINEL}", SENTINEL).replace(
-        "{BELIEF_HELPERS}", load_lua_template("religion_beliefs.lua")
-    )
+""".replace("{SENTINEL}", SENTINEL).replace("{BELIEF_HELPERS}", _belief_helpers())
 
 
 def parse_religion_beliefs_response(lines: list[str]) -> ReligionFoundingStatus:
@@ -415,9 +419,7 @@ local okR, errR = pcall(function()
 end)
 if not okR then print("RWARN|founded religions lookup failed: " .. tostring(errR):gsub("|", "/")) end
 print("{SENTINEL}")
-""".replace("{SENTINEL}", SENTINEL).replace(
-        "{BELIEF_HELPERS}", load_lua_template("religion_beliefs.lua")
-    )
+""".replace("{SENTINEL}", SENTINEL).replace("{BELIEF_HELPERS}", _belief_helpers())
 
 
 def parse_religion_status_response(lines: list[str]) -> ReligionStatus:

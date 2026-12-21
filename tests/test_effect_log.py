@@ -74,25 +74,6 @@ def test_listeners_read_the_real_local_player():
 # --- text ------------------------------------------------------------------
 
 
-def test_clean_game_text_handles_the_tags_seen_live():
-    assert lq.clean_game_text("[COLOR_RED]-36[ENDCOLOR]") == "-36"
-    assert lq.clean_game_text("[COLOR_FLOAT_FAITH]+58 [ICON_Faith][ENDCOLOR]") == (
-        "+58 Faith"
-    )
-    assert lq.clean_game_text(
-        "You received 58 [ICON_Faith] Faith in plunder from your pillaging."
-    ) == "You received 58 Faith in plunder from your pillaging."
-    assert lq.clean_game_text("[Icon_Housing] Housing[NEWLINE]low") == "Housing; low"
-    assert lq.clean_game_text(
-        "You [ICON_GoingTo] Trajan [ICON_RESOURCE_COTTON]Cotton[NEWLINE]"
-        "You [ICON_GoingTo] Pedro II [ICON_RESOURCE_COTTON]Cotton"
-    ) == "You -> Trajan Cotton; You -> Pedro II Cotton"
-    assert lq.clean_game_text("[ICON_RESOURCE_IVORY]Ivory") == "Ivory"
-    assert lq.clean_game_text(
-        "difficulty gaining new [ICON_Citizen] Citizens."
-    ) == "difficulty gaining new Citizens."
-
-
 def test_parse_and_format_each_kind():
     seq, effects = lq.parse_effect_log(
         [

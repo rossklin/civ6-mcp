@@ -14,10 +14,9 @@ that opens for an agent seat anyway.
 from __future__ import annotations
 
 import logging
-import re
 
+from civ_mcp.game_text import clean_game_text
 from civ_mcp.lua._helpers import SENTINEL, load_lua_template
-from civ_mcp.lua.effects import clean_game_text
 from civ_mcp.lua.models import (
     CongressProposal,
     CongressResolution,
@@ -26,17 +25,6 @@ from civ_mcp.lua.models import (
 )
 
 log = logging.getLogger(__name__)
-
-
-# In resolution text an icon stands in front of the term it illustrates
-# ("[ICON_TradeRoute] Trade Routes", "[ICON_GreatPerson] Great People"), so
-# the icon is dropped; turning it into a word would only repeat the term.
-_ICON_TAG_RE = re.compile(r"\[ICON_[^\]]*\]\s*", re.IGNORECASE)
-
-
-def _clean_effect(text: str) -> str:
-    """Resolution effect text without icon, colour and newline markup."""
-    return clean_game_text(_ICON_TAG_RE.sub("", text))
 
 
 def build_world_congress_query() -> str:
@@ -78,8 +66,8 @@ def parse_world_congress_response(lines: list[str]) -> WorldCongressStatus:
                     resolution_hash=int(parts[1]),
                     name=parts[3],
                     target_kind=parts[4],
-                    effect_a=_clean_effect(parts[5]),
-                    effect_b=_clean_effect(parts[6]),
+                    effect_a=clean_game_text(parts[5]),
+                    effect_b=clean_game_text(parts[6]),
                     possible_targets=targets,
                     is_passed=parts[7] == "1",
                     winner=int(parts[8]),

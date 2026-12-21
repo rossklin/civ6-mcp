@@ -301,11 +301,7 @@ local function simulateAttack(unit, profile, tx, ty)
                     -- An entry is finished text or a LOC key; when the
                     -- lookup fails the entry is kept as it is.
                     pcall(function() txt = tostring(Locale.Lookup(s)) end)
-                    txt = txt:gsub("%b[]", "")
-                             :gsub("[,;~|]", " ")
-                             :gsub("%s+", " ")
-                             :gsub("^%s", "")
-                             :gsub("%s$", "")
+                    txt = mcpCleanText(txt):gsub("[,;~]", " ")
                     if txt ~= "" then table.insert(out, txt) end
                 end
             end

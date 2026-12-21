@@ -15,8 +15,8 @@ from __future__ import annotations
 import logging
 import re
 
+from civ_mcp.game_text import clean_game_text
 from civ_mcp.lua._helpers import SENTINEL, load_lua_template, lua_quote
-from civ_mcp.lua.effects import clean_game_text
 
 log = logging.getLogger(__name__)
 
@@ -27,34 +27,9 @@ CIVILOPEDIA_STATE = "CivilopediaScreen"
 # Most pages a search lists before it says how many more there are.
 MAX_SEARCH_RESULTS = 40
 
+# Unlike other results, a page keeps the game's line breaks and bullets.
 _NEWLINE_TAG_RE = re.compile(r"\[NEWLINE\]", re.IGNORECASE)
 _BULLET_TAG_RE = re.compile(r"\[ICON_BULLET\]\s*", re.IGNORECASE)
-# An icon tag with the one or two words that follow it.
-_ICON_BEFORE_WORDS_RE = re.compile(
-    r"\[ICON_([A-Za-z0-9_]+)\]\s*(?=([A-Za-z]+)(?:\s+([A-Za-z]+))?)", re.IGNORECASE
-)
-# How many leading letters of an icon's name must match a following word.
-_ICON_PREFIX_LETTERS = 4
-
-
-def _drop_named_icon(match: re.Match[str]) -> str:
-    """Remove an icon that the text right after it already names.
-
-    Civilopedia text puts an icon before the term it illustrates:
-    ``[ICON_Strength] Combat Strength``, ``[ICON_GreatPerson] Great People``,
-    ``[ICON_Amenities] Amenity``. Turning the icon into a word as well would
-    give "Strength Combat Strength". The icon is dropped when one of the next
-    two words starts like the icon's name; otherwise it is kept for
-    :func:`clean_game_text` to turn into a word.
-    """
-    name = match.group(1).lower()
-    if name.startswith("resource_"):
-        name = name[len("resource_") :]
-    prefix = name.replace("_", "")[:_ICON_PREFIX_LETTERS]
-    for word in (match.group(2), match.group(3)):
-        if word and word.lower().startswith(prefix):
-            return ""
-    return match.group(0)
 
 
 def _template(filename: str) -> str:
@@ -107,9 +82,7 @@ def _clean_line(line: str) -> list[str]:
     indent = line[: len(line) - len(body)]
     cleaned: list[str] = []
     for part in _NEWLINE_TAG_RE.sub("\n", body).splitlines():
-        part = _BULLET_TAG_RE.sub("- ", part)
-        part = _ICON_BEFORE_WORDS_RE.sub(_drop_named_icon, part)
-        text = clean_game_text(part)
+        text = clean_game_text(_BULLET_TAG_RE.sub("- ", part))
         if text:
             cleaned.append(indent + text)
     return cleaned

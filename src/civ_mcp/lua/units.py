@@ -11,6 +11,7 @@ from civ_mcp.lua._helpers import (
     _lua_get_unit_gamecore,
     load_lua_template,
     lua_attack_rules,
+    lua_game_text,
     lua_quote,
 )
 from civ_mcp.lua.models import (
@@ -156,6 +157,7 @@ def build_unit_action(
         raise ValueError("wmd_type combines only with target_x/target_y")
     return (
         load_lua_template("unit_action.lua")
+        .replace("__LUA_GAME_TEXT__", lua_game_text())
         .replace("__UNIT_ID__", str(unit_id))
         .replace("__ACTION_ID__", lua_quote(unit_action))
         .replace(
@@ -1009,8 +1011,10 @@ def build_builder_tasks_query() -> str:
     :func:`parse_builder_tasks`. Nothing is recommended when we have no
     builder: the engine call needs one.
     """
-    return load_lua_template("builder_tasks.lua").replace(
-        "__MCP_SENTINEL_TAG__", SENTINEL
+    return (
+        load_lua_template("builder_tasks.lua")
+        .replace("__LUA_GAME_TEXT__", lua_game_text())
+        .replace("__MCP_SENTINEL_TAG__", SENTINEL)
     )
 
 

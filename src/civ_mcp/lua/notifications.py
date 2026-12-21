@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 
 from civ_mcp.lua._helpers import SENTINEL, load_lua_template
-from civ_mcp.lua.effects import clean_game_text
+from civ_mcp.game_text import clean_game_text
 from civ_mcp.lua.models import GameNotification
 
 log = logging.getLogger(__name__)

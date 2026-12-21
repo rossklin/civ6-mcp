@@ -15,7 +15,7 @@
 --
 -- Defines, at the including chunk's top level:
 --   me, tackCfg            the local player and their configuration
---   tackClean(s)           strip markup from the mod's text
+--   tackClean(s)           the mod's text made safe for one output line
 --   tackSubjects()         -> table of subjects, or nil + error text
 --   tackPins()             -> sorted list of {id, x, y, icon}
 --   tackFind(x, y)         -> the pin entry at a tile, or nil
@@ -25,24 +25,9 @@ local tackCfg = PlayerConfigurations[me]
 local TACK_SUBJECTS_KEY = "DMT_MapPinSubjects"
 
 -- The mod's text carries [ICON_*], [COLOR:*], [ENDCOLOR] and [NEWLINE]
--- markup. Lines are joined with "; ".
-local function tackClean(s)
-    if s == nil then return "" end
-    s = tostring(s)
-    s = s:gsub("%[NEWLINE%]", "; ")
-    s = s:gsub("%[ICON_[%w_]+%]%s*", "")
-    s = s:gsub("%[COLOR[^%]]*%]", "")
-    s = s:gsub("%[ENDCOLOR%]", "")
-    s = s:gsub("|", "/")
-    s = s:gsub("%s+", " ")
-    s = s:gsub("^%s+", "")
-    s = s:gsub("%s+$", "")
-    -- Each line of the mod's text ends in a full stop; drop it so the joined
-    -- text does not read ".; ".
-    s = s:gsub("%.; ", "; ")
-    s = s:gsub("%.$", "")
-    return s
-end
+-- markup, which the server cleans in the tool result (see game_text.lua,
+-- included before this file by map_tacks._template).
+local tackClean = mcpCleanText
 
 -- "[ICON_Science][COLOR:ResScienceLabelCS]+6[ENDCOLOR] " -> "+6 Science".
 -- Falls back to the cleaned text when the format is not recognised.

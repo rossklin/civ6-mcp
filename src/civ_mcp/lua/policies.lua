@@ -4,6 +4,7 @@
 -- __MCP_SENTINEL_TAG__ is replaced with the response sentinel
 -- (see _helpers.SENTINEL). Used both for the Policies section of
 -- get_full_game_state and as the follow-up report of change_government.
+-- The game text placeholder brings mcpLocText (see _helpers.lua_game_text).
 --
 -- Sections: current government, policy unlock cost, slots with their current
 -- cards, every unlocked government (slot layout + bonuses), and every
@@ -15,20 +16,13 @@
 -- weigh a government change. Dark Age cards (Policies_XP1.RequiresDarkAge)
 -- are listed in their own group only while the player is in a Dark Age, and
 -- only the cards of that Dark Age (era window covers the current game era).
+__LUA_GAME_TEXT__
 local me = Game.GetLocalPlayer()
 local pCulture = Players[me]:GetCulture()
 
 local out = {}
 local function emit(s) table.insert(out, s) end
-local function clean(s)
-    -- [ICON_x] tags only duplicate the word that follows them
-    -- ("[ICON_Production] Production"), so drop them with their trailing space.
-    return (tostring(s or ""):gsub("%[NEWLINE%]", " "):gsub("\n", " "):gsub("%[ICON_[%w_]+%]%s*", ""))
-end
-local function lookup(key)
-    if key == nil then return "" end
-    return clean(Locale.Lookup(key))
-end
+local lookup = mcpLocText
 
 -- GetSlotType() index -> label. 3 and 4 are both wildcard slots.
 local slotLabels = {[0]="Economic", [1]="Military", [2]="Diplomatic", [3]="Wildcard", [4]="Wildcard"}

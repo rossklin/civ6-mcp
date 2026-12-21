@@ -11,21 +11,14 @@
 -- results[CityCommandResults.FAILURE_REASONS] (e.g. the population limit on
 -- districts, a missing strategic resource).
 
--- Localized text of a text key with markup removed; "" for a nil key
--- (Locale.Lookup(nil) raises). "|" is replaced as it separates columns.
-local function mcpCleanText(key)
-    if key == nil then return "" end
-    local s = Locale.Lookup(key)
-    s = s:gsub("%[NEWLINE%]", " "):gsub("%[[Ii][Cc][Oo][Nn]_[%w_]+%]%s*", ""):gsub("%[COLOR[^%]]*%]", ""):gsub("%[ENDCOLOR%]", ""):gsub("\n", " "):gsub("|", "/")
-    return s
-end
+-- Comes after game_text.lua (mcpLocText), see _helpers.lua_production_check.
 
 -- The engine's failure reasons in a results table, as cleaned text.
 local function mcpFailureReasons(results)
     local out = {}
     local list = results and results[CityCommandResults.FAILURE_REASONS]
     if list then
-        for _, v in ipairs(list) do out[#out + 1] = mcpCleanText(v) end
+        for _, v in ipairs(list) do out[#out + 1] = mcpLocText(v) end
     end
     return out
 end

@@ -6,6 +6,8 @@
 --   true:  only the locked techs and civics (get_locked_techs_civics).
 -- __MCP_SENTINEL_TAG__ is replaced with the response sentinel
 -- (see _helpers.SENTINEL).
+-- The game text placeholder brings mcpLocText (see _helpers.lua_game_text).
+__LUA_GAME_TEXT__
 local LOCKED_ONLY = __MCP_LOCKED_ONLY__
 local id = Game.GetLocalPlayer()
 local te = Players[id]:GetTechs()
@@ -43,20 +45,9 @@ end
 --      InitiatorPrereqCivic, e.g. Joint War, Alliance, Open Borders).
 --   3. Envoy awards — CivicModifiers with MODIFIER_PLAYER_GRANT_INFLUENCE_TOKEN,
 --      the one modifier type the civic tree renders as its own numbered icon.
--- Description text carries [ICON_*] / [NEWLINE] tags; sanitizeText strips them.
-local function sanitizeText(s)
-    if not s then return "" end
-    s = Locale.Lookup(s)
-    s = s:gsub("%[ICON_[^%]]*%]", "")
-    s = s:gsub("%[NEWLINE%]", " ")
-    s = s:gsub("%s+", " ")
-    s = s:gsub("^%s+", ""):gsub("%s+$", "")
-    s = s:gsub("|", "/")
-    return s
-end
 local function descStrFor(row)
     if not row.Description then return "" end
-    local d = sanitizeText(row.Description)
+    local d = mcpLocText(row.Description)
     if d == "" then return "" end
     return " [Abilities: " .. d .. "]"
 end

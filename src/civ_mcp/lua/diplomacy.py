@@ -12,6 +12,7 @@ from civ_mcp.lua._helpers import (
     _bail_lua,
     _lua_close_diplo_session,
     load_lua_template,
+    lua_game_text,
     lua_quote,
 )
 from civ_mcp.lua.models import (
@@ -283,39 +284,14 @@ DIPLO_ACTION_TO_ENUM: dict[str, str] = {
 }
 
 
-# Lua helper injected into queries that emit trait/unique text. Strips the raw
-# ``[ICON_*]``, ``[NEWLINE]`` and ``[COLOR]`` markup tokens that Locale.Lookup
-# leaves in ability/unique descriptions, and collapses whitespace, so the
-# rendered text is readable for the LLM. Each section runs inside its own
-# pcall(function() ... end) scope in the unified query, so the ``local``
-# declaration does not collide across sections.
-_LUA_CLEAN_TEXT = """
-local function _cleanText(s)
-    if s == nil then return "" end
-    s = tostring(s)
-    s = s:gsub("%[ICON_[%w_]+%]", "")
-    s = s:gsub("%[NEWLINE%]", " ")
-    s = s:gsub("%[COLOR[%w_]*%]", "")
-    s = s:gsub("%[/COLOR%]", "")
-    s = s:gsub("|", "/")
-    s = s:gsub("%s+", " ")
-    return s
-end
--- Nil-safe localized lookup: GameInfo rows may have nil Name/Description
--- (e.g. marker traits, or rows lacking a Description column), and
--- Locale.Lookup(nil) raises an error that would kill the whole section.
-local function _loc(rawKey)
-    if rawKey == nil then return "" end
-    return _cleanText(Locale.Lookup(rawKey))
-end
-"""
-
 # Lua snippet that builds a ``traitUniques`` map: traitType -> list of
 # "CATEGORY|name|description" strings for the unique units/buildings/
 # districts/improvements granted by that trait. Used by the own-abilities
 # query (diplomacy.lua, the per-rival uniques consumer, builds its own
-# record-shaped copy inline).
-_LUA_BUILD_TRAIT_UNIQUES = _LUA_CLEAN_TEXT + """
+# record-shaped copy inline). ``_loc`` is the nil-safe localized lookup of
+# the shared game text helpers.
+_LUA_BUILD_TRAIT_UNIQUES = lua_game_text() + """
+local _loc = mcpLocText
 local traitUniques = {}
 local function addUnique(t, kind, name, desc)
     if t == nil then return end
@@ -430,6 +406,7 @@ def build_diplomacy_overview_query(
     only = "nil" if only_player_ids is None else lua_set(only_player_ids)
     return (
         load_lua_template("diplomacy.lua")
+        .replace("__LUA_GAME_TEXT__", lua_game_text())
         .replace("__MCP_MANAGED_IDS_TAG__", lua_set(managed_ids))
         .replace("__MCP_ONLY_IDS_TAG__", only)
         .replace("__MCP_SENTINEL_TAG__", SENTINEL)

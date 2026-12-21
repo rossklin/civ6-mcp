@@ -4,10 +4,9 @@
 -- the same way. (The token is not spelled out here: every occurrence of it
 -- gets replaced.)
 --
+-- Comes after game_text.lua (mcpLocText), see religion._belief_helpers.
+--
 -- Defines, at the including chunk's top level:
---   mcpBeliefText(key)     localized text of a GameInfo text key with the
---                          pipe, newline and [ICON_*] markup removed; ""
---                          for a nil key (Locale.Lookup(nil) raises)
 --   mcpBeliefLines(rel)    for one Game.GetReligion():GetReligions() entry,
 --                          a list of "class|BELIEF_TYPE|name|description"
 --                          strings, one per belief it holds
@@ -19,19 +18,12 @@
 -- Beliefs (a list of GameInfo.Beliefs indices). Pantheons are entries too,
 -- with GameInfo.Religions[entry.Religion].Pantheon == true.
 
-local function mcpBeliefText(key)
-    if key == nil then return "" end
-    local s = Locale.Lookup(key)
-    s = s:gsub("%[NEWLINE%]", " "):gsub("%[[Ii][Cc][Oo][Nn]_[%w_]+%]%s*", ""):gsub("\n", " "):gsub("|", "/")
-    return s
-end
-
 local function mcpBeliefLines(rel)
     local out = {}
     for _, bIdx in ipairs(rel.Beliefs or {}) do
         local b = GameInfo.Beliefs[bIdx]
         if b then
-            out[#out + 1] = b.BeliefClassType .. "|" .. b.BeliefType .. "|" .. mcpBeliefText(b.Name) .. "|" .. mcpBeliefText(b.Description)
+            out[#out + 1] = b.BeliefClassType .. "|" .. b.BeliefType .. "|" .. mcpLocText(b.Name) .. "|" .. mcpLocText(b.Description)
         end
     end
     return out

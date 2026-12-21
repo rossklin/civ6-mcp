@@ -12,6 +12,7 @@
 --   __HAS_PROMOTION__ / __PROMOTION_TYPE__   -> promotion to apply
 --   __HAS_WMD__ / __WMD_TYPE__               -> WMD type to strike with
 --   __MCP_SENTINEL_TAG__  -> the response sentinel
+--   LUA_GAME_TEXT         -> mcpCleanText (see _helpers.lua_game_text)
 --
 -- Mirrors the game UI's generic execution path (UnitPanel.OnUnitActionClicked
 -- -> UnitManager.RequestCommand / RequestOperation): resolve the id in
@@ -37,6 +38,7 @@
 -- the UACTION enumeration in units.lua) so the generic command can never
 -- bypass move_unit/attack_unit/found_city and the chooser flows.
 
+__LUA_GAME_TEXT__
 local me = Game.GetLocalPlayer()
 local unit = UnitManager.GetUnit(me, __UNIT_ID__)
 -- The engine resolves an id by its low bits only (GetUnit(me, 0) returns the
@@ -89,19 +91,15 @@ end
 local h = row.Hash
 local isSpyOp = (not isCommand) and (string.find(actionId, "^UNITOPERATION_SPY_") ~= nil)
 
--- Clean an engine failure string for the pipe-delimited reply: localize LOC
--- keys (nil-guarded — Locale.Lookup(nil) raises), strip [ICON_]/[COLOR_]
--- tags and the delimiters our line format uses.
+-- Clean an engine failure string for the reply: localize LOC keys
+-- (nil-guarded — Locale.Lookup(nil) raises) and remove the delimiters our
+-- line format uses. A long reason is cut, without leaving half a markup tag.
 local function cleanReason(s)
     if s == nil then return "" end
     local t = tostring(s)
     pcall(function() t = tostring(Locale.Lookup(s)) end)
-    t = t:gsub("%b[]", "")
-         :gsub("[,;|~]", " ")
-         :gsub("%s+", " ")
-         :gsub("^%s+", "")
-         :gsub("%s+$", "")
-    if #t > 90 then t = t:sub(1, 90) .. "..." end
+    t = mcpCleanText(t):gsub("[,;~]", " ")
+    if #t > 90 then t = t:sub(1, 90):gsub("%[[^%]]*$", "") .. "..." end
     return t
 end
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from civ_mcp.lua._helpers import SENTINEL, _bail, load_lua_template
+from civ_mcp.lua._helpers import SENTINEL, _bail, load_lua_template, lua_game_text
 
 
 def build_tech_civics_query(locked_only: bool) -> str:
@@ -15,6 +15,7 @@ def build_tech_civics_query(locked_only: bool) -> str:
     """
     return (
         load_lua_template("tech_civics.lua")
+        .replace("__LUA_GAME_TEXT__", lua_game_text())
         .replace("__MCP_LOCKED_ONLY__", "true" if locked_only else "false")
         .replace("__MCP_SENTINEL_TAG__", SENTINEL)
     )

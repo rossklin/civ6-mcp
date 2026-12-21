@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 
-from civ_mcp.lua._helpers import SENTINEL, _bail_lua, load_lua_template
+from civ_mcp.lua._helpers import SENTINEL, _bail_lua, load_lua_template, lua_game_text
 
 log = logging.getLogger(__name__)
 
@@ -19,7 +19,11 @@ def build_great_people_query() -> str:
     That is the Great People section of get_full_game_state. Its
     ``MCP_TRACE|`` lines are removed by :func:`great_people_text`.
     """
-    return load_lua_template("great_people.lua").replace("__MCP_SENTINEL_TAG__", SENTINEL)
+    return (
+        load_lua_template("great_people.lua")
+        .replace("__LUA_GAME_TEXT__", lua_game_text())
+        .replace("__MCP_SENTINEL_TAG__", SENTINEL)
+    )
 
 
 def great_people_text(lines: list[str]) -> str:

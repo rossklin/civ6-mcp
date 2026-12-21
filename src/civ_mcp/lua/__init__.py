@@ -257,7 +257,6 @@ from civ_mcp.lua.units import (  # noqa: F401
 from civ_mcp.lua.effects import (  # noqa: F401
     MARK_ONLY as EFFECT_MARK_ONLY,
     build_effect_log_query,
-    clean_game_text,
     format_effect,
     format_effects,
     parse_effect_log,

@@ -5,24 +5,21 @@
 --       not been appointed yet (the get_available_governors tool); the
 --       Governors section of get_full_game_state leaves them out.
 --   __MCP_SENTINEL_TAG__         the response sentinel (see _helpers.SENTINEL).
+--   LUA_GAME_TEXT                mcpLocText (see _helpers.lua_game_text).
 --
 -- Every promotion of a governor is listed so the agent can plan ahead, each
 -- tagged OWNED / AVAILABLE / LOCKED. Prerequisites come from
 -- GovernorPromotionPrereqs and are OR-based: a promotion is unlocked by
 -- owning any ONE of its prerequisites (same rule build_promote_governor
 -- enforces).
+__LUA_GAME_TEXT__
 local includeUnappointed = __MCP_INCLUDE_UNAPPOINTED__
 local me = Game.GetLocalPlayer()
 local pGovs = Players[me]:GetGovernors()
 
 local out = {}
 local function emit(s) table.insert(out, s) end
-local function lookup(key)
-    if key == nil then return "" end
-    -- [ICON_x] tags only duplicate the word that follows them, so drop them
-    -- with their trailing space.
-    return (tostring(Locale.Lookup(key)):gsub("%[NEWLINE%]", " "):gsub("\n", " "):gsub("%[ICON_[%w_]+%]%s*", ""))
-end
+local lookup = mcpLocText
 
 -- promotion type -> list of prerequisite promotion types (any one suffices)
 local prereqsOf = {}

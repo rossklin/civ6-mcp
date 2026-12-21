@@ -3,6 +3,7 @@
 --
 -- This file is a TEMPLATE loaded by build_great_people_query() in great_people.py.
 --   __MCP_SENTINEL_TAG__  the response sentinel (see _helpers.SENTINEL).
+--   LUA_GAME_TEXT         mcpCleanText / mcpLocText (see _helpers.lua_game_text).
 --
 -- The ability texts are the ones the game's Great People screen shows
 -- (GreatPeoplePopup.lua): each timeline entry carries ActionNameText,
@@ -12,22 +13,18 @@
 -- earn conditions from GetEarnConditionsText, as in the same screen.
 -- A person with neither action nor passive text gets an MCP_TRACE line, which
 -- the Python side logs as a warning.
+__LUA_GAME_TEXT__
 local me = Game.GetLocalPlayer()
 local gp = Game.GetGreatPeople()
 local out = {}
 local function emit(s) table.insert(out, s) end
 
--- Game text carries [ICON_x], [NEWLINE] and [COLOR...] markup. Icon tags only
--- duplicate the word that follows them, so drop them with their trailing space.
+-- A text key or a text, as one cleaned line of text.
 local function clean(s)
     if s == nil then return "" end
     s = tostring(s)
-    if string.sub(s, 1, 4) == "LOC_" then s = tostring(Locale.Lookup(s)) end
-    s = s:gsub("%[NEWLINE%]", " "):gsub("[\r\n]", " ")
-    s = s:gsub("%[[Ii][Cc][Oo][Nn]_[^%]]*%]%s*", "")
-    s = s:gsub("%[COLOR[^%]]*%]", ""):gsub("%[ENDCOLOR%]", "")
-    s = s:gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
-    return s
+    if string.sub(s, 1, 4) == "LOC_" then return mcpLocText(s) end
+    return mcpCleanText(s)
 end
 
 local function validCost(c)

@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import re
 
+from civ_mcp.game_text import clean_game_text
 from civ_mcp.lua._helpers import SENTINEL, _int, load_lua_template
 from civ_mcp.lua.models import GameEffect
 
@@ -29,39 +30,6 @@ _NOISE_NOTIFICATIONS: frozenset[str] = frozenset(
         "NOTIFICATION_QUICK_DEAL",
     }
 )
-
-_COLOR_TAG_RE = re.compile(r"\[(?:COLOR[_:][^\]]*|ENDCOLOR)\]", re.IGNORECASE)
-_NEWLINE_TAG_RE = re.compile(r"\[NEWLINE\]", re.IGNORECASE)
-_ICON_TAG_RE = re.compile(r"\[ICON_([A-Za-z0-9_]+)\]", re.IGNORECASE)
-# An icon's word followed by the same word, possibly in the plural
-# ("Citizen Citizens"): the second one is the game's own wording and is kept.
-_REPEATED_WORD_RE = re.compile(r"\b(\w+)\s+(\1(?:s|es)?)\b", re.IGNORECASE)
-
-
-def _icon_word(match: re.Match[str]) -> str:
-    name = match.group(1)
-    if name.upper() == "GOINGTO":  # the arrow in "You [ICON_GoingTo] Trajan"
-        return " -> "
-    if name.upper().startswith("RESOURCE_"):
-        name = name[len("RESOURCE_") :]
-    return " " + name.replace("_", " ").title() + " "
-
-
-def clean_game_text(text: str) -> str:
-    """Turn the game's marked-up text into plain text.
-
-    Colour tags are dropped and an icon tag becomes the word it stands for,
-    so ``+58 [ICON_Faith]`` reads ``+58 Faith``. The game often writes the
-    word after its icon (``58 [ICON_Faith] Faith``); the doubled word that
-    would give is collapsed. Tags are matched in any case: the game spells
-    them both ``[ICON_Science]`` and ``[Icon_Science]``.
-    """
-    text = _COLOR_TAG_RE.sub("", text)
-    text = _NEWLINE_TAG_RE.sub("; ", text)
-    text = _ICON_TAG_RE.sub(_icon_word, text)
-    text = _REPEATED_WORD_RE.sub(r"\2", text)
-    return " ".join(text.split())
-
 
 def build_effect_log_query(since_seq: int) -> str:
     """InGame: install the feedback listeners if needed, then read the log.
