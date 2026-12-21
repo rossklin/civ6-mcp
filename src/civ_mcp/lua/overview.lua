@@ -88,7 +88,7 @@ if goldPerTurn < 0 then
 end
 if goldIncome > 0 or totalMaint > 0 then
     goldLine = goldLine .. string.format(" | Income: %.0f | Maintenance: -%.0f", goldIncome, totalMaint)
-        .. " (units: " .. unitMaint .. ")"
+        .. " (from units: " .. unitMaint .. ")"
 end
 goldLine = goldLine
     .. string.format(" | Science: %.1f/turn | Culture: %.1f/turn", r1(te:GetScienceYield()), r1(cu:GetCultureYield()))
