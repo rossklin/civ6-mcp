@@ -265,7 +265,7 @@ local function describeTile(plot)
     for i = 0,5 do
         local adj = Map.GetAdjacentPlot(x, y, i)
         if adj then
-            local strbuf = dirNames[i+1] .. " (" .. adj:GetX() .. "," .. adj:GetY() .. ")"
+            local strbuf = dirNames[i+1] .. " " .. adj:GetX() .. "," .. adj:GetY()
             if (adj:IsRiverCrossingToPlot(plot)) then strbuf = strbuf .. " RC" end
             -- Cliff flags are positional, like the river flags:
             -- IsNEOfCliff() means "this plot is NE of a cliff",
@@ -284,5 +284,5 @@ local function describeTile(plot)
         end
     end
 
-    return "  (" .. x .. "," .. y .. "): " .. table.concat(parts, " ") .. ownerStr .. visTag .. canSettleTag .. mvStr .. ownStr .. unitStr .. ", neighbours: " .. table.concat(neighbours, ", ")
+    return "  (" .. x .. "," .. y .. "): " .. table.concat(parts, " ") .. ownerStr .. visTag .. canSettleTag .. mvStr .. ownStr .. unitStr .. ", neighbours: " .. table.concat(neighbours, "; ")
 end
