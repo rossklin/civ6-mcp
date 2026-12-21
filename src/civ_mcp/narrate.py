@@ -910,7 +910,7 @@ def narrate_trade_destinations(dests: list[lq.TradeDestination]) -> str:
         lines.append(
             f"\nCity-state quests (send trade route for envoy): {', '.join(quest_cs)}"
         )
-    lines.append("\nUse unit_action with action='trade_route', target_x=X, target_y=Y")
+    lines.append("\nUse action make_trade_route with params unit_id, target_x, target_y to send a trader.")
     return "\n".join(lines)
 
 
