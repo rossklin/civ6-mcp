@@ -790,10 +790,22 @@ Verified at T85 of a handoff game on 2026-11-29, with two empty policy slots (`E
 - **The second request sticks.** `HasSentTurnComplete()` stays true, `PlayerTurnDeactivated(1)` fires, the other civs run, and the local player changes. The blocker was still `FILL_CIVIC_SLOT` before the second request, so why it passes is not known.
 - **Useless for this:** `UI.IsProcessingMessages()` and `UI.CanEndTurn()` did not change at any point.
 - **The rule** used by `end_turn_probe.lua`: local player is no longer the seat, or the turn moved on, means advanced. Turn not active means ended. Turn active with turn-complete sent means in flight. Turn active with turn-complete not sent means swallowed.
-- **"Ended" needs two sightings.** A swallowed request also passes through "turn not active" between `LocalPlayerTurnEnd` and the re-activation.
+- **"Ended" needs two sightings and a GameCore check.** A swallowed request also passes through "turn not active" between `LocalPlayerTurnEnd` and the re-activation, and stays there while a popup is open (next section).
 - **The re-send is issued inside the probe script**, after it has checked the local player and turn, so it cannot end another player's turn.
 
 Not yet verified: the queued-move abort from 2026-09-09 alone, without a notification blocker. It is expected to look the same.
+
+### A popup that opens during the end-turn request
+
+Verified at T29 on 2026-12-22 (America, an auto-exploring Scout that finds a natural wonder), by replaying the same save.
+
+- **What happens.** Auto-explore runs when the end-turn request is sent, so the wonder popup opens after `end_turn` has closed the open popups. The engine takes the request back, and the popup holds the event queue until it is closed (`UI.ReferenceCurrentEvent` in `PopupManager.lua`).
+- **The two contexts disagree while the popup is open.** InGame keeps answering `IsTurnActive()` false (probe state ENDED), GameCore answers true. InGame had not learned of the re-activation after a minute. So ENDED from InGame alone does not prove that the turn has ended, however often it is seen.
+- **The wonder raises no end-turn blocker.** After the popup is closed the probe reads SWALLOWED: the turn is active and no request is pending. With no unit needing orders there is no blocker at all, and the request has to be sent again.
+- **What went wrong before.** `end_turn` took two ENDED readings as proof, went to the GameCore-only wait and hung there until the human clicked End Turn. That wait saw the active turn but only checked for a World Congress session.
+- **The fix.** `end_turn._settle_request` confirms ENDED in GameCore (`seat_turn_active.lua`). As long as the seat's turn is active it checks for a World Congress session, closes popups, returns new blockers to the agent (without `force`) and otherwise re-sends, at most 3 times before it tells the agent. The long wait calls it again (`_poll_or_recover`) whenever GameCore shows the seat's turn active.
+- **Verified live after the fix.** With no blocker: ENDED, popup closed (`cinematic_camera, NaturalWonderPopup`), SWALLOWED, re-sent once, ADVANCED, in 3.9 s. With a Settler whose queued move ended with 1 move left: the unforced `end_turn` returned the Settler under the units blocker.
+- **Not seen live:** a request that stays IN_FLIGHT, which is re-sent after 4.5 s as a fallback, and other popups opening during the request.
 
 ### `end_turn` and `force`
 

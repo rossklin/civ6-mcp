@@ -8,6 +8,9 @@
 --                           expression)
 --   __MCP_RESEND__       -> true to re-send the request when it was
 --                           swallowed, false to only report it
+--   __MCP_RESEND_IN_FLIGHT__ -> true to re-send it also when it still looks
+--                           in flight (the fallback for a request that
+--                           stays in flight and never goes through)
 --
 -- Must run with perspective=False: it needs the real local player.
 --
@@ -23,16 +26,20 @@
 --
 -- Emits TURN|n, LOCAL|id and one ENDTURN|<state> line:
 --   ADVANCED  - another player is local, or the game turn moved on
---   ENDED     - still the seat's slot, but its turn is no longer active
+--   ENDED     - still the seat's slot, but its turn is no longer active as
+--               far as InGame knows. While a popup holds the event queue
+--               InGame does not learn of a re-activation; GameCore does
+--               (seat_turn_active.lua)
 --   IN_FLIGHT - turn-complete sent, turn still active (not settled yet)
 --   SWALLOWED - turn active and no turn-complete sent; nothing re-sent
---   RESENT    - as SWALLOWED, and the request was sent again
+--   RESENT    - turn active, and the request was sent again
 -- or ERR|message if the probe itself failed.
 
 local ok, err = pcall(function()
     local seat = __MCP_SEAT__
     local turnBefore = __MCP_TURN_BEFORE__
     local resend = __MCP_RESEND__
+    local resendInFlight = __MCP_RESEND_IN_FLIGHT__
     local lp = Game.GetLocalPlayer()
     local turn = Game.GetCurrentGameTurn()
     print("TURN|" .. tostring(turn))
@@ -41,9 +48,9 @@ local ok, err = pcall(function()
         print("ENDTURN|ADVANCED")
     elseif not Players[seat]:IsTurnActive() then
         print("ENDTURN|ENDED")
-    elseif UI.HasSentTurnComplete() then
+    elseif UI.HasSentTurnComplete() and not resendInFlight then
         print("ENDTURN|IN_FLIGHT")
-    elseif resend then
+    elseif resend or resendInFlight then
         UI.RequestAction(ActionTypes.ACTION_ENDTURN)
         print("ENDTURN|RESENT")
     else

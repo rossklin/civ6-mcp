@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from civ_mcp import handoff, lua as lq
@@ -117,7 +118,8 @@ async def _seat_turn_reactivated(
     """True when the seat's turn is active again in the same game turn.
 
     A GameCore query, so it is safe while other players are processing.  It
-    is the cue for the InGame session check.
+    is the cue for looking into the end-turn request from InGame
+    (_poll_or_recover).
     """
     try:
         lines = await gs.conn.execute_read(
@@ -224,21 +226,6 @@ async def _congress_interrupt(
     if not await _congress_session_open(gs, seat):
         return False, None
     return True, await _auto_resolve_congress(gs, turn_before)
-
-
-async def _congress_poll(
-    gs: GameState, seat: Seat, turn_before: int | None
-) -> str | None:
-    """The session check for the GameCore-only wait after the turn has ended.
-
-    The InGame check only runs once GameCore shows the seat's turn active
-    again, which means the game is idle on this seat.  Returns the message to
-    return to the agent, or None to keep waiting.
-    """
-    if not await _seat_turn_reactivated(gs, seat, turn_before):
-        return None
-    _, message = await _congress_interrupt(gs, seat, turn_before)
-    return message
 
 
 async def congress_outcome_notes(gs: GameState) -> list[str]:
@@ -507,7 +494,11 @@ async def _blockers_message(
 
 
 async def _probe_end_turn(
-    gs: GameState, seat: Seat, turn_before: int | None, resend: bool
+    gs: GameState,
+    seat: Seat,
+    turn_before: int | None,
+    resend: bool,
+    resend_in_flight: bool = False,
 ) -> tuple[str, int | None]:
     """One InGame probe of the end-turn request. Returns ``(state, turn)``.
 
@@ -516,7 +507,9 @@ async def _probe_end_turn(
     """
     try:
         lines = await gs.conn.execute_write(
-            lq.build_end_turn_probe(seat.player_id, turn_before, resend),
+            lq.build_end_turn_probe(
+                seat.player_id, turn_before, resend, resend_in_flight
+            ),
             perspective=False,
         )
     except Exception:
@@ -528,14 +521,267 @@ async def _probe_end_turn(
     return lq.parse_end_turn_probe(lines)
 
 
-# How often, and for how long, the end-turn request is probed from InGame
-# right after it is sent.  The probe stops as soon as the turn is seen to have
+# How often the end-turn request is probed from InGame.  Probing goes on while
+# the seat's own turn is active and stops as soon as the turn is seen to have
 # ended, because InGame queries during AI turn processing can stall the AI.
 _PROBE_INTERVAL_SECONDS = 0.25
-_PROBE_ATTEMPTS = 16
-# How many times a swallowed request is re-sent before giving up on the probe
-# and leaving it to the long poll.
+# Upper bound on one round of probing (about a minute).
+_PROBE_LIMIT = 240
+# A request that stays in flight is looked into every so many probes (1.5 s):
+# an open popup may be holding the engine.
+_IN_FLIGHT_CHECK_PROBES = 6
+# With no popup left to close, it is re-sent after so many probes (4.5 s).
+_IN_FLIGHT_RESEND_PROBES = 18
+# When InGame says the turn has ended but GameCore says it is active, popups
+# are looked for in the same rhythm, and after so many probes (5 s) without one
+# it is left to the long wait, which comes back here.
+_HELD_LIMIT_PROBES = 20
+# How many times one request is re-sent before the agent is told that the
+# turn did not end.
 _MAX_RESENDS = 3
+# How many times popups are closed for one request.  Bounds the case of a
+# popup that reports being closed but comes back every time.
+_MAX_POPUP_ROUNDS = 5
+
+
+@dataclass
+class _RequestWatch:
+    """What has been done so far to get one end-turn request through."""
+
+    force: bool
+    resends: int = 0
+    popup_rounds: int = 0
+    # Probes in a row that found the request in flight.
+    in_flight_probes: int = 0
+
+
+async def _close_popups(gs: GameState, watch: _RequestWatch) -> bool:
+    """Close popups that may hold up the end-turn request (InGame).
+
+    A popup that opens while the engine carries out the request, such as a
+    natural wonder found by an auto-exploring unit, holds the engine's event
+    processing until it is closed.  Returns True when something was closed.
+    """
+    if watch.popup_rounds >= _MAX_POPUP_ROUNDS:
+        return False
+    try:
+        result = await gs.dismiss_popup()
+    except Exception:
+        log.warning("Closing popups during end turn failed", exc_info=True)
+        return False
+    if "Dismissed" not in result:
+        return False
+    watch.popup_rounds += 1
+    log.info("Popup closed during the end-turn request: %s", result)
+    if watch.popup_rounds >= _MAX_POPUP_ROUNDS:
+        log.warning(
+            "Popups were closed %d times during one end-turn request — "
+            "leaving them open from now on",
+            watch.popup_rounds,
+        )
+    return True
+
+
+async def _new_blockers_message(gs: GameState) -> str | None:
+    """The message for blockers that came up during the request, or None."""
+    try:
+        blockers = lq.parse_end_turn_blocking(
+            await gs.conn.execute_write(lq.build_end_turn_blocking_query())
+        )
+    except Exception:
+        log.warning("Blocker re-check during end turn failed", exc_info=True)
+        return None
+    if not blockers:
+        return None
+    log.info(
+        "Blockers appeared during the end-turn request: %s — returning them "
+        "to the agent",
+        [bt for bt, _ in blockers],
+    )
+    return await _blockers_message(
+        gs, blockers, can_force=True, appeared_on_request=True
+    )
+
+
+async def _settle_request(
+    gs: GameState, seat: Seat, turn_before: int | None, watch: _RequestWatch
+) -> tuple[str, int | None, str | None]:
+    """Probe the end-turn request from InGame until it settles.
+
+    Returns ``(state, turn, message)``.  ``message`` is what to return to the
+    agent when the turn did not end, else None; ``state`` is then the last
+    probe state: ADVANCED, ENDED, or UNKNOWN when the probe failed.
+
+    The engine can accept an end-turn request and then take it back: the turn
+    ends and is immediately re-activated for the same player (live-verified
+    2026-11-29 with empty policy slots).  A popup that opens while the
+    request is carried out does the same, and holds the event queue, so that
+    InGame goes on reporting ENDED while GameCore shows the turn active
+    (live-verified 2026-12-22 with a natural wonder).  Neither has to come
+    with an end-turn blocker.  So as long as the seat's turn is active this
+    looks for what is in the way, in order: a World Congress session, popups,
+    new blockers (without force).  When there is nothing, the request is sent
+    again.
+
+    The re-send is made by the probe script itself, which checks in the same
+    breath that the seat still holds the local-player slot, so it can never
+    end another player's turn.
+
+    Only call this while the seat's own turn may be active: it sends InGame
+    queries.
+    """
+    ended_probes = 0
+    last_state = None
+    state: str = "UNKNOWN"
+    turn: int | None = None
+
+    def _not_ended(message: str) -> tuple[str, int | None, str]:
+        # The next end_turn call has to send a request of its own.
+        gs._pending_end_turn = False
+        gs._pending_end_turn_from = None
+        return state, turn, message
+
+    for _ in range(_PROBE_LIMIT):
+        await asyncio.sleep(_PROBE_INTERVAL_SECONDS)
+        state, turn = await _probe_end_turn(gs, seat, turn_before, resend=False)
+        if state != last_state:
+            log.info("End-turn request of P%s: %s", seat.player_id, state)
+            last_state = state
+
+        if state == "ENDED":
+            # A swallowed request also passes through "turn not active" for a
+            # moment before the engine re-activates the turn, so one sighting
+            # is not proof.
+            watch.in_flight_probes = 0
+            ended_probes += 1
+            if ended_probes < 2:
+                continue
+            # Nor are two: while a popup holds the event queue, InGame does
+            # not learn that the turn was re-activated and keeps answering
+            # "ended".  GameCore knows (live-verified 2026-12-22).
+            if not await _seat_turn_reactivated(gs, seat, turn_before):
+                return state, turn, None
+            if ended_probes == 2:
+                log.info(
+                    "The turn of P%s is active in GameCore but ended in InGame: "
+                    "the game's event queue is held up",
+                    seat.player_id,
+                )
+            if ended_probes % _IN_FLIGHT_CHECK_PROBES != 2:
+                continue
+        else:
+            ended_probes = 0
+
+        if state == "ENDED":
+            pass  # held up, see above
+        elif state == "IN_FLIGHT":
+            watch.in_flight_probes += 1
+            if watch.in_flight_probes % _IN_FLIGHT_CHECK_PROBES != 0:
+                continue
+        elif state == "SWALLOWED":
+            watch.in_flight_probes = 0
+        else:
+            return state, turn, None  # ADVANCED, or UNKNOWN (probe failed)
+
+        # The seat's turn is active and the request is stuck or gone.  The
+        # game is idle on this seat, so InGame work is safe.
+        wc_open, wc_msg = await _congress_interrupt(gs, seat, turn_before)
+        if wc_msg is not None:
+            return _not_ended(wc_msg)
+        if wc_open:
+            # Submitting the session re-sends the request.
+            watch.in_flight_probes = ended_probes = 0
+            continue
+
+        if await _close_popups(gs, watch):
+            # The engine now carries on with what the popup held up, which
+            # can end the turn, re-activate it or bring up blockers: look again.
+            watch.in_flight_probes = ended_probes = 0
+            continue
+
+        if state == "ENDED":
+            # Held up, but not by a popup we know.  A re-send is no use before
+            # InGame sees the turn as active again.
+            if ended_probes < _HELD_LIMIT_PROBES:
+                continue
+            log.warning(
+                "The game's event queue is held up during the end turn of P%s "
+                "and no known popup is open",
+                seat.player_id,
+            )
+            return state, turn, None
+
+        in_flight = state == "IN_FLIGHT"
+        if in_flight and watch.in_flight_probes < _IN_FLIGHT_RESEND_PROBES:
+            continue
+
+        if not watch.force:
+            blockers_msg = await _new_blockers_message(gs)
+            if blockers_msg is not None:
+                return _not_ended(blockers_msg)
+
+        if watch.resends >= _MAX_RESENDS:
+            log.warning(
+                "The turn of P%s did not end after %d re-sent requests "
+                "(last state: %s)",
+                seat.player_id,
+                watch.resends,
+                state,
+            )
+            return _not_ended(
+                f"{BLOCKERS_PREFIX} — the end-turn request was sent "
+                f"{watch.resends + 1} times and your turn is still active, "
+                "but the game reports no blocker. Call get_turn_status(): if "
+                "you are still on the clock, call end_turn() again. If this "
+                "message comes back, tell the human."
+            )
+
+        state, turn = await _probe_end_turn(
+            gs, seat, turn_before, resend=True, resend_in_flight=in_flight
+        )
+        if state == "RESENT":
+            watch.resends += 1
+            watch.in_flight_probes = 0
+            last_state = state
+            log.info(
+                "End-turn request %s — re-sent ACTION_ENDTURN (%d of %d)",
+                "stayed in flight" if in_flight else "was taken back by the engine",
+                watch.resends,
+                _MAX_RESENDS,
+            )
+
+    log.warning(
+        "End-turn request of P%s did not settle within %d probes (last state: %s)",
+        seat.player_id,
+        _PROBE_LIMIT,
+        state,
+    )
+    return state, turn, None
+
+
+async def _poll_or_recover(
+    gs: GameState, seat: Seat, turn_before: int | None, watch: _RequestWatch
+) -> tuple[int | None, bool, str | None]:
+    """One step of the wait after the turn has ended.
+
+    Returns ``(turn_now, advanced, message)``.  Only GameCore is queried, as
+    the other civs may be processing, unless GameCore shows the seat's own
+    turn active: then the game is waiting for this seat and the request is
+    looked into again (_settle_request).  ``message`` is what to return to
+    the agent when that shows the turn did not end, else None.
+    """
+    turn_now, advanced = await _poll_advanced(gs, turn_before, seat)
+    if advanced or not await _seat_turn_reactivated(gs, seat, turn_before):
+        return turn_now, advanced, None
+    log.warning(
+        "P%s's turn is active while end_turn waits for it to pass on — "
+        "checking the end-turn request",
+        seat.player_id,
+    )
+    state, probe_turn, message = await _settle_request(gs, seat, turn_before, watch)
+    if state == "ADVANCED":
+        return probe_turn, True, message
+    return turn_now, False, message
 
 
 async def execute_end_turn(
@@ -1157,108 +1403,14 @@ async def execute_end_turn(
     # The guard clears the pending-request flags if this coroutine is
     # cancelled mid-poll — see the except clause for why.
     try:
-        # Phase 1: probe the request from InGame until it settles.
-        #
-        # The engine can accept an end-turn request and then take it back:
-        # the turn ends and is immediately re-activated for the same player
-        # (live-verified 2026-11-29 with empty policy slots; the 2026-09-09
-        # queued-move abort is the same symptom).  The probe sees that state
-        # directly instead of waiting for an advance that never comes, and a
-        # second request then goes through.
-        #
-        # A swallowed request is re-sent by the probe script itself, which
-        # checks in the same breath that the seat still holds the local-player
-        # slot — so a re-send can never end another player's turn.
-        #
-        # Without force, a swallowed request first gets a blocker re-check:
-        # blockers that appeared while the engine processed the request (a
-        # queued move arriving with movement left) go back to the agent.
-        resends = 0
-        popups_drained = False
-        ended_probes = 0
-        for _ in range(_PROBE_ATTEMPTS):
-            await asyncio.sleep(_PROBE_INTERVAL_SECONDS)
-            state, probe_turn = await _probe_end_turn(
-                gs, seat, turn_before, resend=False
-            )
-            if state == "IN_FLIGHT":
-                ended_probes = 0
-                continue
-            if state == "ENDED":
-                # A swallowed request also passes through "turn not active"
-                # for a moment before the engine re-activates the turn, so
-                # one sighting is not proof.  Two in a row is.
-                ended_probes += 1
-                if ended_probes >= 2:
-                    break
-                continue
-            ended_probes = 0
-            if state != "SWALLOWED":
-                # ADVANCED, or UNKNOWN (probe failed) — handled below.
-                break
-
-            # An active turn with no request in flight is also what a World
-            # Congress session opened for this seat looks like.  The game is
-            # idle on this seat, so the InGame check is safe.
-            wc_open, wc_msg = await _congress_interrupt(gs, seat, turn_before)
-            if wc_msg is not None:
-                return wc_msg
-            if wc_open:
-                continue  # submitted again; keep probing
-
-            if resends >= _MAX_RESENDS:
-                log.warning(
-                    "End-turn request swallowed %d times — leaving it to the "
-                    "long poll",
-                    resends,
-                )
-                break
-            if not force:
-                new_blockers: list[tuple[str, str]] = []
-                try:
-                    new_blockers = lq.parse_end_turn_blocking(
-                        await gs.conn.execute_write(
-                            lq.build_end_turn_blocking_query()
-                        )
-                    )
-                except Exception:
-                    log.warning(
-                        "Blocker re-check after swallowed end turn failed",
-                        exc_info=True,
-                    )
-                if new_blockers:
-                    log.info(
-                        "End-turn request swallowed and blockers appeared: %s "
-                        "— returning them to the agent",
-                        [bt for bt, _ in new_blockers],
-                    )
-                    gs._pending_end_turn = False
-                    gs._pending_end_turn_from = None
-                    return await _blockers_message(
-                        gs, new_blockers, can_force=True, appeared_on_request=True
-                    )
-            if not popups_drained:
-                popups_drained = True
-                try:
-                    redismiss = await gs.dismiss_popup()
-                except Exception:
-                    log.warning("Popup drain before re-send failed", exc_info=True)
-                    redismiss = ""
-                if "Dismissed" in redismiss:
-                    log.info("Popup drain before re-send: %s", redismiss)
-            state, probe_turn = await _probe_end_turn(
-                gs, seat, turn_before, resend=True
-            )
-            if state == "RESENT":
-                resends += 1
-                log.info(
-                    "End-turn request was swallowed by the engine — re-sent "
-                    "ACTION_ENDTURN (%d of %d)",
-                    resends,
-                    _MAX_RESENDS,
-                )
-            elif state != "IN_FLIGHT":
-                break
+        # Phase 1: probe the request from InGame until it settles, and get it
+        # going again when the engine holds it up or takes it back.
+        watch = _RequestWatch(force=force)
+        state, probe_turn, message = await _settle_request(
+            gs, seat, turn_before, watch
+        )
+        if message is not None:
+            return message
 
         if state == "ADVANCED":
             advanced = True
@@ -1270,15 +1422,18 @@ async def execute_end_turn(
                     "GameCore poll"
                 )
             # The turn has ended (or the probe could not tell).  From here on
-            # only GameCore is queried: the other civs are processing.
+            # only GameCore is queried while the other civs are processing;
+            # _poll_or_recover goes back to InGame only when GameCore shows
+            # the seat's own turn active.
             for _ in range(8):
                 await asyncio.sleep(0.25)
-                turn_after, advanced = await _poll_advanced(gs, turn_before, seat)
+                turn_after, advanced, message = await _poll_or_recover(
+                    gs, seat, turn_before, watch
+                )
+                if message is not None:
+                    return message
                 if advanced:
                     break
-                wc_msg = await _congress_poll(gs, seat, turn_before)
-                if wc_msg is not None:
-                    return wc_msg
 
         # Phase 2: Slow polling (5 min) — AI can take 1-5 min on large maps,
         # especially during wars with many units. GameCore-only queries.
@@ -1322,12 +1477,13 @@ async def execute_end_turn(
             ]:
                 await asyncio.sleep(delay)
                 cumulative_wait += delay
-                turn_after, advanced = await _poll_advanced(gs, turn_before, seat)
+                turn_after, advanced, message = await _poll_or_recover(
+                    gs, seat, turn_before, watch
+                )
+                if message is not None:
+                    return message
                 if advanced:
                     break
-                wc_msg = await _congress_poll(gs, seat, turn_before)
-                if wc_msg is not None:
-                    return wc_msg
                 # Check for game-over during longer polling intervals.
                 # An opponent victory (Science, Culture, etc.) fires during
                 # their turn — without this we'd wait the full 9-min timeout.

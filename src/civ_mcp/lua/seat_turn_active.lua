@@ -11,8 +11,10 @@
 --
 -- After a seat ends its turn the built-in AI players move, and on a World
 -- Congress turn the engine then re-activates the same turn for the local
--- player with the session open (live-verified 2026-12-05). GameCore has no
--- World Congress API, but it can see the re-activation, and unlike an InGame
+-- player with the session open (live-verified 2026-12-05). The turn is also
+-- still active when the engine did not carry out the end-turn request, for
+-- instance because a popup held it up. GameCore has no World Congress or
+-- popup API, but it can see that the turn is active, and unlike an InGame
 -- query it is safe to send while other players are still processing.
 --
 -- Emits SEAT_TURN|true or SEAT_TURN|false, or ERR|message.

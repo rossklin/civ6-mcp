@@ -57,13 +57,17 @@ print("{SENTINEL}")
 
 
 def build_end_turn_probe(
-    seat_player: int, turn_before: int | None, resend: bool
+    seat_player: int,
+    turn_before: int | None,
+    resend: bool,
+    resend_in_flight: bool = False,
 ) -> str:
     """Report whether a sent ACTION_ENDTURN took effect (InGame context).
 
     With ``resend`` the script re-sends the request itself when the engine
-    swallowed it. Run it with ``perspective=False``. See end_turn_probe.lua
-    for the states it reports.
+    swallowed it, and with ``resend_in_flight`` also when it still looks in
+    flight. Run it with ``perspective=False``. See end_turn_probe.lua for the
+    states it reports.
     """
     seat = str(int(seat_player))
     turn = "Game.GetCurrentGameTurn()" if turn_before is None else str(int(turn_before))
@@ -73,6 +77,7 @@ def build_end_turn_probe(
         .replace("__MCP_SEAT__", seat)
         .replace("__MCP_TURN_BEFORE__", turn)
         .replace("__MCP_RESEND__", "true" if resend else "false")
+        .replace("__MCP_RESEND_IN_FLIGHT__", "true" if resend_in_flight else "false")
     )
 
 
