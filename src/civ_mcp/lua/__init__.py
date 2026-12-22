@@ -243,6 +243,7 @@ from civ_mcp.lua.units import (  # noqa: F401
     parse_world_watch,
     build_move_unit,
     build_skip_remaining_units,
+    build_ready_units_query,
     build_skip_unit,
     build_foreign_units_query,
     build_unit_action,

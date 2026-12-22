@@ -505,6 +505,19 @@ def build_skip_remaining_units() -> str:
     )
 
 
+def build_ready_units_query() -> str:
+    """InGame context: the units that still need orders.
+
+    Prints one finished ``UNIT|<text>`` line per unit the engine reports
+    ready to move. See ``ready_units.lua``.
+    """
+    return (
+        load_lua_template("ready_units.lua")
+        .replace("__LUA_GAME_TEXT__", lua_game_text())
+        .replace("__MCP_SENTINEL_TAG__", SENTINEL)
+    )
+
+
 def _parse_attack_target(token: str) -> AttackTarget:
     """Parse one target token from the units query into an AttackTarget.
 

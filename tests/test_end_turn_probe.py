@@ -67,3 +67,46 @@ class TestFormatBlockers:
         msg = end_turn._format_blockers(self.BLOCKERS, can_force=False)
         assert msg.startswith(end_turn.BLOCKERS_PREFIX)
         assert "end_turn(force=true)" not in msg
+
+    def test_ready_units_are_listed_under_the_units_blocker(self):
+        unit = "Slinger (UNIT_SLINGER) at (4,12) moves 1/2 [id:655363]"
+        msg = end_turn._format_blockers(
+            self.BLOCKERS, can_force=True, ready_units=[unit]
+        )
+        lines = msg.splitlines()
+        units_at = next(i for i, l in enumerate(lines) if l.startswith("  - Units"))
+        assert lines[units_at + 1] == "    Units that need orders:"
+        assert lines[units_at + 2] == f"      {unit}"
+        assert lines[units_at + 3].startswith("  - Fill Civic Slot")
+
+    def test_units_blocker_with_no_ready_unit_says_so(self):
+        msg = end_turn._format_blockers(self.BLOCKERS, can_force=True, ready_units=[])
+        assert "no unit is ready to move" in msg
+
+    def test_no_unit_list_when_not_read(self):
+        msg = end_turn._format_blockers(self.BLOCKERS, can_force=True)
+        assert "Units that need orders" not in msg
+        assert "no unit is ready" not in msg
+
+    def test_blockers_from_the_end_turn_request_are_explained(self):
+        msg = end_turn._format_blockers(
+            self.BLOCKERS, can_force=True, appeared_on_request=True
+        )
+        assert "queued moves and automated orders" in msg
+        plain = end_turn._format_blockers(self.BLOCKERS, can_force=True)
+        assert "queued moves and automated orders" not in plain
+
+
+class TestUnitLuaTemplates:
+    def test_ready_units_query_is_filled_in(self):
+        code = lq.build_ready_units_query()
+        assert "__LUA_GAME_TEXT__" not in code
+        assert "__MCP_" not in code
+        assert "function mcpLocText" in code
+        assert "IsReadyToMove()" in code
+        assert code.rstrip().endswith(f'print("{lq.SENTINEL}")')
+
+    def test_skip_remaining_units_uses_the_strict_start_check(self):
+        code = lq.build_skip_remaining_units()
+        assert "CanStartOperation(unit, hash, nil, false)" in code
+        assert "CanStartOperation(unit, hash, nil, true)" not in code

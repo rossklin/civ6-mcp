@@ -213,7 +213,7 @@ BLOCKING_TOOL_MAP: dict[str, str] = {
     "ENDTURN_BLOCKING_PRODUCTION": "Use set_city_production(city_id, item_type, item_name)",
     "ENDTURN_BLOCKING_RESEARCH": "Use set_research(tech_name)",
     "ENDTURN_BLOCKING_CIVIC": "Use set_civic(civic_name)",
-    "ENDTURN_BLOCKING_UNITS": "Move or skip remaining units",
+    "ENDTURN_BLOCKING_UNITS": "Move the units listed below, or give them orders with skip_remaining_units()",
     "ENDTURN_BLOCKING_PANTHEON": "Use get_pantheon_beliefs() then choose_pantheon(belief_type=...)",
     "ENDTURN_BLOCKING_STACKED_UNITS": "Move units — cannot stack military units",
     "ENDTURN_BLOCKING_CONSIDER_GOVERNMENT_CHANGE": "Consider changing governments: change_government(government_type), then set_policies(assignments)",

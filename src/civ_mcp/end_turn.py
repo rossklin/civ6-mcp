@@ -425,8 +425,21 @@ async def _get_turn_number(gs: GameState) -> int | None:
 BLOCKERS_PREFIX = "Turn NOT ended"
 
 
-def _format_blockers(blockers: list[tuple[str, str]], can_force: bool) -> str:
-    """The message returned to the agent when blockers stop the turn ending."""
+_UNITS_BLOCKER = "ENDTURN_BLOCKING_UNITS"
+
+
+def _format_blockers(
+    blockers: list[tuple[str, str]],
+    can_force: bool,
+    ready_units: list[str] | None = None,
+    appeared_on_request: bool = False,
+) -> str:
+    """The message returned to the agent when blockers stop the turn ending.
+
+    ``ready_units`` are the lines of the units that need orders, listed under
+    the units blocker. ``appeared_on_request`` says the blockers came up
+    while the engine processed the end-turn request.
+    """
     lines_out: list[str] = [f"{BLOCKERS_PREFIX} — these blockers are unresolved:"]
     for bt, bm in blockers:
         hint = lq.BLOCKING_TOOL_MAP.get(bt, "Resolve the blocking notification")
@@ -436,6 +449,22 @@ def _format_blockers(blockers: list[tuple[str, str]], can_force: bool) -> str:
             line += f" ({bm})"
         line += f"  ->  {hint}"
         lines_out.append(line)
+        if bt == _UNITS_BLOCKER and ready_units is not None:
+            if ready_units:
+                lines_out.append("    Units that need orders:")
+                lines_out.extend(f"      {u}" for u in ready_units)
+            else:
+                lines_out.append(
+                    "    The game reports this blocker, but no unit is ready "
+                    "to move."
+                )
+    if appeared_on_request:
+        lines_out.append(
+            "These blockers appeared while the game carried out the end of the "
+            "turn: queued moves and automated orders run then, and a unit that "
+            "reaches its destination with moves left, or whose order is "
+            "interrupted, needs orders again."
+        )
     if can_force:
         lines_out.append(
             "Resolve them and call end_turn() again, or call "
@@ -447,6 +476,34 @@ def _format_blockers(blockers: list[tuple[str, str]], can_force: bool) -> str:
             "resolved, even with force. Resolve them and call end_turn() again."
         )
     return "\n".join(lines_out)
+
+
+async def _blockers_message(
+    gs: GameState,
+    blockers: list[tuple[str, str]],
+    can_force: bool,
+    appeared_on_request: bool = False,
+) -> str:
+    """``_format_blockers``, with the units that need orders read from the
+    game when the units blocker is among ``blockers`` (InGame read)."""
+    ready_units: list[str] | None = None
+    if any(bt == _UNITS_BLOCKER for bt, _ in blockers):
+        try:
+            lines = await gs.conn.execute_write(lq.build_ready_units_query())
+            ready_units = [l[5:] for l in lines if l.startswith("UNIT|")]
+            if not ready_units:
+                log.warning(
+                    "Units end-turn blocker with no unit ready to move: %s",
+                    lines,
+                )
+        except Exception:
+            log.warning("Ready units query failed", exc_info=True)
+    return _format_blockers(
+        blockers,
+        can_force=can_force,
+        ready_units=ready_units,
+        appeared_on_request=appeared_on_request,
+    )
 
 
 async def _probe_end_turn(
@@ -1003,7 +1060,9 @@ async def execute_end_turn(
                 # whether to deal with it or to end the turn anyway with
                 # force=True (turns are on a timer).
                 if not force:
-                    return _format_blockers(hard_blockers, can_force=True)
+                    return await _blockers_message(
+                        gs, hard_blockers, can_force=True
+                    )
 
                 # Forced: ask the game whether the turn can end despite the
                 # blockers.  Safe here — we haven't started AI processing yet
@@ -1025,7 +1084,7 @@ async def execute_end_turn(
                         [bt for bt, _ in hard_blockers],
                     )
                     break  # fall through to end_turn request
-                return _format_blockers(hard_blockers, can_force=False)
+                return await _blockers_message(gs, hard_blockers, can_force=False)
 
             # All blockers were soft-resolved — loop to re-check
             if resolved_any:
@@ -1175,7 +1234,9 @@ async def execute_end_turn(
                     )
                     gs._pending_end_turn = False
                     gs._pending_end_turn_from = None
-                    return _format_blockers(new_blockers, can_force=True)
+                    return await _blockers_message(
+                        gs, new_blockers, can_force=True, appeared_on_request=True
+                    )
             if not popups_drained:
                 popups_drained = True
                 try:

@@ -12,6 +12,12 @@
 --     UNITOPERATION_SKIP_TURN, the operation behind the unit panel's
 --     Skip Turn button.
 -- A unit for which none of these can start is reported, not dropped.
+--
+-- An operation counts only when the strict check passes
+-- (CanStartOperation with false as fourth argument). The loose check (true)
+-- is the one UnitPanel.lua uses to decide whether to show a button: it only
+-- fails when the unit could never do the operation, and a request for an
+-- operation that passes it but cannot start is dropped without a word.
 
 local me = Game.GetLocalPlayer()
 
@@ -25,7 +31,7 @@ local skipHash = opHash("UNITOPERATION_SKIP_TURN")
 local function tryOp(unit, hash)
     if hash == nil then return false end
     local ok, started = pcall(function()
-        if UnitManager.CanStartOperation(unit, hash, nil, true) then
+        if UnitManager.CanStartOperation(unit, hash, nil, false) then
             UnitManager.RequestOperation(unit, hash)
             return true
         end

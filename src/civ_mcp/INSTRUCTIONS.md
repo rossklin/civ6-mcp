@@ -474,7 +474,7 @@ Different unit actions require different numbers of movement points, so an actio
 To avoid the extra round trip, finish your last command batch with `skip_remaining_units` if you have units you do not intend to move.
 
 The blockers and how to resolve them:
-- **Units**: unmoved units need orders (move / skip / fortify)
+- **Units**: unmoved units need orders (move / skip / fortify). The blocker lists the units that need orders. Queued moves and auto-explore are carried out when you call `end_turn`, so a unit can need orders again after the call: for instance one that reached its destination with moves left, or whose auto-explore was interrupted. The blocker then says so; `skip_remaining_units` handles these units too.
 - **Production**: city queue empty — set new production
 - **Research/Civic**: completed — choose next
 - **Governor**: point available — `{"action": "appoint_governor", "params": {"governor_type": "GOVERNOR_THE_CARDINAL"}}` / `{"action": "assign_governor", "params": {"governor_type": "GOVERNOR_THE_CARDINAL", "city_id": 3}}` / `{"action": "promote_governor", "params": {"governor_type": "GOVERNOR_THE_CARDINAL", "promotion_type": "PROMOTION_..."}}`
