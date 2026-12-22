@@ -3066,7 +3066,9 @@ async def wait_for_turn(ctx: Context, timeout_seconds: float = 90.0) -> str:
     """Block until it is your turn.
 
     Args:
-        timeout_seconds: How long to wait before returning. Capped at 600.
+        timeout_seconds: How long to wait before returning. Capped at 600, however 
+        if you are a Claude code agent specifically, your tool call may abort after 
+        300 seconds.
 
     Returns a short status telling you your turn has started.  Call update_diary()
     first to record your plans, then call wait_for_turn() to block until your next
@@ -3135,7 +3137,7 @@ async def wait_for_turn(ctx: Context, timeout_seconds: float = 90.0) -> str:
 async def get_pathing_estimate(
     ctx: Context, unit_id: int, target_x: int, target_y: int
 ) -> str:
-    """Estimate how many turns a unit needs to reach a destination.
+    """Get the game engine suggested path for a unit to reach a tile.
 
     Args:
         unit_id: The unit's ID — the [id:N] value from the Units section
@@ -3143,7 +3145,7 @@ async def get_pathing_estimate(
         target_x: Destination X coordinate
         target_y: Destination Y coordinate
 
-    Returns estimated turns, path length, and reachable tiles this turn.
+    Returns a list of coordinates.
     """
     gs = _get_game(ctx)
 
