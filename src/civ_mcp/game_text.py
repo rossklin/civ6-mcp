@@ -34,10 +34,9 @@ _TAG_RE = re.compile(
     r"\[(?:ICON_(?P<icon>[A-Za-z0-9_]+)|/?COLOR[^\]\n]*|ENDCOLOR)\](?P<trail>[ \t]*)",
     re.IGNORECASE,
 )
-# The (up to three) words right after an icon.
-_NEXT_WORDS_RE = re.compile(
-    r"([A-Za-z]+)(?:[ \t]+([A-Za-z]+))?(?:[ \t]+([A-Za-z]+))?"
-)
+# The (up to three) words right after an icon. A number counts as a word
+# ("[ICON_Envoy] 1 Envoy").
+_NEXT_WORDS_RE = re.compile(r"(\w+)(?:[ \t]+(\w+))?(?:[ \t]+(\w+))?")
 # How many leading letters of a word of an icon's name must match a
 # following word for the word to count as naming the icon ("Citizen" ~
 # "Citizens", "Amenities" ~ "Amenity", GreatWork_Writing ~ "Writing").

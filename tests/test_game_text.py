@@ -40,6 +40,8 @@ def test_icon_named_by_one_of_the_next_three_words_is_dropped():
     assert strip_markup("+1 [ICON_TradeRoute] Trade Route capacity") == (
         "+1 Trade Route capacity"
     )
+    # A number counts as a word. Seen live: a city-state quest's reward.
+    assert strip_markup("Reward: [ICON_Envoy] 1 Envoy") == "Reward: 1 Envoy"
 
 
 def test_icon_without_its_word_becomes_the_word():
