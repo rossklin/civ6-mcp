@@ -116,6 +116,9 @@ def _own_unit_hp_floater(effect: GameEffect) -> bool:
     The world watch reports these from the units' real HP. The floating text
     is not a complete record, because the game's UI only raises it when the
     unit is in view of whoever is the local player at that moment.
+
+    A district's damage is worded "-36 Health" or "-79 Defenses" and so is
+    never dropped here.
     """
     return (
         effect.kind == "F"

@@ -198,7 +198,8 @@ class GameEffect:
     x: int  # tile of a floating text, -1 otherwise
     y: int
     text: str  # markup already removed
-    detail: str = ""  # N: notification type name. F: the units on the tile.
+    # N: notification type name. F: the unit, district or city it belongs to.
+    detail: str = ""
     summary: str = ""  # N: the notification's longer text
 
 

@@ -233,7 +233,7 @@ Verified at T53 on 2026-12-04 (our Apostle against a Russian Apostle, at peace).
 - Four attacks over T53 to T56 dealt 28, 34, 31 and 7 (the kill) and cost our Apostle 31, 23, 28 and 17. The Units section estimates were close each time (33 dealt and 27 taken before the second attack, which gave 34 and 23).
 - **A kill** (T56): the popup read "Your Apostle (17 damage) destroyed an enemy Apostle!". Our Apostle survived on 1 HP and advanced onto the defender's tile with 0 moves, as a melee winner does. `attack_outcome_query.lua` reported `enemy:KILLED`.
 - **The kill changes religious pressure in nearby cities.** Floaters `-250 Eastern Orthodoxy` and `+250 Zoroastrianism` appeared on the city centre tiles of Tula, Lagash, Shuruppak and Ur. The same kill raised a "Civic Boost" notification for Reformed Church. All of it arrived in the feedback of the `attack_unit` command.
-- The feedback labels those pressure floaters with whatever unit stands on the city tile (`-250 Eastern Orthodoxy at (8,8) [your Warrior]`), although they belong to the city. Not fixed.
+- The feedback labelled those pressure floaters with whatever unit stands on the city tile (`-250 Eastern Orthodoxy at (8,8) [your Warrior]`), although they belong to the city. Since 2026-12-23 the city is listed as well, see "Whose number a floater shows" under "Game feedback".
 - `move_unit` always carries the `ATTACK` modifier, so moving a religious unit onto a foreign religious unit's tile would start the same fight. `build_move_unit.lua` refuses that move and points to `attack_unit` (seen live at T54).
 
 ### Unit promotions, level and experience
@@ -326,7 +326,7 @@ How the world watch works:
   - "Unit HP changes" gave damage (100 -> 79 from an Archer's shot, whose floater was dropped; 100 -> 56 from a barbarian with no floater at all) and healing (79 -> 94). A Hul'che killed by a barbarian and one killed by the Cree were listed under "Units no longer on the map".
   - "Coba grew to population 10", "Research complete: Military Tactics", "Civic complete: Civil Service", and a Great Scientist granted at the rollover under "New unit:".
   - **Peace.** After a peace deal the Cree units still in view were not listed as gone.
-  - A city's damage and healing floaters are labelled with the unit standing in the city (`-79 Defenses at (19,16) [your Hul'che]`), as already noted under "Theological combat".
+  - A city's damage and healing floaters were labelled with the unit standing in the city (`-79 Defenses at (19,16) [your Hul'che]`). Changed on 2026-12-23, see "Whose number a floater shows" under "Game feedback".
 - Not yet seen: a city shrinking, founded or lost.
 - **Live-verified at T32-T38 on 2026-12-09 (Zulu) through `execute_commands`**, with the per-turn baseline and the plot-based foreign-unit check:
   - Two scout moves in one batch gave one block of 6 revealed tiles, and the barbarian Spearman at a camp that came into view was listed under "Foreign units now in view".
@@ -450,11 +450,29 @@ Only one tribal village reward (population) was observed. Gold, units and boosts
 
 The capture of a civilian raises none of the three, so it is reported from the command result (`attack_unit`) on the capturing side. On the losing side the world watch lists the unit under "Units no longer on the map".
 
+### Whose number a floater shows
+
+Read from the game's Lua on 2026-12-23, and the labels in `effect_log.lua` that build on it live-verified the same day at T122 to T123 (Maya P1 at war with the human's Cree P0), through `get_full_game_state` and `execute_commands`:
+
+- Cree attacked Uxmal, a walled city with a fortified Hul'che inside. The changes block listed `-7 Defenses`, `-4 Health`, `-15 Defenses`, `-26 Health` and the healing `+1 Health`, each `at (19,16) [your Uxmal City Center]` without the Hul'che. The numbers add up to the city's HP (199 to 170) and walls (85 to 63) in the state.
+- The attacker's own damage kept its unit label: `-8 at (18,15) [Cree Man-At-Arms]`.
+- The Hul'che shot from the city: `+4XP at (19,16) [your Hul'che, your Uxmal City Center]`.
+- Religious pressure, at T53 to T54 in another game (Sumeria P1, Russia P0 human): our Apostle spread religion while standing on Shuruppak's center, `+220 Zoroastrianism at (12,11) [your Apostle, your Shuruppak City Center]`. Russia's Apostle then spread on the same city during its own turn, from the tile next to it, and our next read had `+220 Eastern Orthodoxy` with the same label.
+- Not yet seen: an encampment, a unit and its district both damaged at once (a flood), and a city captured by the hit.
+
+How it works:
+
+- **Unit and district damage are worded differently.** `UnitFlagManager.lua` writes a bare `-36` or `+10` on `Events.UnitDamageChanged`. `CityBannerManager.lua` writes `-36 Health` (garrison) or `-79 Defenses` (walls) on `Events.DistrictDamageChanged`. Both use `EventSubTypes.DAMAGE`. A unit and the district it stands in, both hit by a flood, should therefore get one floater each.
+- **District floaters are recognised by the game's own texts**, `LOC_WORLD_DISTRICT_GARRISON_DAMAGE_*_FLOATER` and `LOC_WORLD_DISTRICT_DEFENSE_DAMAGE_*_FLOATER`, looked up with the number, so the check does not depend on the language. They are labelled with the district alone (`your Coba City Center`) and do not use up the remembered damage record of a unit on the tile.
+- **The district's owner is read when the floater appears**, so the last hit on a city captured in that moment may name the new owner.
+- **Abilities gained by a unit** are also raised with `EventSubTypes.DAMAGE` (`OnUnitAbilityGained`), without a number. They keep the units on the tile as label.
+- **Every other floater** has nothing that says whether it is about a unit or the city, so on a city center the label lists the units and the city.
+
 ### Completed city production
 
 Verified at T53 to T55 on 2026-12-10 (Sumeria), with a probe listener added through `run_lua` in InGame.
 
-- **`Events.CityProductionCompleted(playerID, cityID, orderType, itemIndex, canceled, typeModifier)` fires when a city finishes an item.** `orderType` was 0 for a unit, 1 for a building and 2 for a district, with `itemIndex` the row index in `GameInfo.Units`, `Buildings` or `Districts`. 3 for a project is assumed; no project finished during the test. `canceled` was false in every event.
+- **`Events.CityProductionCompleted(playerID, cityID, orderType, itemIndex, canceled, typeModifier)` fires when a city finishes an item.** `orderType` was 0 for a unit, 1 for a building and 2 for a district, with `itemIndex` the row index in `GameInfo.Units`, `Buildings` or `Districts`. 3 is a project: not seen in that test, but on 2026-12-23 the log reported "Sippar completed production of PROJECT_ENHANCE_DISTRICT_HOLY_SITE" at a turn rollover. `canceled` was false in every event.
 - **It fires twice for a district** and once for a unit or a building.
 - **It fires for every player's cities**, whoever is the local player (Russia, Inca and a city-state were seen from the Sumerian seat).
 - **A dropped item raises nothing.** Sippar had an Encampment under construction at (3,3). A barbarian Swordsman moved onto the tile (it captured a Builder standing there). At the start of Sippar's next turn `DistrictBuildProgressChanged` reported the progress going from 29 to 58 percent, and then the queue was empty. No `CityProductionCompleted`, `CityProductionChanged`, `CityProductionQueueChanged` or `DistrictRemovedFromMap` followed. The district stays on the map, incomplete.

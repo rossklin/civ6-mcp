@@ -40,12 +40,16 @@
 -- Emits  FX_SEQ|<last sequence>
 --        FX|seq|turn|kind|x|y|text|a|b      (x,y are -1 unless kind is F)
 --           N: a = notification type name, b = summary text
---           F: a = the units on the tile, e.g. "your Warrior, Cree Scout"
+--           F: a = what the text belongs to:
+--                unit damage or healing      "your Warrior"
+--                district damage or healing  "Cree Tula City Center"
+--                anything else: the units on the tile, and the city if it is
+--                a city center  "your Warrior, your Ur City Center"
 --           P: text = "Sippar completed production of DISTRICT_ENCAMPMENT"
 
 -- Raise this when the listeners change: a game that still has the old ones
 -- installed then replaces them on the next call.
-local FX_VERSION = 4
+local FX_VERSION = 5
 local FX_CAP = 300
 
 if __MCP_fx == nil or __MCP_fx.version ~= FX_VERSION then
@@ -138,13 +142,61 @@ if __MCP_fx == nil or __MCP_fx.version ~= FX_VERSION then
         while #list > 8 do table.remove(list, 1) end
     end)
 
+    -- The number in a floating text, without its sign and color markup.
+    local function floaterAmount(text)
+        local digits = tostring(text):gsub("%b[]", ""):match("%d+")
+        return digits and tonumber(digits)
+    end
+
+    -- True for the damage or healing of a district. The game words it
+    -- differently from a unit's: "-36 Health" (garrison) and "-79 Defenses"
+    -- (walls) against a bare "-36". CityBannerManager.lua builds it from
+    -- these texts, so comparing with them works in every game language.
+    local DISTRICT_FLOATERS = {
+        "LOC_WORLD_DISTRICT_GARRISON_DAMAGE_DECREASE_FLOATER",
+        "LOC_WORLD_DISTRICT_GARRISON_DAMAGE_INCREASE_FLOATER",
+        "LOC_WORLD_DISTRICT_DEFENSE_DAMAGE_DECREASE_FLOATER",
+        "LOC_WORLD_DISTRICT_DEFENSE_DAMAGE_INCREASE_FLOATER",
+    }
+    local function isDistrictFloater(text)
+        local amount = floaterAmount(text)
+        if amount == nil then return false end
+        for _, key in ipairs(DISTRICT_FLOATERS) do
+            if text == Locale.Lookup(key, amount) or text == Locale.Lookup(key, -amount) then
+                return true
+            end
+        end
+        return false
+    end
+
+    -- The district on a tile as { owner, name, cityCenter }, or nil when there
+    -- is none. A failed lookup only costs the label, not the entry.
+    local function districtAt(x, y)
+        local found = nil
+        local ok, err = pcall(function()
+            local district = CityManager.GetDistrictAt(x, y)
+            if district == nil then return end
+            local info = GameInfo.Districts[district:GetType()]
+            local city = district:GetCity()
+            found = {
+                owner = city:GetOwner(),
+                name = Locale.Lookup(city:GetName()) .. " " .. Locale.Lookup(info.Name),
+                cityCenter = info.CityCenter == true,
+            }
+        end)
+        if not ok then
+            print("MCP_TRACE|effect_log|district lookup failed at " .. x .. "," .. y .. ": " .. tostring(err))
+        end
+        return found
+    end
+
     -- The remembered unit for a damage number on this tile, if there is one
     -- from this turn. No floating text is raised for a unit the local player
     -- cannot see, so records can be left over; older turns' are dropped.
     local function takeDamagedUnit(x, y, text)
         local list = __MCP_fx.pendingDamage[x .. "," .. y]
         if list == nil then return nil end
-        local amount = tonumber((tostring(text):gsub("%b[]", ""):match("%d+")))
+        local amount = floaterAmount(text)
         local turn = Game.GetCurrentGameTurn()
         for i = #list, 1, -1 do
             if list[i].turn ~= turn then table.remove(list, i) end
@@ -158,8 +210,13 @@ if __MCP_fx == nil or __MCP_fx.version ~= FX_VERSION then
         return nil
     end
 
-    -- Who can see the tile, and which units stand on it, are recorded now:
+    -- Who can see the tile, and what the text belongs to, are recorded now:
     -- by the time the log is read the unit may have moved or died.
+    --
+    -- Damage and healing are labelled with the one thing they belong to. For
+    -- any other text the event does not say whether it is about a unit or the
+    -- city (religious pressure is the city's, XP the unit's), so on a city
+    -- center both are listed.
     handlers.WorldTextMessage = guarded("F", function(messageType, delay, x, y, text, visibility, targetID)
         local vis = {}
         for _, pid in ipairs(PlayerManager.GetAliveMajorIDs()) do
@@ -167,11 +224,24 @@ if __MCP_fx == nil or __MCP_fx.version ~= FX_VERSION then
             if pv and pv:IsVisible(x, y) then vis[pid] = true end
         end
         local units = {}
+        local district = nil
         local damaged = nil
-        if messageType == EventSubTypes.DAMAGE then damaged = takeDamagedUnit(x, y, text) end
+        local isDamage = messageType == EventSubTypes.DAMAGE
+        local ofDistrict = isDamage and isDistrictFloater(text)
+        if ofDistrict then
+            district = districtAt(x, y)
+            if district == nil then
+                print("MCP_TRACE|effect_log|no district at " .. x .. "," .. y .. " for: " .. clean(text))
+            end
+        elseif isDamage then
+            damaged = takeDamagedUnit(x, y, text)
+        else
+            district = districtAt(x, y)
+            if district and not district.cityCenter then district = nil end
+        end
         if damaged then
             units[1] = { owner = damaged.owner, type = damaged.type }
-        else
+        elseif not ofDistrict then
             -- Every map layer: Units.GetUnitsInPlot only returns the default
             -- layer and misses religious units and traders (live-verified
             -- T53), which is where theological combat floaters appear.
@@ -179,7 +249,10 @@ if __MCP_fx == nil or __MCP_fx.version ~= FX_VERSION then
                 units[#units + 1] = { owner = u:GetOwner(), type = u:GetType() }
             end
         end
-        push({ kind = "F", x = x, y = y, text = clean(text), target = targetID, vis = vis, units = units })
+        push({
+            kind = "F", x = x, y = y, text = clean(text), target = targetID,
+            vis = vis, units = units, district = district,
+        })
     end)
 
     -- A city finished what it was producing. This is the only reliable
@@ -188,7 +261,7 @@ if __MCP_fx == nil or __MCP_fx.version ~= FX_VERSION then
     -- an enemy unit stepped on a district under construction; the queue was
     -- emptied and this event did not fire, nor any other production event).
     -- The event fires for every player's cities; the reader filters.
-    -- orderType 0, 1 and 2 were seen live, 3 is assumed. `canceled` was
+    -- All four orderType values were seen live. `canceled` was
     -- false in every event seen.
     local ORDER_ITEMS = {
         [0] = { "Units", "UnitType" },
@@ -235,20 +308,25 @@ local listing = since >= 0
 -- since been recycled (save load). Everything in the new log is new to it.
 if since > fx.seq then since = 0 end
 
+-- "your <name>" or "Cree <name>"
+local function ownedLabel(ownerID, name)
+    if ownerID == me then return "your " .. name end
+    local owner = "P" .. tostring(ownerID)
+    pcall(function()
+        local cfg = PlayerConfigurations[ownerID]
+        local desc = cfg and cfg:GetCivilizationShortDescription()
+        if desc then owner = Locale.Lookup(desc) end
+    end)
+    return owner .. " " .. name
+end
+
 local function unitLabel(u)
     local name = "unit"
     pcall(function()
         local info = GameInfo.Units[u.type]
         if info and info.Name then name = Locale.Lookup(info.Name) end
     end)
-    if u.owner == me then return "your " .. name end
-    local owner = "P" .. tostring(u.owner)
-    pcall(function()
-        local cfg = PlayerConfigurations[u.owner]
-        local desc = cfg and cfg:GetCivilizationShortDescription()
-        if desc then owner = Locale.Lookup(desc) end
-    end)
-    return owner .. " " .. name
+    return ownedLabel(u.owner, name)
 end
 
 if listing then
@@ -262,6 +340,9 @@ if listing then
                 x, y = e.x, e.y
                 local labels = {}
                 for _, u in ipairs(e.units) do labels[#labels + 1] = unitLabel(u) end
+                if e.district then
+                    labels[#labels + 1] = ownedLabel(e.district.owner, e.district.name)
+                end
                 a = (table.concat(labels, ", "):gsub("|", "/"))
             end
             if keep then

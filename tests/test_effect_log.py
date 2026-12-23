@@ -122,6 +122,23 @@ def test_own_unit_hp_floaters_are_left_to_the_world_watch():
     ]
 
 
+def test_district_hp_floaters_are_kept_next_to_a_dropped_unit_one():
+    """A flood can hit a unit and the district it stands in: the game raises
+    one text for each, and only the unit's is a bare number."""
+    _, effects = lq.parse_effect_log(
+        [
+            "FX|1|86|F|19|16|[COLOR_RED]-36[ENDCOLOR]|your Hul'che|",
+            "FX|2|86|F|19|16|[COLOR_RED]-36[ENDCOLOR] Health|your Coba City Center|",
+            "FX|3|86|F|19|16|[COLOR_RED]-79[ENDCOLOR] Defenses|your Coba City Center|",
+            "FX_SEQ|3",
+        ]
+    )
+    assert lq.format_effects(effects) == [
+        "-36 Health at (19,16) [your Coba City Center]",
+        "-79 Defenses at (19,16) [your Coba City Center]",
+    ]
+
+
 def test_with_the_state_notifications_are_left_out():
     """The Notifications section of the full game state lists them."""
     _, effects = lq.parse_effect_log(_ROLLOVER)

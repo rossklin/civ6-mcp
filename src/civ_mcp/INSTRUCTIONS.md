@@ -193,6 +193,7 @@ Promotions:
 
 Command output:
 - `game:` lines come from the game asynchronously, so one can end up under a later command of the batch than the one that caused it. Use the coordinates and unit names in the line to tell what it belongs to, not its position in the output.
+- The name in brackets after a floating number is what the number belongs to. A bare `-36` is a unit's HP, `-36 Health` is a district's garrison HP and `-79 Defenses` its walls. Other floating texts on a city center, such as religious pressure or XP, list both the units there and the city, because the game does not say which one is meant.
 - A notification can be out of date within a batch. For example "Choose a Technology" can appear after `found_city` although `set_research` is in the same batch. If the command that resolves it reports success, ignore the notification.
 - `STOPPED_MID_PATH (moves exhausted)` means the unit ran out of movement points before it reached the target. This can happen even if the unit has movement points left, if the points are not sufficient to enter the next tile, or the tile is blocked.
 - `moves_left:N` at the end of a move's output is the unit's movement points after the move.
@@ -216,7 +217,6 @@ Other:
 - You cannot purchase a unit when each arrival site in the city (eg city center and encampment for military units) is already occupied by a unit of the same type, since this would create a stacking conflict.
 
 ### Some issues that are on the TODO list but haven't been fixed yet
-- The floater notifications (damage taken, healing etc) will always be listed on the unit standing on a tile, even if the numbers actually refer to for example the city center the unit is standing on.
 - There is no notification about pillaged buildings, you have to notice them in the production options.
 - If your civilian unit is captured, this will be reported under "Units no longer on the map", but you can see the unit listed under the foreign civ that captured it.
 - If you batch attacks against a unit, all attack outcomes will report the same pre-HP, so later attacks in the batch will appear to deal much more damage than they did.
