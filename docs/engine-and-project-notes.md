@@ -1022,6 +1022,17 @@ Added 2026-12-12 and verified live the same day (Maya, T85). The DISTRICTS and B
 - A one-per-city district that is already on the map shows "placed at x,y" (seen for a Government Plaza under construction).
 - Wonder tiles are now looked up for every listed wonder, not only blocked ones, which adds one `GetOperationTargets` and one `GetCommandTargets` call per wonder and city.
 
+#### Purchasable tiles
+
+Added 2026-12-23 from the game's `PlotInfo.lua` (`ShowPurchases`). Each city in `cities.lua` has a "Purchasable tiles" line with every tile it can buy and its gold cost, cheapest first. The tiles come from the same `GetCommandTargets(PURCHASE)` lookup as the buyable placement tiles (`mcpBuyablePlots`), and the cost from `city:GetGold():GetPlotPurchaseCost(plotIndex)`. The game's purchase buttons include tiles the player cannot afford (disabled), so the line should too.
+
+Live-verified at T32 on 2026-12-23 (Zulu, three cities), through `get_full_game_state` and `purchase_tile`:
+
+- Each line held exactly the unowned tiles within 3 of the city that touch its territory. Tiles at distance 2 cost 40 and at distance 3 cost 60, so a tile two cities can buy can have a different cost in each line.
+- Buying (36,27), listed at 60, was reported as `cost:60` and took the gold from 121 to 61. `purchase_tile` reads the cost with `GetPlotPurchaseCost(x, y)`, so that form gave the right cost too.
+- On the next read the tile was gone from the line and (35,27), which borders it, had been added.
+- Not yet seen: a listed tile that costs more than the gold we have, and a city with no tiles to buy.
+
 ### Faith purchase costs
 
 Read from the game's `ProductionPanel.lua` on 2026-12-01 (`ComposeUnitForPurchase`, `ComposeBldgForPurchase`, `ComposeDistrictForPurchase`). An item is offered for faith when its `PurchaseYield` is `YIELD_FAITH` or `city:GetGold():IsUnitFaithPurchaseEnabled(hash)` / `IsBuildingFaithPurchaseEnabled(hash)` is true, and `CityManager.CanStartCommand(city, CityCommandTypes.PURCHASE, true, params, false)` passes. The cost is `city:GetGold():GetPurchaseCost(yieldIndex, hash, formation)` for units and without the formation for buildings and districts. `cities.lua` follows this.

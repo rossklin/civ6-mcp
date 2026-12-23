@@ -22,7 +22,6 @@ from civ_mcp.lua.models import (
     StaticMapTile,
     WonderPlacement,
     OwnedResource,
-    PurchasableTile,
     ResourceStockpile,
     SettleCandidate,
     StrategicMapData,
@@ -274,69 +273,6 @@ end
 print("{SENTINEL}")
 """.replace("{SENTINEL}", SENTINEL)
 
-def build_purchasable_tiles_query(city_id: int) -> str:
-    """List tiles a city can purchase with gold (InGame context)."""
-    return f"""
-{_lua_get_city(city_id)}
-local pTech = Players[me]:GetTechs()
-local targets = CityManager.GetCommandTargets(pCity, CityCommandTypes.PURCHASE, {{[CityCommandTypes.PARAM_PLOT_PURCHASE] = 1}})
-if targets == nil then {_bail("ERR:NO_TARGETS|No purchasable tiles found")} end
-local plotIndices = {{}}
-for k, v in pairs(targets) do
-    if type(v) == "table" then
-        for _, idx in ipairs(v) do table.insert(plotIndices, idx) end
-    end
-end
-if #plotIndices == 0 then {_bail("ERR:NO_TILES|No purchasable tiles")} end
-local results = {{}}
-for _, pIdx in ipairs(plotIndices) do
-    local plot = Map.GetPlotByIndex(pIdx)
-    if plot then
-        local px, py = plot:GetX(), plot:GetY()
-        local cost = pCity:GetGold():GetPlotPurchaseCost(px, py)
-        if cost > 0 then
-            local terrain = ""
-            local tInfo = GameInfo.Terrains[plot:GetTerrainType()]
-            if tInfo then terrain = Locale.Lookup(tInfo.Name) end
-            if plot:IsHills() then terrain = terrain .. " Hills" end
-            local resName, resClass = "", ""
-            local res = plot:GetResourceType()
-            if res >= 0 then
-                local rInfo = GameInfo.Resources[res]
-                if rInfo then
-                    local rTechOk = true
-                    if rInfo.PrereqTech then
-                        local rt = GameInfo.Technologies[rInfo.PrereqTech]
-                        if rt and not pTech:HasTech(rt.Index) then rTechOk = false end
-                    end
-                    if rTechOk then
-                        resName = Locale.Lookup(rInfo.Name)
-                        local rc = rInfo.ResourceClassType
-                        if rc == "RESOURCECLASS_STRATEGIC" then resClass = "strategic"
-                        elseif rc == "RESOURCECLASS_LUXURY" then resClass = "luxury"
-                        else resClass = "bonus" end
-                    end
-                end
-            end
-            local sortKey = 0
-            if resClass == "luxury" then sortKey = 3
-            elseif resClass == "strategic" then sortKey = 2
-            elseif resClass == "bonus" then sortKey = 1 end
-            table.insert(results, {{x=px, y=py, cost=cost, terrain=terrain, res=resName, cls=resClass, sk=sortKey}})
-        end
-    end
-end
-table.sort(results, function(a, b)
-    if a.sk ~= b.sk then return a.sk > b.sk end
-    return a.cost < b.cost
-end)
-for i = 1, math.min(#results, 15) do
-    local r = results[i]
-    print("PTILE|" .. r.x .. "," .. r.y .. "|" .. r.cost .. "|" .. r.terrain .. "|" .. r.res .. "|" .. r.cls)
-end
-print("{SENTINEL}")
-"""
-
 
 def build_purchase_tile(city_id: int, x: int, y: int) -> str:
     """Buy a tile for a city with gold (InGame context)."""
@@ -444,26 +380,6 @@ def parse_empire_resources_response(
                 )
             )
     return stockpiles, owned, luxuries
-
-def parse_purchasable_tiles_response(lines: list[str]) -> list[PurchasableTile]:
-    """Parse PTILE| lines from build_purchasable_tiles_query."""
-    results: list[PurchasableTile] = []
-    for line in lines:
-        if line.startswith("PTILE|"):
-            parts = line.split("|")
-            if len(parts) >= 6:
-                coords = parts[1].split(",")
-                results.append(
-                    PurchasableTile(
-                        x=int(coords[0]),
-                        y=int(coords[1]),
-                        cost=int(parts[2]),
-                        terrain=parts[3],
-                        resource=parts[4] if parts[4] else None,
-                        resource_class=parts[5] if parts[5] else None,
-                    )
-                )
-    return results
 
 
 # ── Strategic map dump (for web replay) ──────────────────────────────────

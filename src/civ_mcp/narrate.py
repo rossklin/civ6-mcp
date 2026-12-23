@@ -740,20 +740,6 @@ def narrate_dedications(status: lq.DedicationStatus) -> str:
         lines.append("\nNo dedications available or required.")
     return "\n".join(lines)
 
-def narrate_purchasable_tiles(tiles: list[lq.PurchasableTile]) -> str:
-    if not tiles:
-        return "No purchasable tiles."
-    lines = [f"{len(tiles)} purchasable tiles:"]
-    for t in tiles:
-        res_str = ""
-        if t.resource:
-            cls_tag = {"strategic": "*", "luxury": "+", "bonus": ""}.get(
-                t.resource_class or "", ""
-            )
-            res_str = f" [{t.resource}{cls_tag}]"
-        lines.append(f"  ({t.x},{t.y}): {t.cost}g — {t.terrain}{res_str}")
-    return "\n".join(lines)
-
 
 def narrate_religion_status(rs: lq.ReligionStatus) -> str:
     if not rs.cities and not rs.summary and not rs.religions and not rs.warnings:

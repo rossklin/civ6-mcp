@@ -107,6 +107,13 @@ class TestCitiesQueryFilter:
         lua = lq.build_cities_query(only_city_ids=[262147])
         assert "local ONLY_IDS = {[262147]=true}" in lua
 
+    def test_purchasable_tiles_use_the_shared_lookup(self):
+        lua = lq.build_cities_query()
+        assert "print(purchasableTilesLine(c))" in lua
+        assert "local function mcpBuyablePlots(" in lua
+        # The engine lookup is made in the shared helper only
+        assert lua.count("CityManager.GetCommandTargets(") == 1
+
 
 class TestFoundCity:
     _CITY = [

@@ -723,18 +723,6 @@ class WonderPlacement:
 
 
 @dataclass
-class PurchasableTile:
-    """A tile that can be purchased with gold."""
-
-    x: int
-    y: int
-    cost: int
-    terrain: str
-    resource: str | None
-    resource_class: str | None  # "strategic", "luxury", "bonus"
-
-
-@dataclass
 class StaticMapTile:
     """Per-tile static terrain data from full map dump."""
 

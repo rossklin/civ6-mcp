@@ -49,10 +49,11 @@ local function mcpOwnedPlacementPlots(pCity, paramKey, hash)
     return out
 end
 
--- Plot indexes of the tiles the city could buy that pass test(plot). Same
--- lookup as the game's GetCityRelatedPlotIndexesDistrictsAlternative /
--- ...WondersAlternative (AdjacencyBonusSupport.lua).
-local function mcpBuyablePlacementPlots(pCity, test)
+-- Plot indexes of the tiles the city could buy, affordable or not. With
+-- test, only those that pass test(plot). Same lookup as the game's
+-- GetCityRelatedPlotIndexesDistrictsAlternative / ...WondersAlternative
+-- (AdjacencyBonusSupport.lua) and its tile purchase buttons (PlotInfo.lua).
+local function mcpBuyablePlots(pCity, test)
     local out = {}
     local params = {}
     params[CityCommandTypes.PARAM_PLOT_PURCHASE] = UI.GetInterfaceModeParameter(CityCommandTypes.PARAM_PLOT_PURCHASE)
@@ -61,7 +62,7 @@ local function mcpBuyablePlacementPlots(pCity, test)
     if plots then
         for _, plotId in pairs(plots) do
             local plot = Map.GetPlotByIndex(plotId)
-            if plot and test(plot) then out[#out + 1] = plotId end
+            if plot and (test == nil or test(plot)) then out[#out + 1] = plotId end
         end
     end
     return out
@@ -163,7 +164,7 @@ local function mcpProductionStartCheck(pCity, kind, row)
 
         if kind == "DISTRICT" then
             local owned = mcpOwnedPlacementPlots(pCity, "PARAM_DISTRICT_TYPE", row.Hash)
-            local buyable = mcpBuyablePlacementPlots(pCity, function(plot)
+            local buyable = mcpBuyablePlots(pCity, function(plot)
                 return plot:CanHaveDistrict(row.Index, owner, cityId)
             end)
             -- Already on the map (placed earlier, complete or not)?
@@ -212,7 +213,7 @@ local function mcpProductionStartCheck(pCity, kind, row)
             end
         elseif kind == "BUILDING" and row.IsWonder then
             local owned = mcpOwnedPlacementPlots(pCity, "PARAM_BUILDING_TYPE", row.Hash)
-            local buyable = mcpBuyablePlacementPlots(pCity, function(plot)
+            local buyable = mcpBuyablePlots(pCity, function(plot)
                 return plot:CanHaveWonder(row.Index, owner, cityId)
             end)
             tiles = mcpPlacementTileList(pCity, kind, row, owned, buyable)

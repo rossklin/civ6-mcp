@@ -314,6 +314,29 @@ for p in GameInfo.Projects() do hashName[p.Hash] = p.ProjectType end
 -- lines are then limited to the pairs that include a described city.
 local ONLY_IDS = __ONLY_CITY_IDS__
 local cityCoords = {}
+-- The tiles the city can buy with their gold cost, cheapest first, as one
+-- line. Tiles and costs are read as the game's tile purchase buttons do
+-- (PlotInfo.lua), which also show tiles the player cannot afford.
+local function purchasableTilesLine(c)
+    local ok, res = pcall(function()
+        local cityGold = c:GetGold()
+        local tiles = {}
+        for _, plotId in ipairs(mcpBuyablePlots(c)) do
+            local plot = Map.GetPlotByIndex(plotId)
+            tiles[#tiles + 1] = {id = plotId, x = plot:GetX(), y = plot:GetY(), cost = cityGold:GetPlotPurchaseCost(plotId)}
+        end
+        if #tiles == 0 then return "none" end
+        table.sort(tiles, function(a, b)
+            if a.cost ~= b.cost then return a.cost < b.cost end
+            return a.id < b.id
+        end)
+        local shown = {}
+        for i, t in ipairs(tiles) do shown[i] = t.x .. "," .. t.y .. " (" .. t.cost .. ")" end
+        return table.concat(shown, ", ")
+    end)
+    if not ok then return "WARNING: the purchasable tiles could not be read: " .. tostring(res) end
+    return "Purchasable tiles, x,y (gold cost): " .. res
+end
 local function describeCity(c, nm)
     local bq = c:GetBuildQueue()
     local producing = "nothing"
@@ -435,6 +458,7 @@ local function describeCity(c, nm)
     if #allBuildings > 0 then
         print("Buildings:" .. table.concat(allBuildings, ","))
     end
+    print(purchasableTilesLine(c))
     print("Production options for city " .. nm .. " (" .. c:GetID() .. ")")
     print(CityProductionOptions(c:GetID()))
 end

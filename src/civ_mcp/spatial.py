@@ -28,7 +28,6 @@ _COORD_RE = re.compile(r"\((\d+),(\d+)\)")
 _DELIBERATE_SCAN = frozenset(
     {
         "get_map_area",
-        "get_purchasable_tiles",
         "get_pathing_estimate",
         "get_combat_estimate",
     }
