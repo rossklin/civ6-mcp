@@ -1614,11 +1614,6 @@ class GameState:
         lines = await self.conn.execute_write(lq.build_dedications_query())
         return "\n".join(lines)
 
-    async def choose_dedication(self, dedication_index: int) -> str:
-        lua = lq.build_choose_dedication(dedication_index)
-        lines = await self.conn.execute_write(lua)
-        return _action_result(lines)
-
     # ------------------------------------------------------------------
     # Tile purchase methods (InGame context)
     # ------------------------------------------------------------------

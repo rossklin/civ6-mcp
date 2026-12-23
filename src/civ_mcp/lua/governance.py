@@ -298,31 +298,16 @@ def build_dedications_query() -> str:
     """Era age and dedications as ready-to-show text (InGame context).
 
     The template (dedications.lua) prints the final text directly: the
-    current age and era score, the active dedications and, when one is due,
-    the dedications to choose from, each with its name and bonus.
+    current age and era score, and the active dedications with their names
+    and bonuses. There is no builder for choosing one: the built-in AI does
+    it for a managed civ before the agent gets its turn (see "Dedications"
+    in docs/engine-and-project-notes.md).
     """
     return (
         load_lua_template("dedications.lua")
         .replace("__LUA_GAME_TEXT__", lua_game_text())
         .replace("__MCP_SENTINEL_TAG__", SENTINEL)
     )
-
-
-def build_choose_dedication(dedication_index: int) -> str:
-    """Select a dedication/commemoration by its index."""
-    return f"""
-local me = Game.GetLocalPlayer()
-local pEras = Game.GetEras()
-local allowed = pEras:GetPlayerNumAllowedCommemorations(me)
-if allowed <= 0 then {_bail("ERR:NO_DEDICATION_NEEDED|No dedication selection required (already chosen or not available)")} end
-local row = GameInfo.CommemorationTypes[{dedication_index}]
-if not row then {_bail(f"ERR:INVALID_INDEX|Dedication index {dedication_index} not found")} end
-local params = {{}}
-params[PlayerOperations.PARAM_COMMEMORATION_TYPE] = {dedication_index}
-UI.RequestPlayerOperation(me, PlayerOperations.COMMEMORATE, params)
-print("OK:DEDICATION_CHOSEN|" .. row.CommemorationType)
-print("{SENTINEL}")
-"""
 
 
 def build_change_government(gov_type: str) -> str:

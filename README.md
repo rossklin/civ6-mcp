@@ -16,7 +16,7 @@ Connect any MCP-compatible client — Claude Code, Codex, Gemini CLI, or your ow
 - **Research** — browse tech and civic trees, set research targets
 - **Diplomacy** — relationships, modifiers, delegations, embassies, alliances, peace deals
 - **Trade** — propose and respond to deals, manage trade routes and destinations
-- **Government** — swap policy cards, change governments, choose era dedications
+- **Government** — swap policy cards, change governments
 - **Governors** — appoint, assign to cities, promote
 - **Religion** — found pantheons and religions, select beliefs, track spread
 - **Great People** — recruit, patronize, reject

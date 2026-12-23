@@ -201,7 +201,6 @@ NOTIFICATION_TOOL_MAP: dict[str, str] = {
     "NOTIFICATION_GIVE_INFLUENCE_TOKEN": "Use send_envoy(city_state_player_id=...) — ids are in the City-States section",
     "NOTIFICATION_GOVERNOR_APPOINTMENT_AVAILABLE": "Use get_available_governors() then appoint_governor()",
     "NOTIFICATION_GOVERNOR_PROMOTION_AVAILABLE": "Use get_available_governors() then promote_governor(governor_type, promotion_type)",
-    "NOTIFICATION_DEDICATION_AVAILABLE": "Use get_dedications() then choose_dedication(dedication_index=...)",
     "NOTIFICATION_WORLD_CONGRESS_BLOCKING": "no action possible: end_turn() closes the session",
     "NOTIFICATION_WORLD_CONGRESS_RESULTS": "no action needed: the outcome and every player's votes are in the World Congress section",
     "NOTIFICATION_WORLD_CONGRESS_SPECIAL_SESSION_BLOCKING": "no action possible: end_turn() closes the session",
@@ -222,7 +221,9 @@ BLOCKING_TOOL_MAP: dict[str, str] = {
     "ENDTURN_BLOCKING_PANTHEON": "Use get_pantheon_beliefs() then choose_pantheon(belief_type=...)",
     "ENDTURN_BLOCKING_STACKED_UNITS": "Move units — cannot stack military units",
     "ENDTURN_BLOCKING_CONSIDER_GOVERNMENT_CHANGE": "Consider changing governments: change_government(government_type), then set_policies(assignments)",
-    "ENDTURN_BLOCKING_COMMEMORATION_AVAILABLE": "Use get_dedications() then choose_dedication(dedication_index=...)",
+    # Not expected for an agent: the built-in AI has chosen by the time its
+    # turn starts.
+    "ENDTURN_BLOCKING_COMMEMORATION_AVAILABLE": "there is no command for choosing a dedication; use end_turn(force=true) and report it as an issue",
     "ENDTURN_BLOCKING_WORLD_CONGRESS_SESSION": "the World Congress is in session for your civ; there is no voting tool, call end_turn() again and it closes the session",
     "ENDTURN_BLOCKING_WORLD_CONGRESS_LOOK": "World Congress results (auto-resolved); see the World Congress section of get_full_game_state",
     "ENDTURN_BLOCKING_WORLD_CONGRESS_SPECIAL_SESSION": "World Congress special session (auto-resolved)",

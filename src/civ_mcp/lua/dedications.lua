@@ -1,5 +1,8 @@
--- Era age, active dedications and dedications to choose, emitted as natural
--- text (InGame context).
+-- Era age and active dedications, emitted as natural text (InGame context).
+--
+-- The agent cannot choose a dedication: the built-in AI does it for the civ
+-- when its first turn of the era is activated, before the agent can act (see
+-- "Dedications" in docs/engine-and-project-notes.md).
 --
 -- This file is a TEMPLATE loaded by build_dedications_query() in
 -- governance.py. __MCP_SENTINEL_TAG__ is replaced with the response sentinel
@@ -64,14 +67,13 @@ if #active > 0 then
     for _, index in ipairs(active) do print("  " .. describe(index)) end
 end
 
+-- Open choices are seen when this is read between the start of an era and the
+-- civ's first turn in it.
 local allowed = pEras:GetPlayerNumAllowedCommemorations(me)
 if allowed > 0 then
-    print(allowed .. " dedication(s) to choose:")
-    for _, index in ipairs(pEras:GetPlayerCommemorateChoices(me) or {}) do
-        print("  [" .. index .. "] " .. describe(index))
-    end
-    print("Use choose_dedication(dedication_index=N) to select.")
+    print(allowed .. " dedication(s) not chosen yet: the game's built-in AI"
+        .. " chooses for your civ when your turn starts.")
 elseif #active == 0 then
-    print("No dedications available or required.")
+    print("No active dedications.")
 end
 print("__MCP_SENTINEL_TAG__")

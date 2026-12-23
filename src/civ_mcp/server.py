@@ -2535,7 +2535,9 @@ async def execute_commands(ctx: Context, commands_json: str) -> str:
             # Governance
             "set_policies", "change_government", "appoint_governor",
             "assign_governor", "promote_governor", "send_envoy",
-            "levy_military", "choose_dedication",
+            # No dedication command: the built-in AI chooses for an agent's civ
+            # before the agent gets its turn (engine notes, "Dedications").
+            "levy_military",
             # Religion & Great People
             "choose_pantheon", "found_religion", "recruit_great_person",
             "patronize_great_person", "reject_great_person",
@@ -3294,11 +3296,12 @@ async def get_religion_beliefs(ctx: Context) -> str:
 
 @seat_tool(annotations={"readOnlyHint": True})
 async def get_dedications(ctx: Context) -> str:
-    """Get current era age, available dedications, and active ones.
+    """Get the current era age and your active dedications.
 
     Shows era score thresholds, whether you're in a Golden/Dark/Normal age,
-    and lists the active dedications and the available choices with their
-    bonuses. Use choose_dedication to select one when required.
+    and the active dedications with their bonuses. You cannot choose the
+    dedication: the game's built-in AI does it for your civ at the start of
+    your first turn of an era.
     """
     gs = _get_game(ctx)
 

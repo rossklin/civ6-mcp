@@ -140,7 +140,6 @@ Governance:
 - `{"action": "promote_governor", "params": {"governor_type": "GOVERNOR_THE_CARDINAL", "promotion_type": "PROMOTION_..."}}`
 - `{"action": "send_envoy", "params": {"city_state_player_id": 5}}`
 - `{"action": "levy_military", "params": {"city_state_player_id": 5}}` — pay gold to take control of a city-state's military units for a number of turns. Only its suzerain can; the City-States section shows `[can levy military: N gold]` when it is possible. The units you gained are listed with their ids under "New units:" at the end of the batch; they cannot move on the turn they are levied.
-- `{"action": "choose_dedication", "params": {"dedication_index": 0}}`
 
 Religion & Great People:
 - `{"action": "choose_pantheon", "params": {"belief_type": "BELIEF_RELIGIOUS_SETTLEMENTS"}}`
@@ -183,6 +182,7 @@ Game state:
 - A unit gets a new id and expends all movement points when it is upgraded.
 - There can be a notification saying "New deals available", this is from a mod and should be ignored.
 - If a section is not present in the game state this simply means there is no info to show in this section.
+- You cannot choose your dedication when a new era starts. For technical reasons the game's built-in AI chooses it for your civ just before your turn begins. Call `get_dedications` on your first turn of an era to see which one you got, and plan around its bonus.
 - Pillaged buildings only appear as a `REPAIRS (BUILDINGS)` entry in the city's production list, there is no extra warning to call attention to it.
 
 Promotions:
@@ -396,7 +396,7 @@ If you are planning to defend, identify defensible points on the map. Place enca
 Camps upgrade with the era — an Ancient-era camp spawns Warriors; the same camp in the Medieval era spawns Man-at-Arms. Clearing a camp within a few turns of finding it is almost always easier than fighting the units it produces over many turns.
 
 ### Religion
-Winning a religious victory is hard because a managed player will generally be smart enough to declare war on you and condemn your missionaries as heretics before you have time to convert their cities. Religion can still be very worthwhile for other bonuses it provides. Beliefs can provide bonus yields, amenities and combat bonuses. There are also several other effects in the game such as governors, policies and city-states that can allow you to purchase non-religious items using faith as a currency. In the early game, if you choose a monumentality golden age, you can purchase builders and settlers with faith, which can give a huge boost to growing your empire. And in the late game, you can purchase naturalists and rock bands with faith, which can be pivotal for winning a culture victory. Founding your own religion is not necessary to have a strong faith economy, but it gives you more control and some additional bonus for the founder belief.
+Winning a religious victory is hard because a managed player will generally be smart enough to declare war on you and condemn your missionaries as heretics before you have time to convert their cities. Religion can still be very worthwhile for other bonuses it provides. Beliefs can provide bonus yields, amenities and combat bonuses. There are also several other effects in the game such as governors, policies and city-states that can allow you to purchase non-religious items using faith as a currency. In the early game, if you get a monumentality golden age, you can purchase builders and settlers with faith, which can give a huge boost to growing your empire. And in the late game, you can purchase naturalists and rock bands with faith, which can be pivotal for winning a culture victory. Founding your own religion is not necessary to have a strong faith economy, but it gives you more control and some additional bonus for the founder belief.
 
 ### Victory Path Viability
 General overview of what you need for each victory type:
@@ -483,7 +483,6 @@ The blockers and how to resolve them:
 - **Policy Slot**: empty — `set_policies`
 - **Pantheon/Religion**: faith threshold reached — `get_pantheon_beliefs` → `choose_pantheon`; for founding: `get_religion_beliefs` → `found_religion`
 - **Envoys**: tokens available — `send_envoy`
-- **Dedication**: new era — `get_dedications` → `choose_dedication`
 - **City Capture**: conquered or disloyal city — `{"action": "resolve_city_capture", "params": {"action": "keep"}}` (the `"action"` param is one of "keep"/"reject"/"raze"/"liberate_founder"/"liberate_previous")
 
 Note that if any production, research or similar has 1 turn left, that is not a blocker. It will simply complete next turn.

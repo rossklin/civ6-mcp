@@ -615,6 +615,7 @@ class TestToolHints:
             "city_action",
             "respond_to_diplomacy",
             "get_world_congress",
+            "choose_dedication",
         ):
             assert stale not in hints
         assert "set_civic" in BLOCKING_TOOL_MAP["ENDTURN_BLOCKING_CIVIC"]
