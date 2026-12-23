@@ -68,7 +68,7 @@ The game-over checks in `src/civ_mcp/lua/overview.py` use `Game.GetWinningTeam()
 
 ### `GetStats():GetMilitaryStrength()` fails in GameCore
 
-Seen in the server log on 2026-12-10: `Players[me]:GetStats():GetMilitaryStrength()` sent to GameCore ended in a Lua runtime error (the message was cut off in the log, so which call is missing is not known). Every other read of it runs in InGame and works. The own-strength read for the military disparity warning in `end_turn._check_empire_warnings` was the one GameCore call; it failed silently every fifth turn, so that warning never appeared. (That warning was removed on 2026-12-18 with the turn report; the Victory Progress section shows every player's military strength.)
+Seen in the server log on 2026-12-10: `Players[me]:GetStats():GetMilitaryStrength()` sent to GameCore ended in a Lua runtime error (the message was cut off in the log, so which call is missing is not known). Every other read of it runs in InGame and works. The own-strength read for the military disparity warning in `end_turn._check_empire_warnings` was the one GameCore call; it failed silently every fifth turn, so that warning never appeared. (That warning was removed on 2026-12-18 with the turn report; the Victory Progress section shows the military strength of every civ we have met.)
 
 ### `DiplomacyManager` is nil in GameCore
 
@@ -843,6 +843,7 @@ Verified live on 2026-12-05 in a handoff game (Russia human as P0, Sumeria agent
 
 - **`GetMeetingStatus().TurnsLeft` is one lower than the game shows.** `CongressButton.lua` displays `TurnsLeft + 1`. With `TurnsLeft` 0 the button reads "1 turn" and the session opens when that turn ends. After the session it was 19.
 - **Before the Medieval era there is no congress, but the counter runs anyway.** Seen on 2026-12-08 on T30 of a quick-speed game in the Ancient era (era 0): `Game.GetWorldCongress()` was a table, `GetMeetingStatus()` gave `TurnsLeft` 0 and `Percentage` 100, `IsInSession()` false and `GetResolutions()` empty, and no session was held. `GlobalParameters.WORLD_CONGRESS_INITIAL_ERA` is 2 (Medieval) and `WORLD_CONGRESS_MAX_TIME_BETWEEN_MEETINGS` 30. The game's own UI creates the congress button only when `Game.GetEras():GetCurrentEra() >= GlobalParameters.WORLD_CONGRESS_INITIAL_ERA` (`DiplomacyRibbon_Expansion2.lua`), so `congress_status.lua` applies the same check and reports the first session's era instead of a countdown. Not verified: when the counter starts and whether it stays at 0 until the Medieval era, and how many turns after the era change the first session is held.
+- **A mod can remove the congress through the same parameter.** The project owner's test mod sets `WORLD_CONGRESS_INITIAL_ERA` to 20, an era that does not exist (seen 2026-12-23, T48). `congress_status.lua` then prints `WC_NEVER` and the section says "There is no World Congress in this game." (verified live at T49 through `get_full_game_state`).
 - **The resolutions do not exist before the session.** `GetResolutions()` and `GetProposals()` were empty on T55 until the session opened. Nothing can be shown or decided in advance.
 - **The session opens after the last managed player's turn.** The seat ends its turn, the built-in AI players move, and then the engine re-activates the same game turn for the local player: `LocalPlayerTurnBegin`, `WorldCongressStage1(playerID)` and `PlayerTurnActivated(player, false)`, with `IsInSession()` true and two resolutions. The blocker is `ENDTURN_BLOCKING_WORLD_CONGRESS_SESSION` ("Resume Congress"); the blockers the turn was forced past are still listed beside it.
 - **It waits only for the local player.** Every other player is voted for by the built-in AI, including a managed civ. In the runs the AI cast one free vote per resolution for it and spent no favor.
@@ -1111,4 +1112,20 @@ Seen in the game state output of a turn-1 game before the settler had settled (r
 
 - **Turns to research are -1.** `GetTurnsToResearch`, `GetTurnsLeft` and `GetTurnsToProgressCivic` give -1 while there is no science or culture income. `tech_civics.lua` prints "no science yet" / "no culture yet" for a negative value and does not flag such an entry with "GRAB THIS".
 - **The starting government has two slots and no cards.** The first policy cards come with Code of Laws, so `policies.lua` only warns about empty slots once `HasCivic(CIVIC_CODE_OF_LAWS)` is true. This assumes that no slot is un-fillable after that civic.
-- **`GetCapitalCity()` is nil.** The victory query reports the capital as `none` when the player also has no cities (`GetCities():GetCount() == 0`), and the Domination block shows "no capital founded yet" instead of "CAPITAL LOST".
+- **`GetCapitalCity()` is nil.** The Domination block of the Victory Progress section does not use it: it looks for original capitals among each player's cities, and shows "no city" for a player that has none.
+
+## Victory progress
+
+Read on 2026-12-23 from the game's `WorldRankings.lua`, `WorldRankings_Expansion2.lua`, `Expansion2_Victories.xml` and `Expansion2_Projects.xml`. Used by `lua/victory_progress.lua`.
+
+Run live at T48 on 2026-12-23 (Cree, Quick speed, five major civs, one of them unmet) through `get_full_game_state`: every block printed without an error, with 33.5 light years, a turn limit of 330, the four Gathering Storm projects with their missing techs, and the disabled Diplomatic victory left out. The numbers have not been compared with the World Rankings screen. Not yet seen: a finished, running or startable space project, light years travelled, captured capitals, a founded religion, cultural dominance, any visiting tourists, and the Diplomatic block.
+
+- **The science victory points are light years.** `GetScienceVictoryPoints()` stays 0 until the Exoplanet Expedition is launched, then grows by `GetScienceVictoryPointsPerTurn()`: 1 for the expedition and 1 for each completed laser project. So it does not tell which projects are done; `GetStats():GetNumProjectsAdvanced(projectIndex)` does.
+- **The light years needed are not always a whole number.** `GetScienceVictoryPointsTotalNeeded()` gave 33.5 in an agent's game. That fits 50 (`SCIENCE_VICTORY_POINTS_REQUIRED`) times the 67% cost multiplier of Quick speed. Parse it as a float.
+- **Gathering Storm has four space projects**: Earth Satellite, Moon Landing, `PROJECT_LAUNCH_MARS_BASE` and Exoplanet Expedition. It deletes the three Mars projects of the base game.
+- **The culture target** on the screen is each civ's `GetTouristsTo()` against the highest `GetStaycationers()` of the civs outside its team, plus one. `IsDominantOver` compares only the tourists from one civ with that civ's domestic tourists.
+- **The screen loops with `ipairs(Players)`** for the culture target and the converted civs. Whether that includes player 0 is not known. If it does not, the screen's numbers leave out the human and differ from ours, which count every major civ.
+- **The turn limit** is `Game.GetMaxGameTurns()`, 330 by default on Quick speed.
+- **Military strength** is `GetMilitaryStrengthWithoutTreasury()` on the screen and in the diplomacy ribbon. The Victory Progress and Known Civilizations sections use it too, and gave the same numbers live at T49. `GetMilitaryStrength()` was higher for every civ at T48 (Cree with 213 gold 101 against 84, Sweden 84 against 81, Brazil 111 against 108, Kongo 30 against 29). By its name the difference comes from the gold in the treasury; how it is calculated is not known.
+- **Unmet civs are on the screen** without a name but with their numbers, so the section lists them as "Unmet civ".
+- **There is no demographics panel** in the game's UI files. The Demographics block was removed, as it showed totals that included unmet civs.

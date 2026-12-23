@@ -147,7 +147,6 @@ from civ_mcp.lua.models import (  # noqa: F401
     CongressResolution,
     CongressVote,
     DealItem,
-    DemographicEntry,
     DistrictPlacement,
     EnvoyStatus,
     FogBoundary,
@@ -182,9 +181,6 @@ from civ_mcp.lua.models import (  # noqa: F401
     UnitInfo,
     UnitUpgradeInfo,
     UniqueInfo,
-    SpaceProject,
-    VictoryPlayerProgress,
-    VictoryProgress,
     WorldCongressStatus,
     WonderPlacement,
 )
@@ -257,5 +253,5 @@ from civ_mcp.lua.effects import (  # noqa: F401
 )
 from civ_mcp.lua.victory import (  # noqa: F401
     build_victory_progress_query,
-    parse_victory_progress_response,
+    victory_progress_text,
 )

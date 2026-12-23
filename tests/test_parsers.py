@@ -44,6 +44,17 @@ class TestParseGameover:
         assert result.victory_type == "DOMINATION"
         assert result.player_alive is False
 
+    def test_fractional_light_years(self):
+        """On Quick speed 33.5 light years are needed, not a whole number."""
+        lines = [
+            "VP_DATA|0|12|5|34|33.5|3",
+            "VP_DATA|1|40|9|0|33.5|7",
+            "GAME_OVER|DEFEAT|Cree|VICTORY_SCORE|alive|Poundmaker|0",
+        ]
+        result = parse_gameover_response(lines)
+        assert result is not None
+        assert result.victory_type == "VICTORY_TECHNOLOGY"
+
     def test_empty_lines(self):
         assert parse_gameover_response([]) is None
 

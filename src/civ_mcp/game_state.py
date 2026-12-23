@@ -216,7 +216,10 @@ class GameState:
             lines = await self.conn.execute_write(lq.build_gameover_check())
             return lq.parse_gameover_response(lines)
         except Exception:
-            log.debug("Game-over check failed in InGame, trying GameCore")
+            # GameCore cannot tell the victory type, so say why it is missing
+            log.warning(
+                "Game-over check failed in InGame, trying GameCore", exc_info=True
+            )
         # Fallback: GameCore-only check (survives defeat screen)
         try:
             lines = await self.conn.execute_read(lq.build_gameover_check_gamecore())
@@ -1950,6 +1953,10 @@ class GameState:
         # Append the Great People timeline, rendered by great_people.lua
         lines = await self.conn.execute_write(lq.build_great_people_query())
         text = text + "\n\n## Great People\n" + lq.great_people_text(lines)
+
+        # Append the victory progress, rendered by victory_progress.lua
+        lines = await self.conn.execute_write(lq.build_victory_progress_query())
+        text = text + "\n\n## Victory Progress\n" + lq.victory_progress_text(lines)
 
         # Append the diplomacy query output. Managed ids are baked into the
         # Lua as a lookup table: managed civs are effectively "us", so their

@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import logging
-
 from civ_mcp.lua._helpers import (
     _LUA_RES_VISIBLE,
     SENTINEL,
@@ -12,6 +10,7 @@ from civ_mcp.lua._helpers import (
     _int,
     _lua_get_city,
     _lua_get_unit,
+    drop_trace_lines,
     load_lua_template,
 )
 from civ_mcp.lua.models import (
@@ -28,7 +27,6 @@ from civ_mcp.lua.models import (
     UnclaimedResource,
 )
 
-log = logging.getLogger(__name__)
 
 def _settle_output(limit: int) -> str:
     return f"""
@@ -625,13 +623,7 @@ def drop_tile_trace_lines(lines: list[str]) -> list[str]:
 
     tile_describe.lua prints one when a read fails; it is not a tile line.
     """
-    kept: list[str] = []
-    for line in lines:
-        if line.startswith("MCP_TRACE|"):
-            log.warning("tile describer: %s", line[len("MCP_TRACE|") :])
-        else:
-            kept.append(line)
-    return kept
+    return drop_trace_lines(lines, "tile describer")
 
 
 def parse_described_tiles(lines: list[str]) -> dict[tuple[int, int], str]:

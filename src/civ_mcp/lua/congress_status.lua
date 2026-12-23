@@ -23,6 +23,8 @@
 --   WC_STATUS|inSession|turnsLeft|favor|maxVotes|cost,cost,...|firstEra
 --     firstEra is empty once the congress exists; before that it is the name
 --     of the era of the first session, and turnsLeft means nothing.
+--   WC_NEVER   only when the era of the first session does not exist (a mod
+--     that removes the congress); turnsLeft means nothing then either.
 --   WC_RES|hash|type|name|targetKind|effectA|effectB|isPassed|winner|chosen|idx:name~idx:name
 --   WC_VOTE|type|playerId|civName|optionLabel|votes|target
 --   WC_PROP|senderId|senderName|targetId|targetName|type|description
@@ -76,18 +78,21 @@ local costParts = {}
 for i = 0, maxVotes do
     costParts[#costParts + 1] = tostring(costs[i] or 0)
 end
--- No congress before its first era, whatever the meeting counter says.
+-- No congress before its first era, whatever the meeting counter says. A mod
+-- can set an era that does not exist, and then there is never a congress.
 local firstEra = ""
+local neverHeld = false
 local initialEra = tonumber(GlobalParameters.WORLD_CONGRESS_INITIAL_ERA)
 if initialEra == nil then
     print("WARN:WC_INITIAL_ERA|GlobalParameters.WORLD_CONGRESS_INITIAL_ERA is not set")
 elseif not inSession and Game.GetEras():GetCurrentEra() < initialEra then
     local eraRow = GameInfo.Eras[initialEra]
-    firstEra = eraRow and lookup(eraRow.Name) or ("era " .. initialEra)
+    if eraRow then firstEra = lookup(eraRow.Name) else neverHeld = true end
 end
 
 print("WC_STATUS|" .. tostring(inSession) .. "|" .. turnsLeft .. "|" .. favor
     .. "|" .. maxVotes .. "|" .. table.concat(costParts, ",") .. "|" .. clean(firstEra))
+if neverHeld then print("WC_NEVER") end
 
 local ress = wc:GetResolutions()
 if ress then

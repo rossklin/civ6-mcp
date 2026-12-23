@@ -42,7 +42,6 @@ _SECTIONS: list[tuple[str, str, bool]] = [
     ("trade_routes", "trade_routes", True),
     ("empire_resources", "empire_resources", True),
     ("strategic_map", "strategic_map", True),
-    ("victory_progress", "victory_progress", True),
     ("religion_status", "religion_status", True),
     ("pantheon_status", "pantheon_status", True),
     ("city_states", "city_states", True),

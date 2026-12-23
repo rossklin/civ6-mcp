@@ -295,12 +295,14 @@ def parse_gameover_response(lines: list[str]) -> GameOverStatus | None:
             parts = line.split("|")
             if len(parts) >= 7:
                 pid = int(parts[1])
+                # Not whole numbers at every game speed: the light years
+                # needed are 33.5 on Quick.
                 vp_data[pid] = {
-                    "tourism": int(parts[2]),
-                    "stay": int(parts[3]),
-                    "sci_vp": int(parts[4]),
-                    "sci_needed": int(parts[5]),
-                    "diplo_vp": int(parts[6]),
+                    "tourism": float(parts[2]),
+                    "stay": float(parts[3]),
+                    "sci_vp": float(parts[4]),
+                    "sci_needed": float(parts[5]),
+                    "diplo_vp": float(parts[6]),
                 }
 
     if not game_over_line:

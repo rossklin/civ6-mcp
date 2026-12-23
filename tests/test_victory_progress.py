@@ -1,80 +1,45 @@
-"""Victory progress: "us" is the player the query ran for, not player 0.
+"""Victory Progress section: the query builder and its trace-line filter.
 
-In a shared game the human is player 0 and the agent plays another seat, so
-the narrator must take our identity from the query's ME| line.
+victory_progress.lua prints the finished text, so its content can only be
+checked in a running game.
 """
 
-from civ_mcp import narrate as nr
-from civ_mcp.lua.victory import (
-    build_victory_progress_query,
-    parse_victory_progress_response,
-)
+import logging
 
-# PLAYER|pid|name|score|sciVP|sciNeeded|diploVP|tourism|mil|techs|civics|relCities|stay|hasRel|cities|sci|cul|gold
-_LINES = [
-    "ME|1",
-    "PLAYER|0|Cree|135|0|50|0|0|67|10|9|1|5|true|3|12.0|14.0|18.0",
-    "PLAYER|1|Maya|106|0|50|0|0|70|10|8|0|3|false|3|18.4|13.4|20.0",
-    "CULTURE|Cree|0|5|false",
-    "PLAYER|2|Rome|121|0|50|0|0|113|7|8|2|7|true|4|9.0|16.0|12.0",
-    "CULTURE|Rome|0|7|false",
-]
+from civ_mcp import lua as lq
 
 
-def _section(text: str, header: str) -> list[str]:
-    """Lines of one block of the narration, from its header to the next blank."""
-    lines = text.split("\n")
-    start = next(i for i, line in enumerate(lines) if line.startswith(header))
-    block = []
-    for line in lines[start + 1 :]:
-        if not line.strip():
-            break
-        block.append(line)
-    return block
+def test_query_fills_template():
+    q = lq.build_victory_progress_query()
+    assert "__MCP" not in q and "__LUA" not in q
+    assert "local function maxReligions()" in q
+    assert "local function mcpProductionStartCheck(" in q
+    assert q.rstrip().endswith(f'print("{lq.SENTINEL}")')
 
 
-def test_query_reports_the_local_player():
-    assert 'print("ME|" .. me)' in build_victory_progress_query()
+def test_targets_come_from_the_game():
+    """Targets scale with game speed or rules, so none may be hardcoded."""
+    q = lq.build_victory_progress_query()
+    assert "GetScienceVictoryPointsTotalNeeded()" in q
+    assert "GlobalParameters.DIPLOMATIC_VICTORY_POINTS_REQUIRED" in q
+    assert "Game.GetMaxGameTurns()" in q
 
 
-def test_parser_reads_our_player_id():
-    assert parse_victory_progress_response(_LINES).our_player_id == 1
+def test_finished_projects_are_read_per_project():
+    """Light years say nothing about which projects are done."""
+    q = lq.build_victory_progress_query()
+    assert "GetNumProjectsAdvanced(info.Index)" in q
+    assert '"PROJECT_LAUNCH_MARS_BASE"' in q
 
 
-def test_marker_is_on_our_civ_not_player_zero():
-    text = nr.narrate_victory_progress(parse_victory_progress_response(_LINES))
-    marked = [line for line in text.split("\n") if line.endswith("<--")]
-    assert marked, "expected our civ to be marked"
-    assert all(line.strip().startswith("Maya:") for line in marked)
-
-
-def test_our_domestic_tourists_are_ours():
-    text = nr.narrate_victory_progress(parse_victory_progress_response(_LINES))
-    assert "Our domestic tourists: 3" in text
-
-
-def test_rival_intelligence_excludes_us():
-    text = nr.narrate_victory_progress(parse_victory_progress_response(_LINES))
-    rivals = _section(text, "RIVAL INTELLIGENCE")
-    assert [line.strip().split(":")[0] for line in rivals] == ["Cree", "Rome"]
-
-
-def test_capital_states_in_domination_block():
-    """A civ without a city yet has not lost its capital."""
-    lines = _LINES + ["CAPITAL|Cree|true", "CAPITAL|Maya|none", "CAPITAL|Rome|false"]
-    vp = parse_victory_progress_response(lines)
-    assert vp.capitals_held == {"Cree": True, "Maya": None, "Rome": False}
-    block = _section(nr.narrate_victory_progress(vp), "DOMINATION")
-    by_civ = {line.strip().split(":")[0]: line for line in block}
-    assert "holds own capital" in by_civ["Cree"]
-    assert "no capital founded yet" in by_civ["Maya"]
-    assert "CAPITAL LOST" not in by_civ["Maya"]
-    assert "CAPITAL LOST" in by_civ["Rome"]
-
-
-def test_no_marker_when_our_player_is_unknown():
-    vp = parse_victory_progress_response(_LINES[1:])  # no ME| line
-    assert vp.our_player_id == -1
-    text = nr.narrate_victory_progress(vp)
-    assert "<--" not in text
-    assert "Our domestic tourists" not in text
+def test_text_drops_and_logs_trace_lines(caplog):
+    lines = [
+        "DIPLOMATIC (20 diplomatic points)",
+        "MCP_TRACE|Diplomatic failed: attempt to call a nil value",
+        "  (Diplomatic could not be read completely)",
+        "",
+    ]
+    with caplog.at_level(logging.WARNING):
+        text = lq.victory_progress_text(lines)
+    assert text.splitlines() == [lines[0], lines[2]]
+    assert "victory progress query: Diplomatic failed" in caplog.text

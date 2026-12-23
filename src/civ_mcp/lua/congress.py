@@ -35,7 +35,7 @@ def build_world_congress_query() -> str:
 
 
 def parse_world_congress_response(lines: list[str]) -> WorldCongressStatus:
-    """Parse WC_STATUS / WC_RES / WC_VOTE / WC_PROP lines."""
+    """Parse WC_STATUS / WC_NEVER / WC_RES / WC_VOTE / WC_PROP lines."""
     status = WorldCongressStatus(
         is_in_session=False,
         turns_until_next=-1,
@@ -57,6 +57,8 @@ def parse_world_congress_response(lines: list[str]) -> WorldCongressStatus:
                 status.favor_costs = [int(x) for x in parts[5].split(",")]
             if len(parts) > 6:
                 status.first_session_era = parts[6].strip()
+        elif line.strip() == "WC_NEVER":
+            status.never_held = True
         elif line.startswith("WC_RES|"):
             parts = line.split("|")
             targets = parts[10].split("~") if len(parts) > 10 and parts[10] else []

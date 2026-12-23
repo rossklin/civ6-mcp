@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-import logging
-
-from civ_mcp.lua._helpers import SENTINEL, _bail_lua, load_lua_template, lua_game_text
-
-log = logging.getLogger(__name__)
+from civ_mcp.lua._helpers import (
+    SENTINEL,
+    _bail_lua,
+    drop_trace_lines,
+    load_lua_template,
+    lua_game_text,
+)
 
 
 def build_great_people_query() -> str:
@@ -28,13 +30,7 @@ def build_great_people_query() -> str:
 
 def great_people_text(lines: list[str]) -> str:
     """Log the query's ``MCP_TRACE|`` lines and return the rest as text."""
-    kept: list[str] = []
-    for line in lines:
-        if line.startswith("MCP_TRACE|"):
-            log.warning("great people query: %s", line[len("MCP_TRACE|") :])
-        else:
-            kept.append(line)
-    return "\n".join(kept)
+    return "\n".join(drop_trace_lines(lines, "great people query"))
 
 
 def build_recruit_great_person(individual_id: int) -> str:

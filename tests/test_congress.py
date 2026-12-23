@@ -28,6 +28,9 @@ _BEFORE = [f"WC_STATUS|false|0|31|4|{_COSTS}|"]
 # engine's counter has run out although the congress does not exist yet.
 _TOO_EARLY = ["WC_STATUS|false|0|0|5|0,0,0,0,0,0|Medieval Era"]
 
+# A game whose mod sets the first session to an era that does not exist.
+_NEVER = ["WC_STATUS|false|0|11|5|0,0,0,0,0,0|", "WC_NEVER"]
+
 # The status line as it was before the era field was added.
 _BEFORE_OLD_FORMAT = [f"WC_STATUS|false|0|31|4|{_COSTS}"]
 
@@ -154,6 +157,14 @@ class TestNarrate:
         assert "not convened yet" in text
         assert "Medieval Era" in text
         assert "held at the end of this turn" not in text
+
+    def test_game_without_a_congress(self):
+        status = parse_world_congress_response(_NEVER)
+        assert not status.session_due_this_turn
+        text = narrate_world_congress(status)
+        assert "There is no World Congress in this game." in text
+        assert "session" not in text
+        assert "Favor: 11" in text
 
     def test_turns_left_matches_the_game_ui(self):
         # The engine's counter is one lower than the game's own button shows.

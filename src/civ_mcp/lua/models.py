@@ -481,97 +481,6 @@ class OwnedResource:
     x: int
     y: int
 
-@dataclass
-class VictoryPlayerProgress:
-    """Victory progress for a single civilization."""
-
-    player_id: int
-    name: str  # "Unmet" if not met
-    score: int
-    science_vp: int  # space race VP (0-50)
-    science_vp_needed: int
-    diplomatic_vp: int  # need 20 to win
-    tourism: int
-    military_strength: int
-    techs_researched: int
-    civics_completed: int
-    religion_cities: int  # cities following their religion
-    # Culture dominance (only for our civ)
-    staycationers: int = 0  # domestic tourists
-    # Religion details (only meaningful if they founded one)
-    has_religion: bool = False
-    # Rival intel
-    num_cities: int = 0
-    science_yield: float = 0.0
-    culture_yield: float = 0.0
-    gold_yield: float = 0.0
-    # Space race
-    spaceports: int = 0
-    space_progress: str = ""  # e.g. "3/20"
-
-
-@dataclass
-class DemographicEntry:
-    """A single demographics metric (mirrors in-game Demographics panel)."""
-
-    rank: int  # 1-based (1 = best)
-    value: float  # our value
-    best: float
-    average: float
-    worst: float
-
-
-@dataclass
-class VictoryProgress:
-    """Full victory progress snapshot."""
-
-    players: list[VictoryPlayerProgress]
-    # Player id this snapshot was taken for (-1 = unknown). In a shared game
-    # the agent's civ is not player 0, so "us" must come from the query.
-    our_player_id: int = -1
-    # Culture victory details (our perspective)
-    our_tourists_from: dict[str, int] = field(
-        default_factory=dict
-    )  # civ_name -> tourists
-    their_staycationers: dict[str, int] = field(
-        default_factory=dict
-    )  # civ_name -> domestic tourists
-    # Domination: who holds their original capital?
-    capitals_held: dict[str, bool | None] = field(
-        default_factory=dict
-    )  # civ_name -> still_holds_own_capital; None = no city founded yet
-    # Religion majority per civ
-    religion_majority: dict[str, str] = field(
-        default_factory=dict
-    )  # civ_name -> religion name
-    # Religion slot tracking
-    religion_founded_names: dict[str, str] = field(
-        default_factory=dict
-    )  # civ_name -> religion display name
-    religions_founded: int = 0
-    religions_max: int = 0
-    # Demographics (anonymized aggregates for all civs, mirrors in-game panel)
-    demographics: dict[str, DemographicEntry] = field(default_factory=dict)
-    # Space race project detail (our player only)
-    space_projects: list[SpaceProject] = field(default_factory=list)
-    # Which victory types are enabled (empty = all enabled / unknown)
-    enabled_victories: set[str] = field(default_factory=set)
-
-
-@dataclass
-class SpaceProject:
-    """Status of a single space race project."""
-
-    project_type: str  # e.g. "PROJECT_LAUNCH_EARTH_SATELLITE"
-    name: str  # localized name
-    status: str  # "completed" / "building" / "available" / "locked"
-    progress_pct: int = 0  # 0-100, only if building
-    turns_remaining: int = 0  # only if building
-    cost: int = 0  # speed-adjusted production cost
-    tech_prereq: str = ""  # e.g. "TECH_ROCKETRY"
-    has_tech: bool = False
-    city_name: str = ""  # city building it (if status=building)
-
 
 @dataclass
 class DealItem:
@@ -873,12 +782,16 @@ class WorldCongressStatus:
     # the era of the first session. turns_until_next means nothing then (the
     # engine's counter reads 0 once it has run out).
     first_session_era: str = ""
+    # The era of the first session does not exist: the game (a mod) has no
+    # World Congress, and turns_until_next means nothing.
+    never_held: bool = False
 
     @property
     def session_due_this_turn(self) -> bool:
         """A session opens when this turn ends."""
         return (
             not self.is_in_session
+            and not self.never_held
             and not self.first_session_era
             and self.turns_until_next == 0
         )
@@ -1025,8 +938,8 @@ class FullGameState:
     empire_resources: Any = None  # tuple from get_empire_resources
     strategic_map: StrategicMapData | None = None
 
-    # Victory & Religion
-    victory_progress: VictoryProgress | None = None
+    # Religion. The Victory Progress section is rendered directly by
+    # victory_progress.lua (no parsed model).
     religion_status: ReligionStatus | None = None
     pantheon_status: PantheonStatus | None = None
 

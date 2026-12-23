@@ -401,7 +401,7 @@ Winning a religious victory is hard because a managed player will generally be s
 ### Victory Path Viability
 General overview of what you need for each victory type:
 
-- **Science**: Campuses → Universities → Spaceport → 4 space projects. Research Alliances and Great Scientists accelerate.
+- **Science**: Campuses → Universities → Spaceport → 4 space projects, the last of which launches the Exoplanet Expedition. The expedition then travels 1 light year per turn, plus 1 for each completed laser project (Terrestrial Laser Station in a powered city, Lagrange Laser Station for aluminum), and you win when it arrives. Research Alliances and Great Scientists accelerate.
 - **Culture**: Tourism (offense) vs rival domestic tourists (defense). Theater Squares, Great Works, Wonders, Open Borders (+25%), Trade Routes (+25%). Late-game: National Parks, Rock Bands, Seaside Resorts.
 - **Religious**: Requires a founded religion (Great Prophet pool fills early). Missionaries spread; Apostles fight theological combat (killing = 250 pressure in 10-tile radius). Buy religious units only from cities where your religion is majority.
 - **Diplomatic**: 20 DVP. World Congress resolutions, scored competitions, wonders. Favor from government tier, alliances, suzerainties. You cannot vote in the congress yourself, which makes this the hardest victory to steer.
@@ -520,6 +520,8 @@ Other actions toward a city-state, all taking its player id from the City-States
 
 ## World Congress
 
+Some games are played without a World Congress. The World Congress section of `get_full_game_state` then says "There is no World Congress in this game", and nothing below applies.
+
 You cannot vote in the World Congress. For technical reasons it was not possible to implement a tool for it: the game only lets one player vote in a session, and that is the human. Your civ's votes are cast by the game's built-in AI, which may spend your diplomatic favor on them. This includes voting on events and emergencies. Favor spent on a vote that loses is refunded. For the sake of fairness, the human agrees to always just cast one vote on the first available option in the congress.
 
 What you can do is plan around it:
@@ -532,16 +534,16 @@ What you can do is plan around it:
 
 | Victory | Win Condition |
 |---------|---------------|
-| Science | 4 space projects complete |
+| Science | 4 space projects complete, and the Exoplanet Expedition has travelled the required light years (50 at standard speed, less at faster speeds) |
 | Domination | Own all rival original capitals |
-| Culture | Foreign tourists > every civ's domestic |
+| Culture | More visiting tourists than any other civ has domestic tourists |
 | Religious | Your religion majority in ALL civs |
 | Diplomatic | 20 diplomatic victory points |
 | Score | Highest score at turn limit |
 
 All victories trigger immediately when the condition is met — they do not wait for a turn boundary or WC session. A rival reaching 20 DVP wins before your next turn. DVP can only be stripped at a World Congress, where you have no vote of your own.
 
-The Victory Progress section of `get_full_game_state` gives every player's standing on each victory type. Check it every turn: it is the only signal for the victories you cannot see on the map, such as a rival's diplomatic points or space projects.
+The Victory Progress section of `get_full_game_state` gives every player's standing on each victory type. Check it every turn: it is the only signal for the victories you cannot see on the map, such as a rival's diplomatic points or space projects. It shows the numbers of the game's own World Rankings screen, so civs you have not met are listed too, as "Unmet civ".
 
 ## Additional getters
 Some parts of the game state were deemed rarely needed and kept in separate getters:

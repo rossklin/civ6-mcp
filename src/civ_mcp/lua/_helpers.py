@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 SENTINEL = "---END---"
 
@@ -219,6 +222,22 @@ def _int(s: str) -> int:
     return int(float(s))
 
 
+def drop_trace_lines(lines: list[str], what: str) -> list[str]:
+    """Log a query's ``MCP_TRACE|`` lines as warnings and return the rest.
+
+    For templates that print finished text: they print such a line when a
+    read fails, and it must not reach the agent. ``what`` names the query in
+    the log.
+    """
+    kept: list[str] = []
+    for line in lines:
+        if line.startswith("MCP_TRACE|"):
+            log.warning("%s: %s", what, line[len("MCP_TRACE|") :])
+        else:
+            kept.append(line)
+    return kept
+
+
 # ---------------------------------------------------------------------------
 # Shared Lua snippet constants — compose into builders via string concat.
 # These are plain strings (NOT f-strings), so Lua braces are unescaped.
@@ -350,7 +369,6 @@ local function maxReligions()
     return found or 0
 end"""
 
-# Victory-enabled check — prints VENABLED| lines for each enabled victory type.
 # Yield label table + formatters for trade route yield display.
 # fmtY: format array of {YieldIndex, Amount} objects (from GetOutgoingRoutes).
 # fmtFlat/sumFlat: format/sum flat 6-element arrays (from Calculate* APIs).
@@ -393,14 +411,4 @@ local function fmtFlat(arr)
         end
     end
     return s
-end"""
-
-_LUA_VICTORY_ENABLED = """\
-local _vtypes = {"VICTORY_TECHNOLOGY","VICTORY_CULTURE","VICTORY_RELIGIOUS","VICTORY_DIPLOMATIC","VICTORY_CONQUEST"}
-for _, vt in ipairs(_vtypes) do
-    local row = GameInfo.Victories[vt]
-    if row then
-        local ok, en = pcall(function() return Game.IsVictoryEnabled(row.Index) end)
-        if ok and en then print("VENABLED|" .. vt) end
-    end
 end"""

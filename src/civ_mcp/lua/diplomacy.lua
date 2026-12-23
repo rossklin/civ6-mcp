@@ -61,9 +61,15 @@ local function civDisplayName(pid)
     return "player " .. pid
 end
 
--- Our military strength (the "vs our N" reference for every rival).
-local myMil = 0
-pcall(function() myMil = Players[me]:GetStats():GetMilitaryStrength() or 0 end)
+-- Military strength as the leader ribbon and the World Rankings show it:
+-- without the treasury, rounded.
+local function militaryStrength(pid)
+    local ok, strength = pcall(function() return Players[pid]:GetStats():GetMilitaryStrengthWithoutTreasury() end)
+    return math.floor((ok and strength or 0) + 0.5)
+end
+
+-- Our own (the "vs our N" reference for every rival).
+local myMil = militaryStrength(me)
 
 -- Third-party relationships between the other met civs, collected up front
 -- so each civ's block can list them inline: relOthers[pid] = list of
@@ -276,8 +282,7 @@ for i = 0, 62 do
             end
 
             -- Military strength comparison
-            local okMil, milRaw = pcall(function() return Players[i]:GetStats():GetMilitaryStrength() end)
-            local mil = (okMil and milRaw) or 0
+            local mil = militaryStrength(i)
             if mil > 0 then
                 if myMil > 0 then
                     local ratio = mil / myMil
