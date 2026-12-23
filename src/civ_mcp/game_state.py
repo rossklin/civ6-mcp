@@ -1609,10 +1609,10 @@ class GameState:
     # Dedications / Commemorations
     # ------------------------------------------------------------------
 
-    async def get_dedications(self) -> lq.DedicationStatus:
-        lua = lq.build_dedications_query()
-        lines = await self.conn.execute_write(lua)
-        return lq.parse_dedications_response(lines)
+    async def get_dedications(self) -> str:
+        """Era age and dedications as ready-to-show text (rendered by dedications.lua)."""
+        lines = await self.conn.execute_write(lq.build_dedications_query())
+        return "\n".join(lines)
 
     async def choose_dedication(self, dedication_index: int) -> str:
         lua = lq.build_choose_dedication(dedication_index)

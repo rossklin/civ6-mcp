@@ -710,39 +710,6 @@ def narrate_religion_founding_status(status: lq.ReligionFoundingStatus) -> str:
     return "\n".join(lines)
 
 
-def narrate_dedications(status: lq.DedicationStatus) -> str:
-    era_names = {
-        0: "Ancient",
-        1: "Classical",
-        2: "Medieval",
-        3: "Renaissance",
-        4: "Industrial",
-        5: "Modern",
-        6: "Atomic",
-        7: "Information",
-    }
-    era_name = era_names.get(status.era, f"Era {status.era}")
-    lines = [
-        f"{status.age_type} Age — {era_name} Era",
-        f"Era Score: {status.era_score} (Dark Age: below {status.dark_threshold}, Golden Age: {status.golden_threshold} or more)",
-    ]
-    if status.active:
-        lines.append(f"\nActive dedications: {', '.join(status.active)}")
-    if status.selections_allowed > 0:
-        lines.append(f"\n{status.selections_allowed} dedication(s) to choose:")
-        for c in status.choices:
-            desc = (
-                c.golden_desc
-                if status.age_type in ("Golden", "Heroic")
-                else (c.dark_desc if status.age_type == "Dark" else c.normal_desc)
-            )
-            lines.append(f"  [{c.index}] {c.name}: {desc}")
-        lines.append("\nUse choose_dedication(dedication_index=N) to select.")
-    elif not status.active:
-        lines.append("\nNo dedications available or required.")
-    return "\n".join(lines)
-
-
 def narrate_religion_status(rs: lq.ReligionStatus) -> str:
     if not rs.cities and not rs.summary and not rs.religions and not rs.warnings:
         return "No religion data available."

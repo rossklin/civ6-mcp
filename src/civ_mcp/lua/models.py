@@ -672,31 +672,6 @@ class UnitUpgradeInfo:
 
 
 @dataclass
-class DedicationChoice:
-    """A dedication/commemoration available for selection."""
-
-    index: int
-    name: str  # e.g. "COMMEMORATION_SCIENTIFIC"
-    normal_desc: str  # bonus in Normal age
-    golden_desc: str  # bonus in Golden/Heroic age
-    dark_desc: str  # bonus in Dark age
-
-
-@dataclass
-class DedicationStatus:
-    """Current dedication/commemoration state."""
-
-    age_type: str  # "Normal", "Golden", "Dark", "Heroic"
-    era: int
-    era_score: int
-    dark_threshold: int
-    golden_threshold: int
-    selections_allowed: int
-    active: list[str] = field(default_factory=list)
-    choices: list[DedicationChoice] = field(default_factory=list)
-
-
-@dataclass
 class DistrictPlacement:
     """A valid tile for placing a district, with adjacency bonuses."""
 

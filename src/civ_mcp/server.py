@@ -3297,16 +3297,12 @@ async def get_dedications(ctx: Context) -> str:
     """Get current era age, available dedications, and active ones.
 
     Shows era score thresholds, whether you're in a Golden/Dark/Normal age,
-    and lists available dedication choices with their bonuses.
-    Use choose_dedication to select one when required.
+    and lists the active dedications and the available choices with their
+    bonuses. Use choose_dedication to select one when required.
     """
     gs = _get_game(ctx)
 
-    async def _run():
-        status = await gs.get_dedications()
-        return nr.narrate_dedications(status)
-
-    return await _logged(ctx, "get_dedications", {}, _run)
+    return await _logged(ctx, "get_dedications", {}, gs.get_dedications)
 
 
 @seat_tool(annotations={"readOnlyHint": True})

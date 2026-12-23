@@ -16,8 +16,6 @@ from civ_mcp.lua._helpers import (
 )
 from civ_mcp.lua.models import (
     CityStateInfo,
-    DedicationChoice,
-    DedicationStatus,
     EnvoyStatus,
 )
 
@@ -297,43 +295,17 @@ print("{SENTINEL}")
 """
 
 def build_dedications_query() -> str:
-    """Read current era age, available dedications, and active ones."""
-    return """
-local me = Game.GetLocalPlayer()
-local pEras = Game.GetEras()
-local age = "Normal"
-if pEras:HasHeroicGoldenAge(me) then age = "Heroic"
-elseif pEras:HasGoldenAge(me) then age = "Golden"
-elseif pEras:HasDarkAge(me) then age = "Dark" end
-local era = pEras:GetCurrentEra()
-local darkT = pEras:GetPlayerDarkAgeThreshold(me) or 0
-local goldT = pEras:GetPlayerGoldenAgeThreshold(me) or 0
-local allowed = pEras:GetPlayerNumAllowedCommemorations(me)
-local score = pEras:GetPlayerCurrentScore(me)
-print("STATUS|" .. age .. "|" .. era .. "|" .. score .. "|" .. darkT .. "|" .. goldT .. "|" .. allowed)
--- Active commemorations
-local active = pEras:GetPlayerActiveCommemorations(me)
-if active then
-    for _, a in ipairs(active) do
-        local row = GameInfo.CommemorationTypes[a]
-        if row then print("ACTIVE|" .. row.CommemorationType) end
-    end
-end
--- Available choices
-local choices = pEras:GetPlayerCommemorateChoices(me)
-if choices then
-    for _, idx in ipairs(choices) do
-        local row = GameInfo.CommemorationTypes[idx]
-        if row then
-            local norm = row.NormalAgeBonusDescription and Locale.Lookup(row.NormalAgeBonusDescription) or ""
-            local gold = row.GoldenAgeBonusDescription and Locale.Lookup(row.GoldenAgeBonusDescription) or ""
-            local dark = row.DarkAgeBonusDescription and Locale.Lookup(row.DarkAgeBonusDescription) or ""
-            print("CHOICE|" .. idx .. "|" .. row.CommemorationType .. "|" .. norm .. "|" .. gold .. "|" .. dark)
-        end
-    end
-end
-print("{SENTINEL}")
-""".replace("{SENTINEL}", SENTINEL)
+    """Era age and dedications as ready-to-show text (InGame context).
+
+    The template (dedications.lua) prints the final text directly: the
+    current age and era score, the active dedications and, when one is due,
+    the dedications to choose from, each with its name and bonus.
+    """
+    return (
+        load_lua_template("dedications.lua")
+        .replace("__LUA_GAME_TEXT__", lua_game_text())
+        .replace("__MCP_SENTINEL_TAG__", SENTINEL)
+    )
 
 
 def build_choose_dedication(dedication_index: int) -> str:
@@ -433,51 +405,3 @@ def parse_city_states_response(lines: list[str]) -> EnvoyStatus:
             log.warning("city-states query: %s", line[5:])
 
     return EnvoyStatus(tokens_available=tokens, city_states=city_states)
-
-
-def parse_dedications_response(lines: list[str]) -> DedicationStatus:
-    """Parse STATUS|, ACTIVE|, and CHOICE| lines from build_dedications_query."""
-    age_type = "Normal"
-    era = 0
-    era_score = 0
-    dark_threshold = 0
-    golden_threshold = 0
-    selections_allowed = 0
-    active: list[str] = []
-    choices: list[DedicationChoice] = []
-
-    for line in lines:
-        if line.startswith("STATUS|"):
-            parts = line.split("|")
-            if len(parts) >= 7:
-                age_type = parts[1]
-                era = int(parts[2])
-                era_score = int(parts[3])
-                dark_threshold = int(parts[4])
-                golden_threshold = int(parts[5])
-                selections_allowed = int(parts[6])
-        elif line.startswith("ACTIVE|"):
-            active.append(line.split("|", 1)[1])
-        elif line.startswith("CHOICE|"):
-            parts = line.split("|", 5)
-            if len(parts) >= 6:
-                choices.append(
-                    DedicationChoice(
-                        index=int(parts[1]),
-                        name=parts[2],
-                        normal_desc=parts[3],
-                        golden_desc=parts[4],
-                        dark_desc=parts[5],
-                    )
-                )
-
-    return DedicationStatus(
-        age_type=age_type,
-        era=era,
-        era_score=era_score,
-        dark_threshold=dark_threshold,
-        golden_threshold=golden_threshold,
-        selections_allowed=selections_allowed,
-        active=active,
-        choices=choices,
-    )

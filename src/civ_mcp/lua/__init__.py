@@ -108,7 +108,6 @@ from civ_mcp.lua.governance import (  # noqa: F401
     build_send_envoy,
     build_set_policies,
     parse_city_states_response,
-    parse_dedications_response,
 )
 from civ_mcp.lua.map import (  # noqa: F401
     build_describe_tiles_query,
@@ -149,8 +148,6 @@ from civ_mcp.lua.models import (  # noqa: F401
     CongressResolution,
     CongressVote,
     DealItem,
-    DedicationChoice,
-    DedicationStatus,
     DemographicEntry,
     DistrictPlacement,
     EnvoyStatus,
