@@ -624,6 +624,8 @@ def city_state_lines(cs: lq.CityStateInfo, tokens_available: int) -> list[str]:
         lines.append(f"    Other civs' envoys: {others}")
     if cs.suzerain_bonus:
         lines.append(f"    Suzerain bonus: {cs.suzerain_bonus}")
+    for task, reward in cs.quests:
+        lines.append(f"    Quest: {task}" + (f" Reward: {reward}" if reward else ""))
     return lines
 
 

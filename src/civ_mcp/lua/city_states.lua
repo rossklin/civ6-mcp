@@ -10,6 +10,8 @@
 --   TOKENS|<envoy tokens we can give>
 --   CS|pid|name|type|envoys|suzerainId|suzerainName|canSend|atWar|canLevy|
 --      levyCost|levyLeft|suzerainBonus|otherEnvoys     one per city-state
+--   QUEST|pid|<what to do>|<reward>   one per quest the city-state has open
+--                                     for us, after its CS line
 --   WARN|<text>   a lookup that failed
 -- Parsed by parse_city_states_response.
 __LUA_GAME_TEXT__
@@ -104,6 +106,23 @@ for i = 0, 61 do
             print("WARN|other civs' envoys lookup failed for player " .. i .. ": " .. tostring(errOthers):gsub("|", "/"))
         end
         print("CS|" .. i .. "|" .. name:gsub("|","/") .. "|" .. csType .. "|" .. envoys .. "|" .. suzID .. "|" .. suzName:gsub("|","/") .. "|" .. canSend .. "|" .. atWar .. "|" .. canLevy .. "|" .. levyCost .. "|" .. levyLeft .. "|" .. suzBonus .. "|" .. others)
+        -- Its open quests for us, as the game's CityStates.lua (GetQuests)
+        -- reads them. The quests manager returns finished text, which names
+        -- the unit, district, tech, ... the quest asks for.
+        local okQuests, errQuests = pcall(function()
+            local questsManager = Game.GetQuestsManager()
+            for quest in GameInfo.Quests() do
+                if questsManager:HasActiveQuestFromPlayer(me, i, quest.Index) then
+                    local task = mcpCleanText(questsManager:GetActiveQuestDescription(me, i, quest.Index))
+                    if task == "" then
+                        task = quest.QuestType
+                        print("WARN|no description for quest " .. quest.QuestType .. " of player " .. i)
+                    end
+                    print("QUEST|" .. i .. "|" .. task .. "|" .. mcpCleanText(questsManager:GetActiveQuestReward(me, i, quest.Index)))
+                end
+            end
+        end)
+        if not okQuests then print("WARN|quest lookup failed for player " .. i .. ": " .. tostring(errQuests):gsub("|", "/")) end
     end
 end
 print("__MCP_SENTINEL_TAG__")

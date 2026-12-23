@@ -512,6 +512,8 @@ tool for replying to an AI leader dialogue — do not look for one.
 3 envoys => +2 yield per corresponding level 2 building (eg university for science)
 6 envoys => +3 yield per corresponding level 3 building (eg research lab for science)
 
+A city-state can have a quest for you, such as training a certain unit, triggering a certain eureka or sending it a trade route. The City-States section lists it as `Quest: <what to do> Reward: <envoys>`.
+
 Other actions toward a city-state, all taking its player id from the City-States section:
 - Levy its military (suzerain only): `{"action": "levy_military", "params": {"city_state_player_id": 5}}`. Levied units show `[LEVIED from <city-state>, N turns left]` in the Units section and go back when the levy ends.
 - Declare war: `{"action": "send_diplomatic_action", "params": {"other_player_id": 5, "action": "DECLARE_SURPRISE_WAR"}}`. A surprise war is the only kind of war against a city-state, and the other diplomatic actions (delegation, friendship, denounce, ...) do not exist for city-states. Declaring war removes all the envoys you have sent to that city-state.

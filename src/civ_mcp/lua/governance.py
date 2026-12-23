@@ -387,7 +387,7 @@ def _parse_other_envoys(raw: str) -> list[tuple[str, int]] | None:
 
 
 def parse_city_states_response(lines: list[str]) -> EnvoyStatus:
-    """Parse TOKENS| and CS| lines from build_city_states_query."""
+    """Parse TOKENS|, CS| and QUEST| lines from build_city_states_query."""
     tokens = 0
     city_states: list[CityStateInfo] = []
 
@@ -418,6 +418,17 @@ def parse_city_states_response(lines: list[str]) -> EnvoyStatus:
                         ),
                     )
                 )
+        elif line.startswith("QUEST|"):
+            # Follows the CS line of the city-state that gave the quest.
+            parts = line.split("|")
+            if (
+                len(parts) == 4
+                and city_states
+                and parts[1] == str(city_states[-1].player_id)
+            ):
+                city_states[-1].quests.append((parts[2], parts[3]))
+            else:
+                log.warning("city-states query: malformed quest line %r", line)
         elif line.startswith("WARN|"):
             log.warning("city-states query: %s", line[5:])
 

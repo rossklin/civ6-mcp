@@ -626,6 +626,8 @@ class CityStateInfo:
     # Envoys of the other major civs as (civ name, count), most first. An
     # unmet civ has the name "an unmet civ". None = not reported.
     other_envoys: list[tuple[str, int]] | None = None
+    # Quests it has open for us as (what to do, reward), in the game's words
+    quests: list[tuple[str, str]] = field(default_factory=list)
 
 
 @dataclass

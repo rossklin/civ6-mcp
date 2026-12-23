@@ -701,6 +701,8 @@ Observed:
 
 Other civs' envoys come from `Players[cs]:GetInfluence():GetTokensReceived(pid)` for each id in `PlayerManager.GetAliveMajorIDs()`, as in the same UI file (seen live: Cardiff had Russia 3 and Inca 3).
 
+**Quests.** Read from the game's files and seen live at T33 on 2026-12-23 (Zulu), through `get_full_game_state`: Vatican City listed "Train a Heavy Chariot military unit." with a reward of 1 Envoy. Other quest types, and a city-state with several quests, are not yet seen. `CityStates.lua` (`GetQuests`) walks `GameInfo.Quests` and, where `Game.GetQuestsManager():HasActiveQuestFromPlayer(me, cs, quest.Index)` is true, takes `GetActiveQuestName`, `GetActiveQuestDescription` and `GetActiveQuestReward` with the same arguments. `city_states.lua` does the same and shows description and reward. The texts are used without `Locale.Lookup`, as the UI does. The trade route queries in `economy.py` make the same `HasActiveQuestFromPlayer` call for `QUEST_SEND_TRADE_ROUTE` as the game's `TradeRouteChooser.lua`, but a failing call there is swallowed by a `pcall` and reads as "no quest".
+
 The typed wars (formal, holy, ...) exist only as session strings, and the operation carries no war type, so wars on major civs stay on the session path. `Players[a]:GetDiplomacy():DeclareWarOn(b, warType, true)` is used by scenario scripts in the simulation context; it was not tried, since it likely bypasses the rule checks.
 
 ### Deal item durations

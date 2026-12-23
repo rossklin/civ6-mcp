@@ -316,6 +316,27 @@ class TestCityStateOps:
         assert text.count("Other civs' envoys:") == 2
         assert "levy_military(city_state_player_id)" in text
 
+    def test_city_states_section_shows_quests(self, caplog):
+        from civ_mcp.lua.governance import parse_city_states_response
+
+        status = parse_city_states_response(
+            [
+                "TOKENS|0",
+                "CS|3|Cardiff|Industrial|3|-1|None|0|0|0|76|-1||",
+                "QUEST|3|Train a Slinger military unit.|1 Envoy",
+                "QUEST|3|Send a Trade Route to the city-state.|",
+                "CS|4|Nalanda|Scientific|4|-1|None|0|0|0|45|-1||",
+                "QUEST|3|Belongs to another city-state.|1 Envoy",
+            ]
+        )
+        cardiff, nalanda = status.city_states
+        assert nr.city_state_lines(cardiff, 0)[-2:] == [
+            "    Quest: Train a Slinger military unit. Reward: 1 Envoy",
+            "    Quest: Send a Trade Route to the city-state.",
+        ]
+        assert nalanda.quests == []
+        assert "malformed quest line" in caplog.text
+
     class _Conn:
         """Answers execute_write from a queue of line lists."""
 
