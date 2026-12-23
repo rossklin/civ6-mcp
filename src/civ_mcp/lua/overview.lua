@@ -212,7 +212,22 @@ if eraScore >= goldenThresh then
 elseif eraScore < darkThresh then
     eraStatus = " !! " .. (darkThresh - eraScore) .. " short of avoiding Dark Age"
 end
-print("Era: " .. eraName .. " | Score: " .. eraScore .. " (Dark Age: below " .. darkThresh
+-- Turns left, as EraProgressPanel.lua shows them: exact once the countdown to
+-- the next era has started, before that a range from the era's earliest to its
+-- latest end (the earliest end still has the whole countdown ahead of it).
+local eraTurns
+local eraCountdown = eraManager:GetNextEraCountdown() + 1  -- 0 is the last turn
+if eraManager:GetCurrentEra() == eraManager:GetFinalEra() then
+    eraTurns = "final era"
+elseif eraCountdown > 0 then
+    eraTurns = "ends in " .. eraCountdown .. (eraCountdown == 1 and " turn" or " turns")
+else
+    local minLeft = math.max(eraManager:GetCurrentEraMinimumEndTurn() - turn,
+        GlobalParameters.NEXT_ERA_TURN_COUNTDOWN)
+    local maxLeft = math.max(eraManager:GetCurrentEraMaximumEndTurn() - turn, 0)
+    eraTurns = "ends in " .. (minLeft == maxLeft and minLeft or (minLeft .. "-" .. maxLeft)) .. " turns"
+end
+print("Era: " .. eraName .. " (" .. eraTurns .. ") | Score: " .. eraScore .. " (Dark Age: below " .. darkThresh
     .. ", Golden Age: " .. goldenThresh .. " or more)" .. eraStatus)
 
 -- ── Score rankings among us and the civs we have met ────────────────────
