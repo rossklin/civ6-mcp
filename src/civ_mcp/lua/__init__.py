@@ -212,6 +212,10 @@ from civ_mcp.lua.religion import (  # noqa: F401
     parse_religion_beliefs_response,
     parse_religion_status_response,
 )
+from civ_mcp.lua.sync_snapshot import (  # noqa: F401
+    build_sync_snapshot,
+    parse_sync_snapshot,
+)
 from civ_mcp.lua.tech import (  # noqa: F401
     build_set_civic,
     build_set_civic_gamecore,

@@ -407,6 +407,29 @@ After a diplomatic effect registers, such as a completed friendship, a GameCore 
 
 Read diplomacy outcomes through InGame, as `_await_diplo_ai_answer` and `build_diplo_effect_check` do. Same-frame staleness still applies in InGame, so re-read in a separate round-trip after about 0.5 s.
 
+### InGame is behind while a popup holds the event queue
+
+Reported by an agent and reproduced on 2026-12-24 on the same save (Cree P2, T66, the Hanging Gardens finished at the turn rollover).
+
+- **What happened.** `wait_for_turn` answered "Your turn", which it reads from GameCore, and the `get_full_game_state` right after it, which reads InGame, showed most of the state from before the turn started: units with 0 moves, a city's old population, the old era score, finished buildings missing, `building: nothing (-1 turns left)`.
+- **The cause.** InGame learns of changes through the engine's event queue. A popup that uses `ExclusivePopupManager` (`PopupManager.lua`) takes `UI.ReferenceCurrentEvent()` and holds the queue until it is closed. Here it was `WonderBuiltPopup`. The changes before the held event had arrived (the wonder itself was in the city's building list), the ones after it had not.
+- **It does not pass by itself.** With the popup left open, InGame was unchanged after more than 20 seconds.
+
+| Read | InGame, popup open | GameCore, popup open | InGame, popup closed |
+|---|---|---|---|
+| Population of Mistawasis | 2 | 3 | 3 |
+| Moves of the Okihtcitaw | 0 | 3 | 3 |
+| Era score | 43 | not read | 47 |
+
+- **InGame catches up on a later frame.** The values were still old in the script that called the popup's `Close()`, right after the call, and new in the next script 2.6 s later. The time in between was not measured.
+- **No flag shows it.** While InGame was behind, `Players[seat]:IsTurnActive()` was true, `UI.CanEndTurn()` true, and `UI.IsProcessingMessages()` and `UI.HasSentTurnComplete()` false.
+- **Which popups do it.** From the game's files, the users of `ExclusivePopupManager` are the wonder, natural wonder, era, project, natural disaster and corporation popups. `DiplomacyActionView` and `AdvisorPopup` take the same hold themselves. Only the wonder popup was tested here. `BoostUnlockedPopup` was open while InGame was up to date.
+- **Readable in both contexts:** gold and faith balance, the current research and its progress, a city's population and buildings, a unit's moves. They were equal once InGame had caught up. `GetCulturalProgress` and the city's `GetFood` are missing in GameCore, `CurrentlyBuilding` in InGame.
+
+**The fix.** `ui_sync.settle_ui` closes the popups and compares those values (`lua/sync_snapshot.lua`, run in both contexts) until they agree, for at most 5 seconds. After closing a popup it always looks once more. `wait_for_turn` runs it before it answers "Your turn", `get_full_game_state` before it reads; if they still differ, the state starts with a warning and the server logs the differences. It asks GameCore first in every round and does nothing when the seat is not on turn. It does not close a diplomacy screen, so one that is open at the start of a turn would end in the warning.
+
+**Verified live** the same day on the same save, through the tools: `wait_for_turn` was already waiting when the human passed the turn, and the first `get_full_game_state` after it had population 3 with the Granary, full moves, era score 47 and Drama and Poetry boosted, with no warning. In the middle of the turn, a unit move and a chop that grew a city also led to no warning. Not yet seen: the warning itself, the other popups that hold the queue, a check right after an attack (InGame may keep old moves, as it keeps old HP), and a diplomacy screen open at the start of a turn.
+
 ## Game feedback: notifications, popups and floating text
 
 Verified live on 2026-12-04 in two handoff games (Maya T85 to T89, Arabia T1 to T3), with listeners added from the InGame context. Used by `lua/effect_log.lua`, `lua/effects.py` and `change_tracker.py`, which list this feedback under each command of `execute_commands` and among the changes at the top of the game state.

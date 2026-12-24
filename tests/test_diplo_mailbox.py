@@ -1142,6 +1142,37 @@ class TestAgentToHumanValidityGate:
 
 
 # ---------------------------------------------------------------------------
+# wait_for_turn — the UI has caught up before the agent is told
+# ---------------------------------------------------------------------------
+
+
+class TestWaitForTurnSettlesTheUi:
+    def _run(self, monkeypatch, answer):
+        ctx, app = _make_ctx()
+        settled: list[int] = []
+
+        async def fake_wait(gs, seat, cfg, timeout):
+            return answer
+
+        async def fake_settle(conn, player_id):
+            settled.append(player_id)
+            return []
+
+        monkeypatch.setattr(server, "_logged", _passthrough_logged)
+        monkeypatch.setattr(server, "_drain_deal_answers", lambda mb, pid: [])
+        monkeypatch.setattr(handoff, "wait_for_turn", fake_wait)
+        monkeypatch.setattr(server, "settle_ui", fake_settle)
+        assert asyncio.run(server.wait_for_turn(ctx)) == answer
+        return settled
+
+    def test_settles_when_the_turn_has_started(self, monkeypatch):
+        assert self._run(monkeypatch, "Your turn — P1, turn 9.") == [1]
+
+    def test_leaves_the_ui_alone_on_a_timeout(self, monkeypatch):
+        assert self._run(monkeypatch, "Not your turn yet.") == []
+
+
+# ---------------------------------------------------------------------------
 # get_full_game_state — DIPLOMACY MAILBOX section
 # ---------------------------------------------------------------------------
 
@@ -1176,6 +1207,10 @@ class TestFullGameStateDiploMailbox:
         async def no_changes(gs, with_state=False):
             return Changes()
 
+        async def in_sync(conn, player_id):
+            return []
+
+        monkeypatch.setattr(server, "settle_ui", in_sync)
         monkeypatch.setattr(handoff, "get_ownership", fake_ownership)
         monkeypatch.setattr(server, "_logged", _passthrough_logged)
         monkeypatch.setattr(server, "collect_changes", no_changes)
@@ -1195,6 +1230,29 @@ class TestFullGameStateDiploMailbox:
             "=== CHANGES SINCE YOUR LAST COMMAND ===\nResearch complete: Mining\n\nSTATE"
         )
         assert asked == [True]  # notifications are left to the state
+
+    def test_state_read_while_the_ui_is_behind_starts_with_a_warning(
+        self, monkeypatch
+    ):
+        ctx, app, seat = self._ctx(monkeypatch)
+        order: list[str] = []
+
+        async def behind(conn, player_id):
+            order.append(f"settle P{player_id}")
+            return ["gold: 1 in the interface, 2 in the game"]
+
+        async def changes(gs, with_state=False):
+            order.append("changes")
+            return Changes(lines=["Research complete: Mining"])
+
+        monkeypatch.setattr(server, "settle_ui", behind)
+        monkeypatch.setattr(server, "collect_changes", changes)
+        result = asyncio.run(server.get_full_game_state(ctx))
+        assert result.startswith("=== WARNING: THIS STATE MAY BE OUT OF DATE ===")
+        assert "gold: 1 in the interface, 2 in the game" in result
+        assert "Research complete: Mining" in result
+        # The wait comes before anything is read.
+        assert order == ["settle P1", "changes"]
 
     def test_outgoing_proposal_does_not_break_the_turn_timer(self, monkeypatch):
         """Regression: the status text of an outgoing proposal used to

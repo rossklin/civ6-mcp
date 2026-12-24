@@ -56,6 +56,7 @@ from civ_mcp.seats import Seat, SeatRegistry
 from civ_mcp.spatial import SpatialTracker
 from civ_mcp.spectator import PopupWatcher
 from civ_mcp.telemetry import TelemetryEmitter
+from civ_mcp.ui_sync import settle_ui, stale_state_warning
 from civ_mcp.deal_mailbox import DealMailbox, PendingProposal, SerializedDealItem
 from civ_mcp.diplo_mailbox import DiploMailbox, PendingDiploProposal
 from civ_mcp.message_mailbox import Message, MessageMailbox
@@ -2359,6 +2360,10 @@ async def get_full_game_state(ctx: Context) -> str:
 
     async def _run():
         app = _app(ctx)
+        # The state is read in InGame, which a popup can keep in the past.
+        # wait_for_turn has done this for the start of the turn; here it is
+        # for popups and changes since then.
+        stale = await settle_ui(gs.conn, _get_seat(ctx).player_id)
         # What changed since this seat's last read, read before the state so
         # that the state is not older than the changes. On the first call of
         # a turn this covers the other players' turns and the rollover.
@@ -2371,6 +2376,8 @@ async def get_full_game_state(ctx: Context) -> str:
                 + "\n\n"
                 + text
             )
+        if stale:
+            text = stale_state_warning(stale) + "\n\n" + text
         status: TurnOwnership = await handoff.get_ownership(gs.conn)
         logger = _get_logger(ctx)
         if status is not None:
@@ -3095,6 +3102,11 @@ async def wait_for_turn(ctx: Context, timeout_seconds: float = 90.0) -> str:
             report = await handoff.wait_for_turn(
                 seat.game, seat, app.handoff_config, timeout
             )
+            # The turn has started in GameCore. Close the popups of the
+            # rollover and let InGame catch up before the agent is told; what
+            # still differs is logged, and get_full_game_state checks again.
+            if report.startswith("Your turn"):
+                await settle_ui(seat.game.conn, seat.player_id)
         finally:
             seat.waiting_for_turn -= 1
         # If the turn actually started (not a timeout), report diplo
@@ -3123,17 +3135,12 @@ async def wait_for_turn(ctx: Context, timeout_seconds: float = 90.0) -> str:
                 )
         return report
 
-    report = await _logged(
+    return await _logged(
         ctx,
         "wait_for_turn",
         {"timeout_seconds": timeout},
         _wait_and_drain,
     )
-    # Turn-start popup dismissal (single, delayed). Scheduled on every
-    # return — timeout or not — and the fire-time guard no-ops unless this
-    # seat is actually on the clock 5s later.
-    app.popup_watcher.schedule_turn_start_dismiss()
-    return report
 
 @seat_tool(annotations={"readOnlyHint": True})
 async def get_pathing_estimate(

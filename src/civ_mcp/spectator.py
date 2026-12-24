@@ -1,6 +1,9 @@
 """PopupWatcher — dismisses non-critical popups at two scheduled points in an
-agent's turn (shortly after turn start, and shortly after a command batch),
-never during the human's turn.
+agent's turn (shortly after a seat is claimed on its own turn, and shortly
+after a command batch), never during the human's turn.
+
+The popups of an ordinary turn start are closed by ``ui_sync.settle_ui``,
+which ``wait_for_turn`` runs before it answers.
 """
 
 from __future__ import annotations
@@ -17,9 +20,8 @@ log = logging.getLogger(__name__)
 
 SENTINEL = "---END---"
 
-# Delay (seconds) after a managed seat's turn starts before popups are
-# dismissed once. Rollover popups (civic complete, era change, ...) land
-# before the agent's first state read.
+# Delay (seconds) after a seat is claimed on its own turn before popups are
+# dismissed once.
 POPUP_TURN_START_DELAY = 5.0
 
 # Delay (seconds) after an execute_commands batch completes before popups
@@ -73,13 +75,14 @@ _POPUP_POLL_LUA = (
 class PopupWatcher:
     """Dismisses non-critical popups at two scheduled points in an agent's turn.
 
-    Popup dismissal is a visual nicety, not a functional requirement, and
-    every dismissal competes for the single FireTuner connection lock — a
-    2 Hz polling watcher was measured stalling command batches for roughly
-    half their wall time.  So there is no polling: server.py schedules
+    These two dismissals are a visual nicety: the reads that need the popups
+    gone run ``ui_sync.settle_ui`` first.  Every dismissal competes for the
+    single FireTuner connection lock — a 2 Hz polling watcher was measured
+    stalling command batches for roughly half their wall time.  So there is
+    no polling: server.py schedules
 
     - ``schedule_turn_start_dismiss()`` — once, POPUP_TURN_START_DELAY
-      seconds into a managed seat's turn (wait_for_turn / claim_seat).
+      seconds after claim_seat gives a seat that is already on turn.
     - ``schedule_post_batch_dismiss()`` — once, POPUP_POST_BATCH_DELAY
       seconds after an execute_commands batch completes.  A new batch
       cancels the pending dismissal, so back-to-back batches only ever
