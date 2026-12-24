@@ -160,6 +160,7 @@ from civ_mcp.lua.models import (  # noqa: F401
     OwnedResource,
     OwnAbilities,
     PantheonStatus,
+    PendingAttack,
     PendingDeal,
     PlayerRow,
     PromotionOption,
@@ -232,6 +233,7 @@ from civ_mcp.lua.units import (  # noqa: F401
     build_combat_estimate_query,
     parse_combat_estimate,
     build_pathing_estimate_query,
+    build_pending_attack_cancel,
     WorldChanges,
     build_world_watch_query,
     parse_world_watch,
@@ -247,6 +249,7 @@ from civ_mcp.lua.units import (  # noqa: F401
     parse_blocked_diagnostic,
     parse_builder_tasks,
     parse_capture_outcome,
+    parse_pending_attack,
     parse_units_response,
 )
 from civ_mcp.lua.effects import (  # noqa: F401

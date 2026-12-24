@@ -714,6 +714,23 @@ class _StubConnection:
         return self._read_lines
 
 
+class _QueuedWriteConnection:
+    """One reply per execute_write (the last one repeats), a fixed reply for
+    every execute_read; records the Lua written."""
+
+    def __init__(self, writes, read_lines):
+        self._writes = list(writes)
+        self._read_lines = read_lines
+        self.sent = []
+
+    async def execute_write(self, lua):
+        self.sent.append(lua)
+        return self._writes[min(len(self.sent), len(self._writes)) - 1]
+
+    async def execute_read(self, lua):
+        return self._read_lines
+
+
 class TestGameStateUnitAction:
     def test_ok_passthrough(self):
         conn = _StubConnection(["OK:ACTION|UNITCOMMAND_GIFT done"])
@@ -892,6 +909,123 @@ class TestGameStateAttackUnit:
         # No guess at the cause: the unit is next to its target
         assert "insufficient movement" not in result
         assert "Your unit is at (13,4), 1 tile(s) from the target." in result
+
+    _ADJACENT_NO_DAMAGE = [
+        "OUTCOME|att_hp:100|att_max:100|att_pos:7,6|att_dist:1|enemy:UNIT_MAN_AT_ARMS|enemy_hp:88|enemy_max:100",
+        "---END---",
+    ]
+    _MELEE_OK = [
+        "OK:MELEE_ATTACK|target:UNIT_MAN_AT_ARMS at (7,7)|pre_hp:88/100|your HP:100|CS:40",
+        "---END---",
+    ]
+
+    def _attack(self, writes, read_lines):
+        conn = _QueuedWriteConnection(writes, read_lines)
+        gs = GameState.__new__(GameState)
+        gs.conn = conn
+        return asyncio.run(gs.attack_unit(1638400, 7, 7)), conn
+
+    def test_not_enough_movement_is_named_and_cancelled(self):
+        # Live case T126: 1 move left next to a unit on a forest tile
+        result, conn = self._attack(
+            [self._MELEE_OK, ["PENDING|7,6|1|2|2|0"], ["PENDING|none"]],
+            self._ADJACENT_NO_DAMAGE,
+        )
+        assert "not enough movement" in result
+        assert "at (7,6) with 1 of 2 movement points left" in result
+        assert "terrain costs 2." in result
+        assert "river" not in result
+        assert "order was cancelled" in result
+        assert "could not resolve" not in result
+        # The attack, the cancel and its verification
+        assert len(conn.sent) == 3
+
+    def test_river_crossing_does_not_state_a_misleading_cost(self):
+        result, _ = self._attack(
+            [self._MELEE_OK, ["PENDING|7,6|2|3|1|1"], ["PENDING|none"]],
+            self._ADJACENT_NO_DAMAGE,
+        )
+        assert "terrain costs 1, and crossing the river to it costs extra" in result
+
+    def test_cost_that_explains_nothing_is_left_out(self):
+        result, _ = self._attack(
+            [self._MELEE_OK, ["PENDING|7,6|1.5|3|1|0"], ["PENDING|none"]],
+            self._ADJACENT_NO_DAMAGE,
+        )
+        assert "with 1.5 of 3 movement points left" in result
+        assert "terrain costs" not in result
+
+    def test_pending_at_full_movement_does_not_blame_movement(self):
+        result, _ = self._attack(
+            [self._MELEE_OK, ["PENDING|7,6|2|2|3|0"], ["PENDING|none"]],
+            self._ADJACENT_NO_DAMAGE,
+        )
+        assert "not enough movement" not in result
+        assert "unknown reason" in result
+        assert "order was cancelled" in result
+
+    def test_unconfirmed_cancel_is_reported(self, caplog):
+        result, _ = self._attack(
+            [self._MELEE_OK, ["PENDING|7,6|1|2|2|0"]],
+            self._ADJACENT_NO_DAMAGE,
+        )
+        assert "order was cancelled" not in result
+        assert "could not be confirmed as cancelled" in result
+        assert "not confirmed cancelled" in caplog.text
+
+    def test_no_pending_order_keeps_the_generic_message(self):
+        result, _ = self._attack(
+            [self._MELEE_OK, ["PENDING|none"]], self._ADJACENT_NO_DAMAGE
+        )
+        assert "Combat could not resolve" in result
+        assert "not enough movement" not in result
+
+    def test_unreadable_pending_order_is_logged(self, caplog):
+        result, _ = self._attack(
+            [self._MELEE_OK, ["ERR:PENDING_ATTACK_FAILED|boom"]],
+            self._ADJACENT_NO_DAMAGE,
+        )
+        assert "Combat could not resolve" in result
+        assert "boom" in caplog.text
+
+    def test_landed_attack_never_touches_the_order(self):
+        _, conn = self._attack(
+            [self._MELEE_OK],
+            [
+                "OUTCOME|att_hp:50|att_max:100|att_pos:7,6|att_dist:1|enemy:UNIT_MAN_AT_ARMS|enemy_hp:70|enemy_max:100",
+            ],
+        )
+        assert len(conn.sent) == 1
+
+    def test_charge_stopped_short_keeps_its_order(self):
+        result, conn = self._attack(
+            [self._MELEE_OK],
+            [
+                "OUTCOME|att_hp:100|att_max:100|att_pos:7,5|att_dist:2|enemy:UNIT_MAN_AT_ARMS|enemy_hp:88|enemy_max:100",
+            ],
+        )
+        assert "order stays queued" in result
+        assert len(conn.sent) == 1
+
+    @pytest.mark.parametrize("kind", ["CAPTURE", "DISPLACE"])
+    def test_civilian_move_without_enough_movement(self, kind):
+        result, _ = self._attack(
+            [
+                [f"OK:{kind}|unit:UNIT_SETTLER at (7,7)"],
+                ["PENDING|7,6|1|2|2|0"],
+                ["PENDING|none"],
+            ],
+            ["POS|7|6"] if kind == "DISPLACE" else [],
+        )
+        assert "not enough movement" in result
+        assert "did NOT complete" not in result
+
+    def test_pending_attack_template_is_filled(self):
+        lua = lq.build_pending_attack_cancel(1638400, 7, 7)
+        for tag in ("__UNIT_ID__", "__TARGET_X__", "__TARGET_Y__", "__MCP_"):
+            assert tag not in lua
+        assert "UnitCommandTypes.CANCEL" in lua
+        assert lua.rstrip().endswith('print("---END---")')
 
     def test_city_capture_reported(self):
         conn = _StubConnection(

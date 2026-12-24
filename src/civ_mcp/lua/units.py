@@ -20,6 +20,7 @@ from civ_mcp.lua.models import (
     BuilderInfo,
     BuilderTask,
     CombatEstimate,
+    PendingAttack,
     PromotionOption,
     UnitActionInfo,
     UnitInfo,
@@ -409,6 +410,45 @@ def build_capture_outcome_query(target_x: int, target_y: int) -> str:
         .replace("__TARGET_Y__", str(target_y))
         .replace("__MCP_SENTINEL_TAG__", SENTINEL)
     )
+
+
+def build_pending_attack_cancel(unit_id: int, target_x: int, target_y: int) -> str:
+    """InGame context: cancel an attack order the unit could not carry out.
+
+    Reports the order with the facts that explain it, and requests the
+    cancel. Send it again to verify: the order is then gone. See
+    ``pending_attack.lua``.
+    """
+    return (
+        load_lua_template("pending_attack.lua")
+        .replace("__UNIT_ID__", str(int(unit_id)))
+        .replace("__TARGET_X__", str(int(target_x)))
+        .replace("__TARGET_Y__", str(int(target_y)))
+        .replace("__MCP_SENTINEL_TAG__", SENTINEL)
+    )
+
+
+def parse_pending_attack(lines: list[str]) -> PendingAttack | None:
+    """Parse the PENDING| line of build_pending_attack_cancel.
+
+    None when no order to the target tile is queued. Raises ValueError when
+    the reply does not say, so that this is never taken for "no order".
+    """
+    for line in lines:
+        if line == "PENDING|none":
+            return None
+        if line.startswith("PENDING|"):
+            _, pos, moves, max_moves, cost, river = line.split("|")
+            x, y = pos.split(",")
+            return PendingAttack(
+                x=int(x),
+                y=int(y),
+                moves=float(moves),
+                max_moves=float(max_moves),
+                terrain_cost=int(float(cost)),
+                river_crossing=river == "1",
+            )
+    raise ValueError(f"no PENDING line in reply {lines!r}")
 
 
 def parse_attack_outcome(lines: list[str]) -> AttackOutcome | None:

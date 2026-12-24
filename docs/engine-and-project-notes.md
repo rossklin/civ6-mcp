@@ -149,6 +149,26 @@ Live-verified at T53 to T54 on 2026-12-09 (Sumeria at war with Russia), through 
 - **Refusals.** `attack_unit` answered `NOT_VISIBLE` for a tile in the fog and `NOT_AT_WAR` for a Russian Scout before the war. An Archer with no line of sight got `NO_LOS`, and the listing showed no target for it.
 - Not yet seen: a foreign siege unit's `bombard:` display, a stealth unit, a lone support unit and a capture.
 
+### An attack without enough movement stays queued
+
+Verified at T126 on 2026-12-24 (Rome at war with Cree), with one Legion at (7,6), 1 of 2 moves left and `HasMovedIntoZOC()` true, next to two enemies:
+
+| Target | Terrain cost | Strict `CanStartOperation(MOVE_TO)` | Last turn of `GetMoveToPathEx` | In `GetReachableTargets` | Result |
+|---|---|---|---|---|---|
+| Man-at-Arms on a forest (7,7) | 2 | true, no failure reasons | 2 | no | nothing happened |
+| Man-at-Arms on flat plains (8,6) | 1 | true, no failure reasons | 1 | yes | the attack landed |
+
+- **There is no strict check for this.** `CanStartOperation(MOVE_TO)` with target params is the strict form (the loose one passes `true` in place of the params), and it was also true for a target three turns away and for a Galley with no path to its target.
+- **The refused order stays queued.** `UnitManager.GetQueuedDestination(unit)` was the target tile, the GameCore operation was `UNITOPERATION_MOVE_TO`, and the unit kept its move. After the attack that landed nothing was queued.
+- **The engine has no call for what entering a tile costs a unit.** The function lists of `UnitManager`, `Map`, unit and plot were searched in both contexts. `plot:GetMovementCost()` is the terrain alone; `plot:IsRiverCrossingToPlot(other)` tells about a river. `GetMoveToPathEx` gives turns and river `obstacles`, no costs.
+- **A unit with full moves can enter any adjacent tile.** `GetMoveToPathEx` gave turn 1 for a Warrior with 2/2 moves and a tile of cost 3. So terrain cost against moves is not a valid test by itself.
+
+`attack_unit` therefore predicts nothing. When an attack that moves onto an adjacent tile had no effect, `pending_attack.lua` looks for the queued order, cancels it and reports the moves left; the terrain cost and a river are named only where they explain the failure. The UI's predictions were right in this zone of control case, but it is only one case. An order that stopped a unit two or more tiles away is still left queued, and the message says so.
+
+Live-verified the same day on the same turn, through `execute_commands` after a server restart: the attack on (7,7) answered "not enough movement ... with 1 of 2 movement points left ... The tile's terrain costs 2. The order was cancelled", and the attack on (8,6) by the same Legion, next in the same batch, landed. Not yet seen: a river crossing, a capture, a displacement, theological combat, a charge that runs out of movement next to its target, and an order still queued at full movement.
+
+Known gap: `pre_hp` is stale for a second attack on the same target in one turn (see "City and district ranged strikes"), so such an attack can be reported as landed when it was refused for movement, and its order then stays queued.
+
 ### Civilians that retreat instead of being captured
 
 Added 2026-12-12, from the game's data and the project owner's report.

@@ -183,6 +183,24 @@ class AttackOutcome:
     attacker_y: int = -1
     attacker_dist: int = -1
 
+
+@dataclass
+class PendingAttack:
+    """An attack order still queued because the unit could not carry it out.
+
+    ``terrain_cost`` is the target tile's own movement cost. It leaves out
+    the river crossing, roads and the unit's abilities (the engine has no
+    call for the total), so it is not what entering the tile costs the unit.
+    """
+
+    x: int
+    y: int
+    moves: float
+    max_moves: float
+    terrain_cost: int
+    river_crossing: bool
+
+
 @dataclass
 class GameEffect:
     """One piece of feedback the game showed, read from effect_log.lua.

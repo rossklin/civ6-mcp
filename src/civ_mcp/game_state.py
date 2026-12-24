@@ -339,6 +339,58 @@ class GameState:
         )
         return prev
 
+    async def _cancel_pending_attack(
+        self, unit_id: int, target_x: int, target_y: int
+    ) -> str | None:
+        """Cancel an attack order that is still queued, and say why it was.
+
+        For an attack that moves onto an adjacent tile and had no effect. The
+        engine keeps the order queued when the unit has too few movement
+        points to enter the tile, and would carry it out on a later turn.
+        Returns the text for the agent, or None when nothing is queued (the
+        cause is then something else) or the order could not be read
+        (logged).
+        """
+        pending: lq.PendingAttack | None = None
+        cancelled = False
+        # The first round finds the order and requests the cancel, the next
+        # ones verify that it is gone.
+        for _ in range(4):
+            try:
+                now = lq.parse_pending_attack(
+                    await self.conn.execute_write(
+                        lq.build_pending_attack_cancel(unit_id, target_x, target_y)
+                    )
+                )
+            except Exception:
+                log.warning(
+                    "attack_unit: pending order of unit %s could not be read",
+                    unit_id, exc_info=True,
+                )
+                break
+            if now is None:
+                cancelled = True
+                break
+            pending = pending or now
+            await asyncio.sleep(0.3)
+        if pending is None:
+            return None
+        text = _format_pending_attack(pending, target_x, target_y)
+        if cancelled:
+            return text + (
+                " The order was cancelled: attack again next turn, or choose"
+                " another target."
+            )
+        log.warning(
+            "attack_unit: queued order of unit %s to (%d,%d) not confirmed cancelled",
+            unit_id, target_x, target_y,
+        )
+        return text + (
+            " The order could not be confirmed as cancelled, so the unit may"
+            " still carry it out on a later turn; cancel it with"
+            " UNITCOMMAND_CANCEL if you do not want that."
+        )
+
     async def attack_unit(self, unit_id: int, target_x: int, target_y: int) -> str:
         lua = lq.build_attack_unit(unit_id, target_x, target_y)
         lines = await self.conn.execute_write(lua)
@@ -369,6 +421,11 @@ class GameState:
                         " retreated to its owner's nearest city. Your unit now"
                         f" holds ({target_x},{target_y})."
                     )
+            pending_text = await self._cancel_pending_attack(
+                unit_id, target_x, target_y
+            )
+            if pending_text is not None:
+                return result + "\n  Post-combat: " + pending_text
             where = f"is at ({now[0]},{now[1]})" if now else "could not be located"
             log.warning(
                 "attack_unit: displace of %s at (%d,%d) not confirmed, unit %s %s",
@@ -414,6 +471,11 @@ class GameState:
                     result
                     + "\n  Post-combat: captured — the unit is yours"
                 )
+            pending_text = await self._cancel_pending_attack(
+                unit_id, target_x, target_y
+            )
+            if pending_text is not None:
+                return result + "\n  Post-combat: " + pending_text
             return result + (
                 f"\n  Post-combat: capture did NOT complete — {captured_type} shows no"
                 f" ownership change at ({target_x},{target_y}); the order may have been"
@@ -465,10 +527,24 @@ class GameState:
             ):
                 resolved = True
                 break  # attacker took damage
+        pending_text = None
+        if (
+            not resolved
+            and (is_melee or is_theological)
+            and outcome is not None
+            and outcome.attacker_dist == 1
+        ):
+            # Next to the target and nothing happened: usually too few
+            # movement points to enter the target's tile.
+            pending_text = await self._cancel_pending_attack(
+                unit_id, target_x, target_y
+            )
         if resolved:
             outcome_str = _format_attack_outcome(
                 outcome, pre_enemy_hp, pre_att_hp
             )
+        elif pending_text is not None:
+            outcome_str = pending_text
         elif (
             (is_melee or is_theological)
             and outcome is not None
@@ -2143,6 +2219,42 @@ def _extract_captured_type(result: str) -> str:
 
     m = re.search(r"unit:([A-Za-z0-9_]+)", result)
     return m.group(1) if m else ""
+
+
+def _format_pending_attack(
+    pending: lq.PendingAttack, target_x: int, target_y: int
+) -> str:
+    """Why an attack order from an adjacent tile was not carried out.
+
+    The engine does not tell what entering the tile costs the unit, so only
+    the facts that explain the failure are named, never a total: the terrain
+    cost when it alone is more than the unit has left, and a river crossing.
+    """
+    where = f"Your unit is at ({pending.x},{pending.y}) with"
+    moves = f"{pending.moves:g} of {pending.max_moves:g} movement points left"
+    if pending.moves >= pending.max_moves:
+        # A unit that has not moved can always enter an adjacent tile, so
+        # movement is not the cause.
+        log.warning(
+            "attack_unit: order to (%d,%d) still queued at full movement: %r",
+            target_x, target_y, pending,
+        )
+        return (
+            "the attack did NOT happen: the game kept the order waiting for an"
+            f" unknown reason. {where} {moves}."
+        )
+    why = ""
+    if pending.river_crossing:
+        why = (
+            f" The tile's terrain costs {pending.terrain_cost}, and crossing the"
+            " river to it costs extra."
+        )
+    elif pending.terrain_cost > pending.moves:
+        why = f" The tile's terrain costs {pending.terrain_cost}."
+    return (
+        f"the attack did NOT happen: not enough movement. {where} {moves}, too"
+        f" few to enter ({target_x},{target_y}) this turn.{why}"
+    )
 
 
 def _format_attack_outcome(

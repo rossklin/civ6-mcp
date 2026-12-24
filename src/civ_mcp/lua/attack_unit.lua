@@ -65,7 +65,8 @@
 --
 -- A melee attack-move toward a DISTANT target ("charging") is a legal
 -- engine order (the unit closes and strikes when adjacent; if it runs out
--- of movement first, the order stays queued). Neither where the unit ended
+-- of movement first, the order stays queued; the caller cancels it when the
+-- unit is already next to the target, see pending_attack.lua). Neither where the unit ended
 -- up nor whether a strike landed is provable in Lua state right after the
 -- order, so the caller's GameCore poll gives the concrete outcome: damage
 -- on either combatant, district defense HP, the ownership change of a
