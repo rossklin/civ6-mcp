@@ -550,6 +550,145 @@ class TestRespondToDiploAction:
         assert app.diplo_mailbox.all_pending()[0].from_player == 2
         assert app.diplo_mailbox.all_pending()[0].status == "pending"
 
+    def _respond(self, ctx, **params):
+        cmds = [{"action": "respond_to_diplo_action", "params": params}]
+        return asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
+
+    def test_proposal_id_picks_among_several(self, monkeypatch):
+        ctx, app = _make_ctx()
+        rec = _patch_engine(monkeypatch)
+        first = self._file_incoming(app, 0, 1, "DECLARE_FRIENDSHIP")
+        second = self._file_incoming(app, 0, 1, "RESIDENT_EMBASSY")
+
+        self._respond(ctx, other_player_id=0, proposal_id=second, accept=True)
+
+        assert rec.diplo == [(0, 1, "RESIDENT_EMBASSY")]
+        assert app.diplo_mailbox.get(second).status == "executed"
+        assert app.diplo_mailbox.get(first).status == "pending"
+
+    def test_several_without_proposal_id_answers_none(self, monkeypatch):
+        ctx, app = _make_ctx()
+        rec = _patch_engine(monkeypatch)
+        ids = [
+            self._file_incoming(app, 0, 1, "DECLARE_FRIENDSHIP"),
+            self._file_incoming(app, 0, 1, "RESIDENT_EMBASSY"),
+        ]
+
+        result = self._respond(ctx, other_player_id=0, accept=True)
+
+        assert rec.diplo == []
+        assert all(app.diplo_mailbox.get(i).status == "pending" for i in ids)
+        assert "proposal_id is required" in result
+        assert f"{ids[0]}: DECLARE_FRIENDSHIP" in result
+        assert f"{ids[1]}: RESIDENT_EMBASSY" in result
+
+    def test_unknown_proposal_id_is_not_replaced_by_the_only_one(self, monkeypatch):
+        ctx, app = _make_ctx()
+        rec = _patch_engine(monkeypatch)
+        pid = self._file_incoming(app, 0, 1)
+
+        result = self._respond(
+            ctx, other_player_id=0, proposal_id="nope", accept=True
+        )
+
+        assert rec.diplo == []
+        assert app.diplo_mailbox.get(pid).status == "pending"
+        assert "No pending diplomacy proposal nope from P0" in result
+        assert pid in result
+
+    def test_proposal_id_from_another_player_is_refused(self, monkeypatch):
+        ctx, app = _make_ctx()
+        rec = _patch_engine(monkeypatch)
+        self._file_incoming(app, 0, 1)
+        other = self._file_incoming(app, 2, 1)
+
+        result = self._respond(
+            ctx, other_player_id=0, proposal_id=other, accept=True
+        )
+
+        assert rec.diplo == []
+        assert app.diplo_mailbox.get(other).status == "pending"
+        assert f"No pending diplomacy proposal {other} from P0" in result
+
+    def test_all_digit_proposal_id_may_be_a_number(self, monkeypatch):
+        ctx, app = _make_ctx()
+        _patch_engine(monkeypatch)
+        app.diplo_mailbox.propose(PendingDiploProposal(
+            proposal_id="123456789012", from_player=0, to_player=1,
+            action_name="DECLARE_FRIENDSHIP",
+        ))
+
+        self._respond(
+            ctx, other_player_id=0, proposal_id=123456789012, accept=False
+        )
+
+        assert app.diplo_mailbox.get("123456789012").status == "rejected"
+
+
+class TestRespondToTradeProposalId:
+    """respond_to_trade picks its proposal the same way."""
+
+    def _setup(self, monkeypatch):
+        ctx, app = _make_ctx()
+        app.mailbox = server.DealMailbox()
+        _patch_engine(monkeypatch)
+        executed: list[str] = []
+
+        async def fake_execute(gs, mailbox, proposal, accepter_pid):
+            executed.append(proposal.proposal_id)
+            return "deal done"
+
+        monkeypatch.setattr(server, "_execute_mailbox_deal", fake_execute)
+        ids = [
+            app.mailbox.propose(server.PendingProposal(
+                from_player=0, to_player=1,
+                items_from_proposer=[server.SerializedDealItem(
+                    item_type="GOLD", from_player_id=0, amount=gold, duration=0,
+                )],
+            ))
+            for gold in (10, 500)
+        ]
+        return ctx, app, ids, executed
+
+    def _respond(self, ctx, **params):
+        cmds = [{"action": "respond_to_trade", "params": params}]
+        return asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
+
+    def test_accept_by_id(self, monkeypatch):
+        ctx, _, ids, executed = self._setup(monkeypatch)
+        self._respond(ctx, other_player_id=0, proposal_id=ids[1], accept=True)
+        assert executed == [ids[1]]
+
+    def test_reject_by_id(self, monkeypatch):
+        ctx, app, ids, executed = self._setup(monkeypatch)
+        self._respond(ctx, other_player_id=0, proposal_id=ids[1], accept=False)
+        assert [p.proposal_id for p in app.mailbox.get_pending_for(1)] == [ids[0]]
+        assert executed == []
+
+    def test_several_without_id_answers_none(self, monkeypatch):
+        ctx, app, ids, executed = self._setup(monkeypatch)
+        result = self._respond(ctx, other_player_id=0, accept=True)
+        assert executed == []
+        assert app.mailbox.pending_count == 2
+        assert "proposal_id is required" in result
+        assert f"{ids[0]}: you give nothing; you get 10 Gold" in result
+        assert f"{ids[1]}: you give nothing; you get 500 Gold" in result
+
+    def test_unknown_id_answers_none(self, monkeypatch):
+        ctx, app, _, executed = self._setup(monkeypatch)
+        result = self._respond(
+            ctx, other_player_id=0, proposal_id="nope", accept=True
+        )
+        assert executed == []
+        assert app.mailbox.pending_count == 2
+        assert "No pending trade proposal nope from P0" in result
+
+    def test_only_proposal_needs_no_id(self, monkeypatch):
+        ctx, app, ids, executed = self._setup(monkeypatch)
+        app.mailbox.expire(ids[0])
+        self._respond(ctx, other_player_id=0, accept=True)
+        assert executed == [ids[1]]
+
 
 # ---------------------------------------------------------------------------
 # _execute_diplo_agreement — the target-local recipe
@@ -1270,6 +1409,22 @@ class TestFullGameStateDiploMailbox:
         assert "DECLARE_FRIENDSHIP — awaiting response." in result
         assert "=== TURN TIMER ===" in result
         assert seat.timer_turn == 32  # the timer started
+
+    def test_incoming_hints_name_the_proposal_id(self, monkeypatch):
+        ctx, app, seat = self._ctx(monkeypatch)
+        app.mailbox = server.DealMailbox()
+        deal = app.mailbox.propose(server.PendingProposal(from_player=0, to_player=1))
+        diplo = app.diplo_mailbox.propose(PendingDiploProposal(
+            from_player=0, to_player=1, action_name="DECLARE_FRIENDSHIP"
+        ))
+
+        result = asyncio.run(server.get_full_game_state(ctx))
+
+        for pid in (deal, diplo):
+            assert (
+                f"(other_player_id=0, proposal_id='{pid}', accept=True/False)"
+                in result
+            )
 
     def test_outgoing_status_texts(self, monkeypatch):
         ctx, app, seat = self._ctx(monkeypatch)

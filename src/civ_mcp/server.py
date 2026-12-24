@@ -2412,7 +2412,10 @@ async def get_full_game_state(ctx: Context) -> str:
                         for item in p.items_from_target:
                             text += _format_mailbox_item(item, indent="    ")
                     text += "\n  Use execute_commands with action='respond_to_trade'"
-                    text += f" (other_player_id={p.from_player}, accept=True/False)"
+                    text += (
+                        f" (other_player_id={p.from_player}, "
+                        f"proposal_id='{p.proposal_id}', accept=True/False)"
+                    )
                 for p in sent:
                     text += f"\n\nOutgoing to P{p.to_player}"
                     text += f" (proposal {p.proposal_id}): awaiting response."
@@ -2437,7 +2440,7 @@ async def get_full_game_state(ctx: Context) -> str:
                         "\n  Use execute_commands with "
                         "action='respond_to_diplo_action'"
                         f" (other_player_id={p.from_player}, "
-                        "accept=True/False)"
+                        f"proposal_id='{p.proposal_id}', accept=True/False)"
                     )
                     text += (
                         "\n  (accepting executes the agreement "
@@ -2770,17 +2773,16 @@ async def execute_commands(ctx: Context, commands_json: str) -> str:
                 if isinstance(accept, str):
                     accept = accept.lower() in ("true", "yes", "1", "accept")
                 mailbox = app.mailbox
-                pending = mailbox.get_pending_for(seat.player_id)
-                proposal = next(
-                    (p for p in pending if p.from_player == target), None
+                proposal, error = _pick_proposal(
+                    mailbox.get_pending_for(seat.player_id),
+                    target,
+                    params.get("proposal_id"),
+                    kind="trade",
+                    section="DEAL MAILBOX",
+                    describe=_deal_summary,
                 )
                 if proposal is None:
-                    result = (
-                        f"No pending trade proposal from P{target}. Pending "
-                        "proposals are listed under DEAL MAILBOX in "
-                        "get_full_game_state; one that was already answered "
-                        "cannot be answered again."
-                    )
+                    result = error
                 elif accept:
                     result = await _execute_mailbox_deal(
                         gs, mailbox, proposal, seat.player_id
@@ -2796,11 +2798,14 @@ async def execute_commands(ctx: Context, commands_json: str) -> str:
                 accept = params.get("accept", False)
                 if isinstance(accept, str):
                     accept = accept.lower() in ("true", "yes", "1", "accept")
-                # Look up a pending diplo proposal from `target` to this seat.
                 diplo_mb = app.diplo_mailbox
-                pending = diplo_mb.get_pending_for(seat.player_id)
-                proposal = next(
-                    (p for p in pending if p.from_player == target), None
+                proposal, error = _pick_proposal(
+                    diplo_mb.get_pending_for(seat.player_id),
+                    target,
+                    params.get("proposal_id"),
+                    kind="diplomacy",
+                    section="DIPLOMACY MAILBOX",
+                    describe=lambda p: p.action_name,
                 )
                 if proposal is not None:
                     label = _DIPLO_ACTION_LABELS.get(
@@ -2847,12 +2852,7 @@ async def execute_commands(ctx: Context, commands_json: str) -> str:
                         )
                     results.append(f"respond_to_diplo_action: {result}")
                     continue
-                results.append(
-                    "respond_to_diplo_action: No pending diplomacy proposal "
-                    f"from P{target}. Pending proposals are listed under "
-                    "DIPLOMACY MAILBOX in get_full_game_state; one that was "
-                    "already answered cannot be answered again."
-                )
+                results.append(f"respond_to_diplo_action: {error}")
                 continue
             remaining.append(cmd)
 
@@ -3674,6 +3674,55 @@ def build_http_server():
         "Serving MCP at http://%s:%d/mcp", mcp.settings.host, mcp.settings.port
     )
     return uvicorn.Server(config)
+
+
+def _pick_proposal[P: (PendingProposal, PendingDiploProposal)](
+    pending: list[P],
+    from_player: int,
+    proposal_id: str | int | None,
+    *,
+    kind: str,
+    section: str,
+    describe: Callable[[P], str],
+) -> tuple[P | None, str]:
+    """The proposal from *from_player* that an agent is answering, or None
+    and the reason there is no single match.
+
+    ``pending`` is what awaits the agent's answer in either mailbox. Without
+    a ``proposal_id`` the player's only proposal is meant; with several, none
+    is picked, because answering the wrong one cannot be undone.
+    """
+    candidates = [p for p in pending if p.from_player == from_player]
+    if not candidates:
+        return None, (
+            f"No pending {kind} proposal from P{from_player}. Pending "
+            f"proposals are listed under {section} in get_full_game_state; "
+            "one that was already answered cannot be answered again."
+        )
+    if proposal_id in (None, ""):
+        if len(candidates) == 1:
+            return candidates[0], ""
+        problem = (
+            f"P{from_player} has {len(candidates)} pending {kind} proposals, "
+            "so proposal_id is required"
+        )
+    else:
+        # An ID made only of digits may arrive as a JSON number.
+        wanted = str(proposal_id)
+        for p in candidates:
+            if p.proposal_id == wanted:
+                return p, ""
+        problem = (
+            f"No pending {kind} proposal {wanted} from P{from_player}"
+        )
+    log.warning("Proposal not answered: %s", problem)
+    listing = "".join(
+        f"\n  - proposal_id {p.proposal_id}: {describe(p)}" for p in candidates
+    )
+    return None, (
+        f"Error: {problem}. Nothing was answered. Pending from "
+        f"P{from_player}:{listing}"
+    )
 
 
 async def _mailbox_propose_trade(
