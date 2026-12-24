@@ -101,6 +101,7 @@ from civ_mcp.lua.governance import (  # noqa: F401
     build_city_states_query,
     parse_city_state_status,
     build_dedications_query,
+    build_governor_assignment_status,
     build_governors_query,
     build_policies_query,
     build_promote_governor,

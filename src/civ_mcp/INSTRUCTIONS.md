@@ -136,7 +136,9 @@ Governance:
 - `{"action": "set_policies", "params": {"assignments": {"<slot_index>": "POLICY_TYPE"}}}` — assignments maps EVERY slot of your current government to the policy to place in it (slot indices and types are in the Policies section of game state). A government is only valid with all slots filled, so the assignment must be complete: all slots are refilled in one atomic change and there is no partial update.
 - `{"action": "change_government", "params": {"government_type": "GOVERNMENT_OLIGARCHY"}}` — unlocked governments with their slot layouts and bonuses are listed in the Policies section. The result reports the new government's slots (cards carried over from the old government and which slots are EMPTY); follow up with `set_policies` to fill every slot.
 - `{"action": "appoint_governor", "params": {"governor_type": "GOVERNOR_THE_CARDINAL"}}`
-- `{"action": "assign_governor", "params": {"governor_type": "GOVERNOR_THE_CARDINAL", "city_id": 3}}`
+- `{"action": "assign_governor", "params": {"governor_type": "GOVERNOR_THE_CARDINAL", "city_id": 3}}` — assign a governor to one of your cities. A governor already in the city is replaced. Some governors can also go abroad; the Governors section says which. Give exactly one target:
+  - To a city-state (Amani, or Ibrahim of the Ottomans), use `city_state_player_id` in place of `city_id`: `{"action": "assign_governor", "params": {"governor_type": "GOVERNOR_THE_AMBASSADOR", "city_state_player_id": 5}}`
+  - To the capital of another major civilization you have met (Ibrahim only), use `other_player_id`: `{"action": "assign_governor", "params": {"governor_type": "GOVERNOR_IBRAHIM", "other_player_id": 1}}`
 - `{"action": "promote_governor", "params": {"governor_type": "GOVERNOR_THE_CARDINAL", "promotion_type": "PROMOTION_..."}}`
 - `{"action": "send_envoy", "params": {"city_state_player_id": 5}}`
 - `{"action": "levy_military", "params": {"city_state_player_id": 5}}` — pay gold to take control of a city-state's military units for a number of turns. Only its suzerain can; the City-States section shows `[can levy military: N gold]` when it is possible. The units you gained are listed with their ids under "New units:" at the end of the batch; they cannot move on the turn they are levied.
@@ -515,6 +517,7 @@ A city-state can have a quest for you, such as training a certain unit, triggeri
 
 Other actions toward a city-state, all taking its player id from the City-States section:
 - Levy its military (suzerain only): `{"action": "levy_military", "params": {"city_state_player_id": 5}}`. Levied units show `[LEVIED from <city-state>, N turns left]` in the Units section and go back when the levy ends.
+- Assign governor Amani to it: `{"action": "assign_governor", "params": {"governor_type": "GOVERNOR_THE_AMBASSADOR", "city_state_player_id": 5}}`. What she does there is in her promotions in the Governors section.
 - Declare war: `{"action": "send_diplomatic_action", "params": {"other_player_id": 5, "action": "DECLARE_SURPRISE_WAR"}}`. A surprise war is the only kind of war against a city-state, and the other diplomatic actions (delegation, friendship, denounce, ...) do not exist for city-states. Declaring war removes all the envoys you have sent to that city-state.
 - Make peace: `{"action": "propose_peace", "params": {"other_player_id": 5}}`. It takes effect at once; it is refused for some turns after war is declared.
 

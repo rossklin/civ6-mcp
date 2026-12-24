@@ -86,6 +86,18 @@ local function emitPromotions(governorType, g)
     end
 end
 
+-- Where a governor can go besides our own cities. Read from the game's data,
+-- since a governor not yet appointed has no object to ask.
+local function emitForeignTargets(row)
+    if row.AssignCityState then
+        emit("    Can also be assigned to a city-state: assign_governor with city_state_player_id in place of city_id.")
+    end
+    local xp2 = GameInfo.Governors_XP2 and GameInfo.Governors_XP2[row.GovernorType]
+    if xp2 and xp2.AssignToMajor then
+        emit("    Can also be assigned to another civilization's capital: assign_governor with other_player_id in place of city_id.")
+    end
+end
+
 local total = pGovs:GetGovernorPoints()
 local spent = pGovs:GetGovernorPointsSpent()
 emit("Governor Points: " .. (total - spent) .. " available, " .. spent .. " spent")
@@ -116,10 +128,12 @@ if #appointed > 0 then
             if g:IsEstablished() then
                 where = where .. " (established)"
             else
-                where = where .. " (" .. g:GetTurnsToEstablish() .. " turns to establish)"
+                -- GetTurnsToEstablish is the full time, not what is left.
+                where = where .. " (" .. (g:GetTurnsToEstablish() - g:GetTurnsOnSite()) .. " turns to establish)"
             end
         end
         emit("  " .. lookup(row.Name) .. " (" .. row.GovernorType .. ") - " .. where)
+        emitForeignTargets(row)
         emit("    Promotions (AVAILABLE ones cost one governor point each):")
         emitPromotions(row.GovernorType, g)
     end
@@ -133,6 +147,7 @@ if includeUnappointed then
             emit("  " .. lookup(row.Name) .. " - " .. lookup(row.Title) .. " (" .. row.GovernorType .. ")")
             local desc = lookup(row.Description)
             if desc ~= "" then emit("    " .. desc) end
+            emitForeignTargets(row)
             emit("    Promotions:")
             emitPromotions(row.GovernorType, nil)
         end

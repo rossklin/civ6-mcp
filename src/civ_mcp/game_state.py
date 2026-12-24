@@ -1521,10 +1521,69 @@ class GameState:
         lines = await self.conn.execute_write(lua)
         return _action_result(lines)
 
-    async def assign_governor(self, governor_type: str, city_id: int) -> str:
-        lua = lq.build_assign_governor(governor_type, city_id)
-        lines = await self.conn.execute_write(lua)
-        return _action_result(lines)
+    async def assign_governor(
+        self,
+        governor_type: str,
+        city_id: int | None = None,
+        city_state_player_id: int | None = None,
+        other_player_id: int | None = None,
+    ) -> str:
+        """Assign a governor to one of our cities (``city_id``), to a
+        city-state or to another major civ's capital. Exactly one target."""
+        targets = [
+            (kind, target_id)
+            for kind, target_id in (
+                ("OWN_CITY", city_id),
+                ("CITY_STATE", city_state_player_id),
+                ("MAJOR_CIV", other_player_id),
+            )
+            if target_id is not None
+        ]
+        if len(targets) != 1:
+            return (
+                "Error: BAD_TARGET|Give exactly one of city_id (your own city), "
+                "city_state_player_id (a city-state) or other_player_id "
+                "(another civilization's capital)."
+            )
+        lines = await self.conn.execute_write(
+            lq.build_assign_governor(governor_type, *targets[0])
+        )
+        result = _action_result(lines)
+        if not result.startswith("ASSIGN_REQUESTED|"):
+            log.warning("assign_governor %s to %s: %s", governor_type, targets[0], result)
+            return result
+        _, owner, target_city_id, governor, target, replaced = result.split("|")
+
+        # The request lands on a later frame, so confirm it with new reads.
+        status = lq.build_governor_assignment_status(
+            governor_type, int(owner), int(target_city_id)
+        )
+        last = "its assignment could not be read back"
+        for _ in range(8):
+            await asyncio.sleep(0.25)
+            try:
+                lines = await self.conn.execute_write(status)
+            except Exception:
+                log.warning("governor assignment read failed", exc_info=True)
+                continue
+            there = next((l for l in lines if l.startswith("GOV_THERE|")), None)
+            if there is not None:
+                turns = there.split("|")[1]
+                text = f"ASSIGNED|{governor} to {target}, "
+                text += "established" if turns == "0" else f"{turns} turn(s) to establish"
+                if replaced:
+                    text += f". {replaced} was governor there and has been replaced"
+                return text + "."
+            elsewhere = next((l for l in lines if l.startswith("GOV_ELSEWHERE|")), None)
+            if elsewhere is not None:
+                last = f"the game still shows the governor in {elsewhere.split('|', 1)[1]}"
+            else:
+                log.warning("governor assignment status query: %r", lines)
+        log.warning("assign_governor %s to %s not confirmed: %s", governor_type, target, last)
+        return (
+            f"Error: ASSIGN_UNCONFIRMED|{governor} was ordered to {target}, but {last}. "
+            "Check the Governors section of get_full_game_state."
+        )
 
     async def promote_governor(self, governor_type: str, promotion_type: str) -> str:
         lua = lq.build_promote_governor(governor_type, promotion_type)

@@ -9,7 +9,6 @@ from civ_mcp.lua._helpers import (
     SENTINEL,
     _bail,
     _int,
-    _lua_get_city,
     load_lua_template,
     lua_game_text,
     lua_quote,
@@ -122,21 +121,42 @@ print("{SENTINEL}")
 """
 
 
-def build_assign_governor(governor_type: str, city_id: int) -> str:
-    """Assign a governor to a city (InGame context)."""
-    return f"""
-{_lua_get_city(city_id)}
-local gov = GameInfo.Governors["{governor_type}"]
-if gov == nil then {_bail(f"ERR:GOVERNOR_NOT_FOUND|{governor_type}")} end
-if PlayerOperations.ASSIGN_GOVERNOR == nil then {_bail("ERR:API_MISSING|PlayerOperations.ASSIGN_GOVERNOR is nil")} end
-local params = {{}}
-params[PlayerOperations.PARAM_GOVERNOR_TYPE] = gov.Index
-params[PlayerOperations.PARAM_CITY_DEST] = pCity:GetID()
-params[PlayerOperations.PARAM_PLAYER_ONE] = me
-UI.RequestPlayerOperation(me, PlayerOperations.ASSIGN_GOVERNOR, params)
-print("OK:ASSIGNED|" .. Locale.Lookup(gov.Name) .. " to " .. Locale.Lookup(pCity:GetName()))
-print("{SENTINEL}")
-"""
+GOVERNOR_TARGET_KINDS = ("OWN_CITY", "CITY_STATE", "MAJOR_CIV")
+
+
+def build_assign_governor(governor_type: str, target_kind: str, target_id: int) -> str:
+    """Assign a governor to a city (InGame context, ``assign_governor.lua``).
+
+    ``target_id`` is a city id for ``OWN_CITY`` and a player id for
+    ``CITY_STATE`` (its city) and ``MAJOR_CIV`` (its capital). The request's
+    effect is confirmed with :func:`build_governor_assignment_status` on a
+    later round-trip.
+    """
+    if target_kind not in GOVERNOR_TARGET_KINDS:
+        raise ValueError(f"Unknown governor target kind: {target_kind!r}")
+    return (
+        load_lua_template("assign_governor.lua")
+        .replace("__LUA_GAME_TEXT__", lua_game_text())
+        .replace("__MCP_GOVERNOR_TYPE__", lua_quote(governor_type))
+        .replace("__MCP_TARGET_KIND__", target_kind)
+        .replace("__MCP_TARGET_ID__", str(int(target_id)))
+        .replace("__MCP_SENTINEL_TAG__", SENTINEL)
+    )
+
+
+def build_governor_assignment_status(
+    governor_type: str, city_owner: int, city_id: int
+) -> str:
+    """Is the governor in this city now, and how long until it is established
+    (InGame context, ``governor_assignment_status.lua``)."""
+    return (
+        load_lua_template("governor_assignment_status.lua")
+        .replace("__LUA_GAME_TEXT__", lua_game_text())
+        .replace("__MCP_GOVERNOR_TYPE__", lua_quote(governor_type))
+        .replace("__MCP_CITY_OWNER__", str(int(city_owner)))
+        .replace("__MCP_CITY_ID__", str(int(city_id)))
+        .replace("__MCP_SENTINEL_TAG__", SENTINEL)
+    )
 
 
 def build_promote_governor(governor_type: str, promotion_type: str) -> str:

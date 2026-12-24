@@ -768,6 +768,25 @@ Other civs' envoys come from `Players[cs]:GetInfluence():GetTokensReceived(pid)`
 
 The typed wars (formal, holy, ...) exist only as session strings, and the operation carries no war type, so wars on major civs stay on the session path. `Players[a]:GetDiplomacy():DeclareWarOn(b, warType, true)` is used by scenario scripts in the simulation context; it was not tried, since it likely bypasses the rule checks.
 
+### Governors in city-states and foreign capitals
+
+Read from the game's `GovernorAssignmentChooser.lua`, `GovernorSupport.lua` and governor data (Expansion2) on 2026-12-24. Used by `assign_governor.lua` and `governor_assignment_status.lua`. What was verified live is listed at the end of the section.
+
+- **One operation for every target.** `PlayerOperations.ASSIGN_GOVERNOR` takes `PARAM_GOVERNOR_TYPE` (the `GameInfo.Governors` index), `PARAM_CITY_DEST` (city id) and `PARAM_PLAYER_ONE`, which is the *owner of the city*, not the player who gives the order. City ids repeat across players, so the owner is needed to tell them apart.
+- **Who can go abroad.** `governor:IsGovernCityState()` and `governor:CanAssignToMajorCiv()`, from the columns `Governors.AssignCityState` (Amani and Ibrahim) and `Governors_XP2.AssignToMajor` (Ibrahim).
+- **Which cities are offered.** The cities of living city-states we have met whose `GetInfluence():CanReceiveInfluence()` is true, and the capital of each major civ we have met.
+- **Refusal reasons.** `Players[me]:GetGovernors():CanAssignGovernor(governorHash, city, true)` returns `canAssign, results` with `results[PlayerOperationResults.FAILURE_REASONS]`. The native screen calls it for foreign cities only, so we do the same and rely on the read afterwards for our own cities.
+- **Turns until established** are `GetTurnsToEstablish() - GetTurnsOnSite()`: the first is the full time.
+
+Live-verified at T57 to T58 on 2026-12-24 (Cree P2), through `execute_commands` and `get_available_governors`:
+
+- **City-state.** Amani was appointed and sent to Cahokia in one batch: "Amani to Cahokia (city-state), 5 turn(s) to establish", and the Governors list showed her there.
+- **Moving.** On the same turn she was moved to an own city without a governor and back to Cahokia. The game raised "Governor Amani moved to ..." for both moves.
+- **Countdown.** The Governors list showed 5 turns on T57 and 4 on T58.
+- **Refusals.** `NOT_APPOINTED`, `BAD_TARGET`, `NOT_FOR_CITY_STATES`, `NOT_FOR_MAJOR_CIVS`, `NOT_A_CITY_STATE`, `NOT_A_MAJOR_CIV`, `NOT_MET`, `OWN_PLAYER`, `NOT_A_CIV`, `CITY_NOT_FOUND`, `ALREADY_THERE` and `GOVERNOR_NOT_FOUND` were each seen for the case they name.
+- **Replacing.** Amani was sent to the city where Pingala was established, then Magnus to the same city. The command named the replaced governor each time, and the Governors list showed both of them as "Unassigned". For Pingala the game raised "Governor Idle - Pingala is available for assignment."
+- Not yet seen: Ibrahim in a foreign capital, a refusal from `CanAssignGovernor` with the game's reasons, and a neutralized governor.
+
 ### Deal item durations
 
 Read from the game's `DiplomacyDealView.lua` on 2026-11-28. Not live-verified.
