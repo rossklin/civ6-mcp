@@ -945,15 +945,17 @@ class WorldChanges:
 
     ``has_baseline`` is False when there was nothing to compare against (the
     player's first run, or a save was loaded); the other fields are then
-    empty. ``new_tiles`` and ``unit_tiles`` (hostile units that came into
-    view) and the new units and met players need details from InGame;
-    ``text`` holds the finished lines the Lua wrote for everything else.
-    New units map an id to ``(unit_type, x, y)``.
+    empty. ``new_tiles``, ``hostile_tiles`` and ``neutral_tiles`` (foreign
+    units that came into view; neutral ones only within a turn) and the new
+    units and met players need details from InGame; ``text`` holds the
+    finished lines the Lua wrote for everything else. New units map an id to
+    ``(unit_type, x, y)``.
     """
 
     has_baseline: bool = False
     new_tiles: list[tuple[int, int]] = field(default_factory=list)
-    unit_tiles: list[tuple[int, int]] = field(default_factory=list)
+    hostile_tiles: list[tuple[int, int]] = field(default_factory=list)
+    neutral_tiles: list[tuple[int, int]] = field(default_factory=list)
     new_units: dict[int, tuple[str, int, int]] = field(default_factory=dict)
     # Player ids met since the baseline: civilizations and city-states.
     met_civs: list[int] = field(default_factory=list)
@@ -964,7 +966,7 @@ class WorldChanges:
 def build_world_watch_query() -> str:
     """GameCore: what changed since this query last ran, then re-baseline.
 
-    Compares the local player's revealed plots, hostile units in view, own
+    Compares the local player's revealed plots, foreign units in view, own
     units, cities, techs, civics and met players with the baseline kept for
     that player in the persistent ``__civmcp_changes`` global, and replaces
     the baseline with the current state (world_watch.lua). The baseline
@@ -998,7 +1000,9 @@ def parse_world_watch(lines: list[str]) -> WorldChanges:
             changes.new_tiles = coords(line[len("VIS_NEW|") :])
         elif line.startswith("VIS_UNITS|"):
             changes.has_baseline = True
-            changes.unit_tiles = coords(line[len("VIS_UNITS|") :])
+            changes.hostile_tiles = coords(line[len("VIS_UNITS|") :])
+        elif line.startswith("VIS_NEUTRAL|"):
+            changes.neutral_tiles = coords(line[len("VIS_NEUTRAL|") :])
         elif line.startswith("UNIT_NEW|"):
             parts = line.split("|")
             try:

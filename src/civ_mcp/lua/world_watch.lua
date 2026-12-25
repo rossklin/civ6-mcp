@@ -18,9 +18,14 @@
 --                           the Lua state was recycled by a save load);
 --                           nothing else is emitted
 --   VIS_NEW|x,y;x,y;...     plots revealed for the first time
---   VIS_UNITS|x,y;...       plots holding a hostile unit (at war with us, or
---                           a barbarian) that was not in view at the last run;
---                           plots already in VIS_NEW are left out
+--   VIS_UNITS|x,y;...       plots holding a hostile unit (at war with us, a
+--                           barbarian or a free city's) that was not in view at
+--                           the last run; plots already in VIS_NEW are left out
+--   VIS_NEUTRAL|x,y;...     the same for every other foreign unit, without the
+--                           plots in the two lists above. Always empty when the
+--                           baseline is from an earlier turn: the neutral units
+--                           that moved during the other players' turns are too
+--                           many to be news
 --   UNIT_NEW|id|TYPE|x|y    one line per unit of ours that is new
 --   MET_NEW|pid|MAJOR       one line per player met since the baseline; MINOR
 --                           for a city-state
@@ -29,7 +34,7 @@
 --                           founded, lost, grown or shrunk, techs and civics
 --                           completed
 --   MCP_TRACE|world_watch|  a scan that failed; its part is left out
--- Either VIS list may be empty ("VIS_NEW|").
+-- Any VIS list may be empty ("VIS_NEW|").
 local me = Game.GetLocalPlayer()
 if me == nil or me < 0 or not Players[me] or not PlayersVisibility[me] then
     print("WATCH_NONE")
@@ -40,6 +45,7 @@ local player = Players[me]
 local vis = PlayersVisibility[me]
 if __civmcp_changes == nil then __civmcp_changes = {} end
 local snap = __civmcp_changes[me]
+local turn = Game.GetCurrentGameTurn()
 
 local function loc(key)
     if key == nil then return "" end
@@ -73,27 +79,32 @@ for idx = 0, Map.GetPlotCount() - 1 do
     end
 end
 
--- Hostile units in view, by "owner:id": every unit of a barbarian or of a
--- player we are at war with that stands on a visible plot. GameCore has no
--- IsUnitVisible, so a stealth unit counts as in view here; change_tracker.py
--- drops a tile the InGame describer shows no foreign unit on. nil when the
--- scan failed, so that a failure is never read as "nothing in view".
-local hostile = {}
-local okH, errH = pcall(function()
+-- Foreign units in view, by "owner:id": every unit of another player that
+-- stands on a visible plot. Hostile are those of barbarians, free cities
+-- (player 62) and players we are at war with; neutral are all others, allies
+-- and city-states included. GameCore has no IsUnitVisible, so a stealth unit
+-- counts as in view here; change_tracker.py drops a tile the InGame describer
+-- shows no foreign unit on. Both are nil when the scan failed, so that a
+-- failure is never read as "nothing in view".
+local hostile, neutral = {}, {}
+local okF, errF = pcall(function()
     local diplo = player:GetDiplomacy()
     for pid = 0, 63 do
         local p = Players[pid]
-        if pid ~= me and p and p:IsAlive() and (p:IsBarbarian() or diplo:IsAtWarWith(pid)) then
+        local pUnits = pid ~= me and p and p:IsAlive() and p:GetUnits()
+        if pUnits then
+            local isHostile = pid >= 62 or p:IsBarbarian() or diplo:IsAtWarWith(pid)
+            local inView = isHostile and hostile or neutral
             local owner = "Barbarian"
             if not p:IsBarbarian() then
                 local cfg = PlayerConfigurations[pid]
                 owner = cfg and loc(cfg:GetCivilizationShortDescription()) or ("player " .. pid)
             end
-            for _, u in p:GetUnits():Members() do
+            for _, u in pUnits:Members() do
                 local x, y = u:GetX(), u:GetY()
                 if x ~= -9999 and vis:IsVisible(x, y) then
                     local info = GameInfo.Units[u:GetType()]
-                    hostile[pid .. ":" .. u:GetID()] = {
+                    inView[pid .. ":" .. u:GetID()] = {
                         pid = pid, id = u:GetID(), owner = owner,
                         type = info and info.UnitType or "UNKNOWN", x = x, y = y,
                     }
@@ -102,9 +113,9 @@ local okH, errH = pcall(function()
         end
     end
 end)
-if not okH then
-    hostile = nil
-    trace("hostile unit scan", errH)
+if not okF then
+    hostile, neutral = nil, nil
+    trace("foreign unit scan", errF)
 end
 
 -- Our units that are on the map, by id.
@@ -166,7 +177,8 @@ if not okMet then
 end
 
 __civmcp_changes[me] = {
-    rev = rev, hostile = hostile, units = units, cities = cities, done = done, met = met,
+    turn = turn, rev = rev, hostile = hostile, neutral = neutral, units = units,
+    cities = cities, done = done, met = met,
 }
 
 if not snap then
@@ -175,19 +187,36 @@ if not snap then
     return
 end
 
--- Hostile units that came into view, by plot.
-local unitTiles, unitSet = {}, {}
-if hostile and snap.hostile then
-    for key, h in pairs(hostile) do
-        local xy = h.x .. "," .. h.y
-        if not snap.hostile[key] and not newSet[xy] and not unitSet[xy] then
-            unitTiles[#unitTiles + 1] = xy
-            unitSet[xy] = true
+-- Foreign units that came into view, by plot. A plot is listed once: as newly
+-- revealed, else as holding a hostile unit, else as holding a neutral one.
+local listed = {}
+for xy in pairs(newSet) do listed[xy] = true end
+local function plotsOfNew(inView, wasInView)
+    local plots = {}
+    for _, key in ipairs(sortedKeys(inView)) do
+        local xy = inView[key].x .. "," .. inView[key].y
+        if not wasInView(key) and not listed[xy] then
+            plots[#plots + 1] = xy
+            listed[xy] = true
         end
+    end
+    return plots
+end
+
+-- A unit that was in view as neutral is listed when its owner is now at war
+-- with us; one that was in view as hostile is not listed when peace was made.
+local hostileTiles, neutralTiles = {}, {}
+if hostile and snap.hostile then
+    hostileTiles = plotsOfNew(hostile, function(key) return snap.hostile[key] end)
+    if snap.neutral and snap.turn == turn then
+        neutralTiles = plotsOfNew(neutral, function(key)
+            return snap.neutral[key] or snap.hostile[key]
+        end)
     end
 end
 print("VIS_NEW|" .. table.concat(newTiles, ";"))
-print("VIS_UNITS|" .. table.concat(unitTiles, ";"))
+print("VIS_UNITS|" .. table.concat(hostileTiles, ";"))
+print("VIS_NEUTRAL|" .. table.concat(neutralTiles, ";"))
 
 if met and snap.met then
     for pid, kind in pairs(met) do

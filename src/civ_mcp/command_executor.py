@@ -341,7 +341,7 @@ async def execute_commands(gs: GameState, commands_json: str) -> list[str]:
 
     # What changed since this seat's last read (change_tracker.py): the
     # game feedback (notifications, popups, floating text) and the world
-    # watch (tiles, hostile units, our units, cities, techs). Both renew
+    # watch (tiles, foreign units, our units, cities, techs). Both renew
     # their baseline on every read, so the read after the batch reports what
     # the batch changed, whichever command caused it. Some of it lands after
     # the batch that caused it has returned (a war declaration's

@@ -21,7 +21,7 @@ from civ_mcp.change_tracker import (
 from civ_mcp.command_executor import execute_commands
 from civ_mcp.lua._helpers import SENTINEL
 
-_NO_CHANGE = ["VIS_NEW|", "VIS_UNITS|"]
+_NO_CHANGE = ["VIS_NEW|", "VIS_UNITS|", "VIS_NEUTRAL|"]
 _NEW_BUILDER = "UNIT_NEW|131078|UNIT_BUILDER|12|7"
 # id|name|type|x,y|moves/max|hp/max|cs|rs|charges|targets|promo|canUp|upName|upCost|imps|religion
 _BUILDER_DETAILS = [
@@ -97,7 +97,15 @@ def test_query_is_complete_and_renews_the_baseline():
     assert "__civmcp_changes[me] = {" in q
     # one terminator per exit path: no player, no baseline, the diff
     assert q.count(f'print("{SENTINEL}")') == 3
-    for tag in ("WATCH_NONE", "VIS_NEW|", "VIS_UNITS|", "UNIT_NEW|", "MET_NEW|", "TXT|"):
+    for tag in (
+        "WATCH_NONE",
+        "VIS_NEW|",
+        "VIS_UNITS|",
+        "VIS_NEUTRAL|",
+        "UNIT_NEW|",
+        "MET_NEW|",
+        "TXT|",
+    ):
         assert tag in q
 
 
@@ -107,7 +115,18 @@ def test_baseline_is_kept_per_player_and_across_turns():
     turn."""
     q = lq.build_world_watch_query()
     assert "local snap = __civmcp_changes[me]" in q
-    assert "GetCurrentGameTurn" not in q
+
+
+def test_only_neutral_units_depend_on_the_turn_of_the_baseline():
+    """They are news during the seat's own turn, not across the rollover."""
+    q = lq.build_world_watch_query()
+    assert "turn = turn, rev = rev" in q
+    assert q.count("snap.turn") == 1
+    assert "if snap.neutral and snap.turn == turn then" in q
+
+
+def test_free_cities_are_hostile():
+    assert "pid >= 62 or p:IsBarbarian()" in lq.build_world_watch_query()
 
 
 def test_watch_query_tracks_hostiles_hp_cities_and_completions():
@@ -129,6 +148,7 @@ def test_parse_all_kinds_of_change(caplog):
         [
             "VIS_NEW|10,22;11,23",
             "VIS_UNITS|24,20",
+            "VIS_NEUTRAL|5,6;7,8",
             _NEW_BUILDER,
             "UNIT_NEW|bad",
             "TXT|Unit HP changes:",
@@ -139,7 +159,8 @@ def test_parse_all_kinds_of_change(caplog):
     )
     assert changes.has_baseline
     assert changes.new_tiles == [(10, 22), (11, 23)]
-    assert changes.unit_tiles == [(24, 20)]
+    assert changes.hostile_tiles == [(24, 20)]
+    assert changes.neutral_tiles == [(5, 6), (7, 8)]
     assert changes.new_units == {131078: ("UNIT_BUILDER", 12, 7)}
     assert changes.text == [
         "Unit HP changes:",
@@ -151,7 +172,8 @@ def test_parse_all_kinds_of_change(caplog):
 def test_parse_no_change_and_no_baseline():
     quiet = lq.parse_world_watch(_NO_CHANGE)
     assert quiet.has_baseline
-    assert not (quiet.new_tiles or quiet.unit_tiles or quiet.new_units or quiet.text)
+    assert not (quiet.new_tiles or quiet.hostile_tiles or quiet.neutral_tiles)
+    assert not (quiet.new_units or quiet.text)
     assert not lq.parse_world_watch(["WATCH_NONE"]).has_baseline
     assert not lq.parse_world_watch([]).has_baseline
 
@@ -159,29 +181,32 @@ def test_parse_no_change_and_no_baseline():
 # --- report text -----------------------------------------------------------
 
 
-def test_format_lists_new_tiles_and_hostile_units_in_view():
+def test_format_lists_new_tiles_and_foreign_units_in_view():
     described = {
         (10, 22): "  (10,22): COAST, neighbours: E (11,22)",
         (24, 20): "  (24,20): PLAINS **[Rome SCOUT(76/100hp)]**, neighbours: E (25,20)",
+        (5, 6): "  (5,6): GRASS **[Kabul WARRIOR(100/100hp)]**",
     }
-    text = format_visibility([(10, 22)], [(24, 20)], described)
+    text = format_visibility([(10, 22)], [(24, 20)], [(5, 6)], described)
     assert text == (
         "\nRevealed 1 new tile(s):"
         "\n  (10,22): COAST, neighbours: E (11,22)"
         "\nHostile units now in view:"
         "\n  (24,20): PLAINS **[Rome SCOUT(76/100hp)]**, neighbours: E (25,20)"
+        "\nNeutral units now in view (not at war with you):"
+        "\n  (5,6): GRASS **[Kabul WARRIOR(100/100hp)]**"
     )
 
 
 def test_format_keeps_count_truthful_when_a_description_is_missing():
-    text = format_visibility([(1, 2), (3, 4)], [], {(1, 2): "  (1,2): GRASS"})
+    text = format_visibility([(1, 2), (3, 4)], [], [], {(1, 2): "  (1,2): GRASS"})
     assert "Revealed 2 new tile(s):" in text
     assert "  (3,4): (no detail)" in text
-    assert "Hostile units" not in text
+    assert "units now in view" not in text
 
 
 def test_format_is_empty_when_nothing_changed():
-    assert format_visibility([], [], {}) == ""
+    assert format_visibility([], [], [], {}) == ""
 
 
 # --- collect_world_changes -------------------------------------------------
@@ -224,10 +249,21 @@ def test_revealed_tiles_and_hostile_units_are_described():
     assert gs.spatial.records == [("change_tracker", None, {(10, 22)})]
 
 
-def test_stealth_unit_tile_is_dropped():
+def test_neutral_units_are_described():
     gs = _Game(
-        write_lines=[["TILE|24,20|  (24,20): PLAINS"]],
-        read_lines=[["VIS_NEW|", "VIS_UNITS|24,20"]],
+        write_lines=[["TILE|5,6|  (5,6): GRASS **[Kabul WARRIOR(100/100hp)]**"]],
+        read_lines=[["VIS_NEW|", "VIS_UNITS|", "VIS_NEUTRAL|5,6"]],
+    )
+    assert _collect(gs) == [
+        "Neutral units now in view (not at war with you):",
+        "  (5,6): GRASS **[Kabul WARRIOR(100/100hp)]**",
+    ]
+
+
+def test_stealth_unit_tiles_are_dropped():
+    gs = _Game(
+        write_lines=[["TILE|24,20|  (24,20): PLAINS", "TILE|5,6|  (5,6): GRASS"]],
+        read_lines=[["VIS_NEW|", "VIS_UNITS|24,20", "VIS_NEUTRAL|5,6"]],
     )
     assert _collect(gs) == []
 

@@ -12,10 +12,13 @@ It has three sources:
 - **The world watch** (``lua/world_watch.lua``): a baseline of the seat's
   view of the world kept inside the game, per player, across turns. Each
   read reports the differences and renews it: tiles revealed, hostile units
-  that came into or went out of view, civilizations and city-states met,
-  our units gained, lost, damaged or healed, our cities founded, lost, grown
-  or shrunk, techs and civics completed. A save load wipes the baseline, so
-  the first read after one only records a new one.
+  that came into or went out of view, neutral units that came into view,
+  civilizations and city-states met, our units gained, lost, damaged or
+  healed, our cities founded, lost, grown or shrunk, techs and civics
+  completed. Neutral units are only reported against a baseline from the
+  same turn: across the rollover there are too many of them on the move. A
+  save load wipes the baseline, so the first read after one only records a
+  new one.
 - **The game feedback log** (``lua/effect_log.lua``): the notifications,
   popups and floating text the game showed. ``GameState._effect_seq`` is the
   last entry reported to this seat, so a line is shown once.
@@ -184,25 +187,25 @@ async def collect_world_changes(gs: Any) -> list[str] | None:
 
 
 async def _describe_visibility(gs: Any, changes: lq.WorldChanges) -> str:
-    """Revealed tiles and hostile units that came into view, as map-dump lines."""
-    new_tiles, unit_tiles = changes.new_tiles, changes.unit_tiles
-    if not new_tiles and not unit_tiles:
+    """Revealed tiles and foreign units that came into view, as map-dump lines."""
+    new_tiles = changes.new_tiles
+    tiles = new_tiles + changes.hostile_tiles + changes.neutral_tiles
+    if not tiles:
         return ""
     described: dict[tuple[int, int], str] = {}
     try:
-        desc_lines = await gs.conn.execute_write(
-            lq.build_describe_tiles_query(new_tiles + unit_tiles)
-        )
+        desc_lines = await gs.conn.execute_write(lq.build_describe_tiles_query(tiles))
         described = lq.parse_described_tiles(desc_lines)
     except Exception:
         log.warning("World watch: describing tiles failed", exc_info=True)
     # The diff runs in GameCore, which has no IsUnitVisible, so it also
-    # reports tiles whose only hostile unit is one we cannot see (stealth).
+    # reports tiles whose only foreign unit is one we cannot see (stealth).
     # The describing query does filter those; drop a tile it shows no
     # foreign unit on.
-    unit_tiles = [
-        xy for xy in unit_tiles if xy not in described or "**[" in described[xy]
-    ]
+    hostile_tiles, neutral_tiles = (
+        [xy for xy in unit_tiles if xy not in described or "**[" in described[xy]]
+        for unit_tiles in (changes.hostile_tiles, changes.neutral_tiles)
+    )
     spatial = getattr(gs, "spatial", None)
     if new_tiles and spatial is not None:
         try:
@@ -211,21 +214,22 @@ async def _describe_visibility(gs: Any, changes: lq.WorldChanges) -> str:
             )
         except Exception:
             log.warning("World watch: recording the discovery failed", exc_info=True)
-    return format_visibility(new_tiles, unit_tiles, described)
+    return format_visibility(new_tiles, hostile_tiles, neutral_tiles, described)
 
 
 def format_visibility(
     new_tiles: list[tuple[int, int]],
-    unit_tiles: list[tuple[int, int]],
+    hostile_tiles: list[tuple[int, int]],
+    neutral_tiles: list[tuple[int, int]],
     described: dict[tuple[int, int], str],
 ) -> str:
     """Text for what came into view.
 
-    *new_tiles* were revealed for the first time; *unit_tiles* hold a
-    hostile unit that just came into view. *described* maps a tile to its
-    map-dump line (already indented). A tile with no description (the
-    describing query ran a frame early, or failed) is still listed by
-    coordinate so the count stays truthful.
+    *new_tiles* were revealed for the first time; *hostile_tiles* and
+    *neutral_tiles* hold a foreign unit that just came into view.
+    *described* maps a tile to its map-dump line (already indented). A tile
+    with no description (the describing query ran a frame early, or failed)
+    is still listed by coordinate so the count stays truthful.
     """
 
     def block(header: str, tiles: list[tuple[int, int]]) -> str:
@@ -236,8 +240,10 @@ def format_visibility(
             lines.append(described.get(xy, f"  ({xy[0]},{xy[1]}): (no detail)"))
         return "\n" + "\n".join(lines)
 
-    return block(f"Revealed {len(new_tiles)} new tile(s):", new_tiles) + block(
-        "Hostile units now in view:", unit_tiles
+    return (
+        block(f"Revealed {len(new_tiles)} new tile(s):", new_tiles)
+        + block("Hostile units now in view:", hostile_tiles)
+        + block("Neutral units now in view (not at war with you):", neutral_tiles)
     )
 
 
