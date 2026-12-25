@@ -41,7 +41,7 @@ from civ_mcp.change_tracker import (
     collect_world_changes,
     feedback_lines,
 )
-from civ_mcp.end_turn import clear_diplomacy_after_batch
+from civ_mcp.end_turn import clear_diplomacy
 from civ_mcp.lua._helpers import FreeText
 
 if TYPE_CHECKING:
@@ -437,7 +437,7 @@ async def execute_commands(gs: GameState, commands_json: str) -> list[str]:
         # one) that would swallow the next diplomatic action, so close what
         # is open, as end_turn does. Before the world read, so that what
         # closing a session reveals can still land in this batch's report.
-        await clear_diplomacy_after_batch(gs)
+        await clear_diplomacy(gs)
         if world_on:
             results.extend(await collect_world_changes(gs) or [])
 

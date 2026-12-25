@@ -529,7 +529,7 @@ def test_diplomacy_is_cleared_after_the_batch_before_the_world_read(monkeypatch)
     async def clear(gs):
         order.append(f"clear after {len(gs.conn.reads)} world read(s)")
 
-    monkeypatch.setattr(command_executor, "clear_diplomacy_after_batch", clear)
+    monkeypatch.setattr(command_executor, "clear_diplomacy", clear)
     gs = _Game(
         write_lines=[RuntimeError("no feedback log")],
         read_lines=[_NO_CHANGE, _NO_CHANGE],
@@ -544,7 +544,7 @@ def test_diplomacy_is_not_cleared_when_no_command_ran(monkeypatch):
     async def clear(gs):
         calls.append(1)
 
-    monkeypatch.setattr(command_executor, "clear_diplomacy_after_batch", clear)
+    monkeypatch.setattr(command_executor, "clear_diplomacy", clear)
     gs = _Game(
         write_lines=[RuntimeError("no feedback log")], read_lines=[_NO_CHANGE]
     )

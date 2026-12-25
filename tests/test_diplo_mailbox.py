@@ -1297,26 +1297,32 @@ class TestWaitForTurnOnTurnStart:
         app.diplo_mailbox.reject(app.diplo_mailbox.propose(PendingDiploProposal(
             from_player=1, to_player=0, action_name="DECLARE_FRIENDSHIP"
         )))
-        settled: list[int] = []
+        seat = app.seats.resolve(seats_mod.get_seat_token())
+        ui_steps: list[str] = []
 
         async def fake_wait(gs, seat, cfg, timeout):
             return started, "STATUS"
 
+        async def fake_clear(gs):
+            assert gs is seat.game
+            ui_steps.append("clear diplomacy")
+
         async def fake_settle(conn, player_id):
-            settled.append(player_id)
+            ui_steps.append(f"settle P{player_id}")
             return list(differences)
 
         monkeypatch.setattr(server, "_logged", _passthrough_logged)
         monkeypatch.setattr(handoff, "wait_for_turn", fake_wait)
+        monkeypatch.setattr(server, "clear_diplomacy", fake_clear)
         monkeypatch.setattr(server, "settle_ui", fake_settle)
         result = asyncio.run(server.wait_for_turn(ctx))
-        seat = app.seats.resolve(seats_mod.get_seat_token())
         assert seat.waiting_for_turn == 0
-        return result, app, settled
+        return result, app, ui_steps
 
-    def test_started_settles_the_ui_and_reports_the_answers(self, monkeypatch):
-        result, app, settled = self._run(monkeypatch, started=True)
-        assert settled == [1]
+    def test_started_clears_the_ui_and_reports_the_answers(self, monkeypatch):
+        result, app, ui_steps = self._run(monkeypatch, started=True)
+        # A leader screen can hold the events that settle_ui waits for.
+        assert ui_steps == ["clear diplomacy", "settle P1"]
         assert result.startswith("STATUS\n\n=== DIPLOMACY RESOLVED ===\n")
         assert "rejected your DECLARE_FRIENDSHIP proposal" in result
         assert "=== TRADE PROPOSALS ANSWERED ===\nP0 declined" in result
@@ -1324,10 +1330,11 @@ class TestWaitForTurnOnTurnStart:
         assert app.diplo_mailbox.get_drainable_by(1) == []
         assert app.mailbox.drain_answered(1) == []
 
-    def test_a_timeout_keeps_the_answers_for_later(self, monkeypatch):
-        result, app, settled = self._run(monkeypatch, started=False)
+    def test_a_timeout_leaves_the_ui_and_the_answers_alone(self, monkeypatch):
+        """The human's own leader screen may be open then."""
+        result, app, ui_steps = self._run(monkeypatch, started=False)
         assert result == "STATUS"
-        assert settled == []
+        assert ui_steps == []
         assert len(app.diplo_mailbox.get_drainable_by(1)) == 1
         assert len(app.mailbox.drain_answered(1)) == 1
 

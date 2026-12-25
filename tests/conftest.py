@@ -19,11 +19,10 @@ def _no_diplomacy_clear_after_batches(monkeypatch):
     """execute_commands ends a batch with the diplomacy clean-up of end_turn.
     Tests that run a batch against a stub game have no diplomacy to clear,
     and the clean-up's queries would eat the replies they queued. A test of
-    the clean-up itself sets command_executor.clear_diplomacy_after_batch
-    again."""
+    the clean-up itself sets command_executor.clear_diplomacy again."""
     from civ_mcp import command_executor
 
     async def nothing(gs):
         return None
 
-    monkeypatch.setattr(command_executor, "clear_diplomacy_after_batch", nothing)
+    monkeypatch.setattr(command_executor, "clear_diplomacy", nothing)

@@ -91,12 +91,12 @@ class TestSilentResolve:
         assert not gs.cleanup_scheduled
 
 
-class TestAfterABatch:
+class TestClearDiplomacy:
     def test_sessions_are_closed(self):
         gs = _FakeGS(sessions=[DiplomacySession(2, "Rome", "Trajan")])
 
         async def go():
-            await end_turn.clear_diplomacy_after_batch(gs)
+            await end_turn.clear_diplomacy(gs)
             await asyncio.sleep(0)  # let the scheduled cleanup task run
 
         asyncio.run(go())
@@ -106,7 +106,7 @@ class TestAfterABatch:
         class _Broken:
             conn = None
 
-        assert asyncio.run(end_turn.clear_diplomacy_after_batch(_Broken())) is None
+        assert asyncio.run(end_turn.clear_diplomacy(_Broken())) is None
 
 
 def test_reset_after_save_load_drops_the_pending_notes():

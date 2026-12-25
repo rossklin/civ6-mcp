@@ -35,6 +35,7 @@ from civ_mcp.game_store import (
 from civ_mcp import narrate as nr
 from civ_mcp.change_tracker import collect_changes
 from civ_mcp.connection import GameConnection, LuaError
+from civ_mcp.end_turn import clear_diplomacy
 from civ_mcp.game_state import GameState
 from civ_mcp.game_text import strip_markup
 from civ_mcp.handoff import HandoffConfig, HandoffKeeper, TurnOwnership
@@ -3110,6 +3111,10 @@ async def wait_for_turn(ctx: Context, timeout_seconds: float = 90.0) -> str:
             )
             if not started:
                 return report
+            # The seat's built-in AI may have opened a leader screen as the
+            # turn started. settle_ui leaves those alone, and an open one can
+            # hold the events it waits for, so this comes first.
+            await clear_diplomacy(seat.game)
             # The turn has started in GameCore. Close the popups of the
             # rollover and let InGame catch up before the agent is told. What
             # still differs is logged and does not hold the agent back:

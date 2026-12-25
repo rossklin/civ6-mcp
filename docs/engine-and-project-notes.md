@@ -379,7 +379,7 @@ Live-verified at T97 on 2026-12-12 (Rome), through `execute_commands`:
 - **The block is complete on the turn of meeting**, except that the capital is not revealed: "Cities: 1 (all in fog)".
 - **The capital is revealed only when the human goes through the first-meeting screen.** When the project owner closed the leader screen by hand, the seven tiles around Rio de Janeiro were revealed and came under "Since your last command" in the next batch. In the two runs where the server closed the session (`EXIT`), no tiles were revealed, also not in later batches. Which choice on the screen causes the reveal was not recorded; it is assumed to be the exchange of capital information.
 - **Diplomacy works on the same turn once the first-meeting session is closed.** Meeting a new civ opens a leader session. `send_diplomatic_action` with `DIPLOMATIC_DELEGATION` to the id from the block answered `NO_ANSWER` while that session was still open. The command's own cleanup then removed the session, and the same command was accepted on the second try.
-- **The batch now closes the session itself.** `execute_commands` ends with `end_turn.clear_diplomacy_after_batch` (the clean-up of `_auto_clear_diplomacy`: pending deals declined, sessions closed), after the settle wait and before the world read. With that, the delegation sent in the batch after the meeting was accepted on the first try, with nobody touching the UI. A diplomatic action in the same batch as the move that causes the meeting is still sent while the session is open.
+- **The batch now closes the session itself.** `execute_commands` ends with `end_turn.clear_diplomacy` (the clean-up of `_auto_clear_diplomacy`: pending deals declined, sessions closed), after the settle wait and before the world read. With that, the delegation sent in the batch after the meeting was accepted on the first try, with nobody touching the UI. A diplomatic action in the same batch as the move that causes the meeting is still sent while the session is open.
 - The game's own notification ("You have met a new civilization") arrived under the command that caused the meeting, in the same batch.
 
 Not yet seen live: a city-state met (this game has none), two players met in one batch, a managed civ met, and the fallback line. A meeting while the seat is off the clock is reported by the seat's first read of its next turn, like any other change; until 2026-12-18 a Python diplomatic-state watch in `_auto_clear_diplomacy` reported it, and also wars and denouncements, which now reach the agent only as the game's notifications.
@@ -474,9 +474,9 @@ Reported by an agent and reproduced on 2026-12-24 on the same save (Cree P2, T66
 - **Which popups do it.** From the game's files, the users of `ExclusivePopupManager` are the wonder, natural wonder, era, project, natural disaster and corporation popups. `DiplomacyActionView` and `AdvisorPopup` take the same hold themselves. Only the wonder popup was tested here. `BoostUnlockedPopup` was open while InGame was up to date.
 - **Readable in both contexts:** gold and faith balance, the current research and its progress, a city's population and buildings, a unit's moves. They were equal once InGame had caught up. `GetCulturalProgress` and the city's `GetFood` are missing in GameCore, `CurrentlyBuilding` in InGame.
 
-**The fix.** `ui_sync.settle_ui` closes the popups and compares those values (`lua/sync_snapshot.lua`, run in both contexts) until they agree, for at most 5 seconds. After closing a popup it always looks once more. `wait_for_turn` runs it before it answers "Your turn", `get_full_game_state` before it reads; if they still differ, the state starts with a warning and the server logs the differences. It asks GameCore first in every round and does nothing when the seat is not on turn. It does not close a diplomacy screen, so one that is open at the start of a turn would end in the warning.
+**The fix.** `ui_sync.settle_ui` closes the popups and compares those values (`lua/sync_snapshot.lua`, run in both contexts) until they agree, for at most 5 seconds. After closing a popup it always looks once more. `wait_for_turn` runs it before it answers "Your turn", `get_full_game_state` before it reads; if they still differ, the state starts with a warning and the server logs the differences. It asks GameCore first in every round and does nothing when the seat is not on turn. It does not close a diplomacy screen; `wait_for_turn` runs `end_turn.clear_diplomacy` first for that (see "The agent's own built-in AI opens a leader screen at its turn start").
 
-**Verified live** the same day on the same save, through the tools: `wait_for_turn` was already waiting when the human passed the turn, and the first `get_full_game_state` after it had population 3 with the Granary, full moves, era score 47 and Drama and Poetry boosted, with no warning. In the middle of the turn, a unit move and a chop that grew a city also led to no warning. Not yet seen: the warning itself, the other popups that hold the queue, a check right after an attack (InGame may show old moves for a moment, as it does old HP), and a diplomacy screen open at the start of a turn.
+**Verified live** the same day on the same save, through the tools: `wait_for_turn` was already waiting when the human passed the turn, and the first `get_full_game_state` after it had population 3 with the Granary, full moves, era score 47 and Drama and Poetry boosted, with no warning. In the middle of the turn, a unit move and a chop that grew a city also led to no warning. Not yet seen: the warning itself, the other popups that hold the queue, and a check right after an attack (InGame may show old moves for a moment, as it does old HP). A diplomacy screen open at the start of a turn was seen on 2026-12-25: the compared values were equal in both contexts all the same.
 
 ## Game feedback: notifications, popups and floating text
 
@@ -784,6 +784,22 @@ Run with the shim itself on the same day (T86 to T88): composing, proposing and 
 3. Nothing is reported from here. A war declaration or denouncement reaches the agent as the game's own notification (since 2026-12-18; before, a diplomatic-state watch here reported them in the turn report).
 
 The agent-facing `get_diplomacy_sessions`, `diplomacy_respond` and `respond_to_deal` tools were removed. The methods are internal.
+
+The same clean-up runs at the end of a command batch and, since 2026-12-25, at the start of a turn in `wait_for_turn` (`end_turn.clear_diplomacy`).
+
+### The agent's own built-in AI opens a leader screen at its turn start
+
+Seen live on 2026-12-25 (Russia human P0, Sumeria P1, T51 to T52), from `Lua.log` and `run_lua` in the DAV context. The human's UI was stuck on a leader screen that said "PETER SAYS:" with no text, no options and no red cross.
+
+- **The cause.** As the human's turn ended and P1's began, the engine opened a session from P1 to P0 with the statement `DIPLOMATIC_KUDO`. None of our commands ran in between, so it came from P1's built-in AI, which also chooses the dedication around that moment. What prompted the kudo is not known; the two had declared friendship on that turn.
+- **Why it was empty.** P1 was already the local player, so the view showed the session from the sender's side. `DiplomacyStatements_KudosAndWarnings.xml` has kudos and warnings for `Initiator` AI only ("Human players may never initiate a kudo or warning"), so there was no text and no exit option. The red cross (`CloseButton`) is inside `OverviewContainer`, which is hidden in a conversation.
+- **Why it stayed.** `dismiss_popup`, and so `settle_ui`, only reports a visible `DiplomacyActionView`. The clean-up ran after a command batch and in `end_turn`, so the screen stayed until the agent's first batch.
+- **The clean-up closes it.** One command batch closed the session and then the view, and the bulk-hide counter was back at 0.
+- **Not explained:** the human saw Gilgamesh's (P1's) portrait, while `ms_SelectedPlayerID` was 0 (Peter).
+
+**The fix.** `wait_for_turn` runs `clear_diplomacy` once the turn has started, before `settle_ui`. The screen can still show for a few seconds: the turn start is polled every 3 seconds, and the view is closed 2 seconds after its session.
+
+**Verified live** the same day at T53, in the middle of P1's turn: `DiplomacyManager.RequestSession(1, 0, "DIPLOMATIC_KUDO")` from InGame, with P1 local, gave the same empty "PETER SAYS:" screen, and `wait_for_turn` alone closed the session and the view, with the bulk-hide counter back at 0. Not yet seen: the fix on a kudo that the AI sends at a real turn change.
 
 ### City-states take player operations, not sessions
 

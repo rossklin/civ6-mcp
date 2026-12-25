@@ -261,26 +261,32 @@ async def congress_outcome_notes(gs: GameState) -> list[str]:
     return notes
 
 
-async def clear_diplomacy_after_batch(gs: GameState) -> None:
-    """Diplomacy housekeeping at the end of a command batch.
+async def clear_diplomacy(gs: GameState) -> None:
+    """Diplomacy housekeeping at the start of a turn (wait_for_turn) and at
+    the end of a command batch: the same clean-up as in end_turn.
 
-    A command can leave a diplomacy session open that nothing of ours
-    started: meeting a civilization opens a first-meeting session, and a
-    diplomatic action sent to that civ while it is open gets no answer
-    (live-verified, see docs/engine-and-project-notes.md). So the batch ends
-    with the same clean-up as end_turn.
+    Both can find a diplomacy session open that nothing of ours started
+    (live-verified, see docs/engine-and-project-notes.md):
 
-    Never raises: a failure is logged and the batch result stands.
+    - At the start of a turn, the seat's built-in AI may just have sent a
+      statement to another civ. The seat is local by then, so the leader
+      screen opens from the sender's side, with no text and no way to close
+      it by mouse.
+    - A command that meets a civilization opens a first-meeting session, and
+      a diplomatic action sent to that civ while it is open gets no answer.
+
+    Never raises: a failure is logged and the caller carries on.
     """
     try:
         await _auto_clear_diplomacy(gs)
     except Exception:
-        log.warning("Diplomacy auto-clear after a command batch failed", exc_info=True)
+        log.warning("Diplomacy auto-clear failed", exc_info=True)
 
 
 async def _auto_clear_diplomacy(gs: GameState) -> bool:
-    """Diplomacy housekeeping at every end_turn checkpoint and after every
-    command batch: reject pending deals, close open sessions.
+    """Diplomacy housekeeping at the start of a turn, after every command
+    batch and at every end_turn checkpoint: reject pending deals, close open
+    sessions.
 
     Built-in-AI proposals and deals toward a managed agent are rare (the
     agent is only a valid target while it holds the local-player slot) and
