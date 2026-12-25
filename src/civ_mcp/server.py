@@ -3099,40 +3099,27 @@ async def wait_for_turn(ctx: Context, timeout_seconds: float = 90.0) -> str:
     async def _wait_and_drain() -> str:
         seat.waiting_for_turn += 1
         try:
-            report = await handoff.wait_for_turn(
+            started, report = await handoff.wait_for_turn(
                 seat.game, seat, app.handoff_config, timeout
             )
+            if not started:
+                return report
             # The turn has started in GameCore. Close the popups of the
-            # rollover and let InGame catch up before the agent is told; what
-            # still differs is logged, and get_full_game_state checks again.
-            if report.startswith("Your turn"):
-                await settle_ui(seat.game.conn, seat.player_id)
+            # rollover and let InGame catch up before the agent is told. What
+            # still differs is logged and does not hold the agent back:
+            # get_full_game_state checks again and warns.
+            await settle_ui(seat.game.conn, seat.player_id)
         finally:
             seat.waiting_for_turn -= 1
-        # If the turn actually started (not a timeout), report diplo
-        # proposals this seat filed that the target has since answered.
-        # Accepted ones were already executed at accept time on the target's
-        # turn, so this only surfaces outcomes.
-        diplo_mb = app.diplo_mailbox
-        if diplo_mb.pending_count:
-            try:
-                own = await handoff.try_ownership(seat.game.conn)
-            except Exception:
-                own = None
-            if own is not None and own.local_player == seat.player_id:
-                drain = await _drain_diplo_proposals(diplo_mb, seat.player_id)
-                if drain:
-                    report = report + "\n\n=== DIPLOMACY RESOLVED ===\n" + "\n".join(
-                        drain
-                    )
-        # Trade proposals this seat sent that have been answered. Only when
-        # the turn really started, so a timeout does not use up the report.
-        if report.startswith("Your turn"):
-            deals = _drain_deal_answers(app.mailbox, seat.player_id)
-            if deals:
-                report = report + "\n\n=== TRADE PROPOSALS ANSWERED ===\n" + "\n".join(
-                    deals
-                )
+        # Proposals this seat sent that have been answered. Report-only: the
+        # accepted ones were executed when they were accepted. Each answer is
+        # reported once, so only a turn that has started may use it up.
+        diplo = await _drain_diplo_proposals(app.diplo_mailbox, seat.player_id)
+        if diplo:
+            report += "\n\n=== DIPLOMACY RESOLVED ===\n" + "\n".join(diplo)
+        deals = _drain_deal_answers(app.mailbox, seat.player_id)
+        if deals:
+            report += "\n\n=== TRADE PROPOSALS ANSWERED ===\n" + "\n".join(deals)
         return report
 
     return await _logged(

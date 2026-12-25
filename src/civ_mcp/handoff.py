@@ -888,9 +888,10 @@ async def wait_for_turn(
     cfg: HandoffConfig,
     timeout_seconds: float = 90.0,
     poll_interval: float = 3.0,
-) -> str:
-    """Block until ``seat`` holds the local-player slot with its turn active,
-    then return a status.
+) -> tuple[bool, str]:
+    """Block until ``seat`` holds the local-player slot with its turn active.
+
+    Returns whether the seat is on turn, and a status text for the agent.
 
     The slot alone is not enough: a seat still holds it between its end-turn
     request and the next player's turn start.
@@ -904,7 +905,7 @@ async def wait_for_turn(
     own = await try_ownership(gs.conn)
     while not own.on_turn(seat.player_id):
         if own.local_player is not None and not own.handler_installed:
-            return (
+            return False, (
                 "The turn-handoff hook is not installed, so the local-player "
                 "slot will never move to your civ. "
                 f"{describe_ownership(own, cfg, seat.player_id)}\n"
@@ -914,11 +915,11 @@ async def wait_for_turn(
             )
         if loop.time() >= deadline:
             if own.local_player is None:
-                return (
+                return False, (
                     "Cannot reach the game — the human may not have a save "
                     "loaded yet. Call wait_for_turn() again to keep waiting."
                 )
-            return (
+            return False, (
                 f"Not your turn yet. {describe_ownership(own, cfg, seat.player_id)}\n"
                 "Call wait_for_turn() again to keep waiting."
             )
@@ -932,7 +933,7 @@ async def wait_for_turn(
 
     # What changed during the round is reported by get_full_game_state (the
     # change tracker, see server.get_full_game_state), not here.
-    return (
+    return True, (
         f"Your turn — P{seat.player_id}, turn {own.turn}. "
         "Call get_full_game_state to orient: it begins with what changed "
         "since your last command, including the other players' turns."

@@ -537,21 +537,32 @@ class TestWaitForTurn:
 
     def test_returns_immediately_when_on_the_clock(self, monkeypatch):
         monkeypatch.setattr(handoff, "get_ownership", self._owner(1))
-        result = self._run(_fake_gs(), _fake_seat(1), timeout_seconds=1)
+        started, result = self._run(_fake_gs(), _fake_seat(1), timeout_seconds=1)
+        assert started is True
         assert "Your turn" in result
         assert "turn 9" in result
 
     def test_times_out_with_status_not_an_error(self, monkeypatch):
         monkeypatch.setattr(handoff, "get_ownership", self._owner(0))
-        result = self._run(
+        started, result = self._run(
             _fake_gs(), _fake_seat(1), timeout_seconds=0, poll_interval=0
         )
+        assert started is False
         assert "Not your turn yet" in result
         assert "human (P0)" in result
 
+    def test_an_unreachable_game_is_not_a_started_turn(self, monkeypatch):
+        monkeypatch.setattr(handoff, "get_ownership", self._owner(None, turn=None))
+        started, result = self._run(
+            _fake_gs(), _fake_seat(1), timeout_seconds=0, poll_interval=0
+        )
+        assert started is False
+        assert "Cannot reach the game" in result
+
     def test_reports_a_missing_hook_instead_of_waiting_forever(self, monkeypatch):
         monkeypatch.setattr(handoff, "get_ownership", self._owner(0, hook=False))
-        result = self._run(_fake_gs(), _fake_seat(1), timeout_seconds=30)
+        started, result = self._run(_fake_gs(), _fake_seat(1), timeout_seconds=30)
+        assert started is False
         assert "not installed" in result
         assert "server window" in result
 
@@ -559,7 +570,8 @@ class TestWaitForTurn:
         """wait_for_turn reads nothing itself: the change tracker reports the
         round on the seat's first get_full_game_state."""
         monkeypatch.setattr(handoff, "get_ownership", self._owner(1, turn=10))
-        result = self._run(_fake_gs(), _fake_seat(1), timeout_seconds=1)
+        started, result = self._run(_fake_gs(), _fake_seat(1), timeout_seconds=1)
+        assert started is True
         assert "Your turn" in result
         assert "get_full_game_state" in result
         assert "what changed" in result
@@ -572,9 +584,10 @@ class TestWaitForTurn:
             return TurnOwnership(turn=9, local_player=local, handler_installed=True)
 
         monkeypatch.setattr(handoff, "get_ownership", fake_ownership)
-        result = self._run(
+        started, result = self._run(
             _fake_gs(), _fake_seat(1), timeout_seconds=30, poll_interval=0
         )
+        assert started is True
         assert "Your turn" in result
         assert owners == []
 
@@ -595,9 +608,10 @@ class TestWaitForTurn:
             )
 
         monkeypatch.setattr(handoff, "get_ownership", fake_ownership)
-        result = self._run(
+        started, result = self._run(
             _fake_gs(), _fake_seat(1), timeout_seconds=30, poll_interval=0
         )
+        assert started is True
         assert "Your turn" in result
         assert states == []
 
@@ -611,9 +625,10 @@ class TestWaitForTurn:
             )
 
         monkeypatch.setattr(handoff, "get_ownership", fake_ownership)
-        result = self._run(
+        started, result = self._run(
             _fake_gs(), _fake_seat(1), timeout_seconds=0, poll_interval=0
         )
+        assert started is False
         assert "Not your turn yet" in result
         assert "turn has ended" in result
 

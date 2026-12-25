@@ -1281,34 +1281,64 @@ class TestAgentToHumanValidityGate:
 
 
 # ---------------------------------------------------------------------------
-# wait_for_turn — the UI has caught up before the agent is told
+# wait_for_turn — what happens once the turn has started, and only then
 # ---------------------------------------------------------------------------
 
 
-class TestWaitForTurnSettlesTheUi:
-    def _run(self, monkeypatch, answer):
+class TestWaitForTurnOnTurnStart:
+    """P1 has sent one diplomatic and one trade proposal, both declined."""
+
+    def _run(self, monkeypatch, started, differences=()):
         ctx, app = _make_ctx()
+        app.mailbox = server.DealMailbox()
+        app.mailbox.reject(
+            app.mailbox.propose(server.PendingProposal(from_player=1, to_player=0))
+        )
+        app.diplo_mailbox.reject(app.diplo_mailbox.propose(PendingDiploProposal(
+            from_player=1, to_player=0, action_name="DECLARE_FRIENDSHIP"
+        )))
         settled: list[int] = []
 
         async def fake_wait(gs, seat, cfg, timeout):
-            return answer
+            return started, "STATUS"
 
         async def fake_settle(conn, player_id):
             settled.append(player_id)
-            return []
+            return list(differences)
 
         monkeypatch.setattr(server, "_logged", _passthrough_logged)
-        monkeypatch.setattr(server, "_drain_deal_answers", lambda mb, pid: [])
         monkeypatch.setattr(handoff, "wait_for_turn", fake_wait)
         monkeypatch.setattr(server, "settle_ui", fake_settle)
-        assert asyncio.run(server.wait_for_turn(ctx)) == answer
-        return settled
+        result = asyncio.run(server.wait_for_turn(ctx))
+        seat = app.seats.resolve(seats_mod.get_seat_token())
+        assert seat.waiting_for_turn == 0
+        return result, app, settled
 
-    def test_settles_when_the_turn_has_started(self, monkeypatch):
-        assert self._run(monkeypatch, "Your turn — P1, turn 9.") == [1]
+    def test_started_settles_the_ui_and_reports_the_answers(self, monkeypatch):
+        result, app, settled = self._run(monkeypatch, started=True)
+        assert settled == [1]
+        assert result.startswith("STATUS\n\n=== DIPLOMACY RESOLVED ===\n")
+        assert "rejected your DECLARE_FRIENDSHIP proposal" in result
+        assert "=== TRADE PROPOSALS ANSWERED ===\nP0 declined" in result
+        # Reported once.
+        assert app.diplo_mailbox.get_drainable_by(1) == []
+        assert app.mailbox.drain_answered(1) == []
 
-    def test_leaves_the_ui_alone_on_a_timeout(self, monkeypatch):
-        assert self._run(monkeypatch, "Not your turn yet.") == []
+    def test_a_timeout_keeps_the_answers_for_later(self, monkeypatch):
+        result, app, settled = self._run(monkeypatch, started=False)
+        assert result == "STATUS"
+        assert settled == []
+        assert len(app.diplo_mailbox.get_drainable_by(1)) == 1
+        assert len(app.mailbox.drain_answered(1)) == 1
+
+    def test_a_ui_that_stays_behind_does_not_hold_the_turn_back(self, monkeypatch):
+        result, _, _ = self._run(
+            monkeypatch, started=True,
+            differences=["gold: 1 in the interface, 2 in the game"],
+        )
+        assert result.startswith("STATUS")
+        assert "=== DIPLOMACY RESOLVED ===" in result
+        assert "=== TRADE PROPOSALS ANSWERED ===" in result
 
 
 # ---------------------------------------------------------------------------
