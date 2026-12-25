@@ -63,6 +63,11 @@ _MOVE_MAX_POLLS = 12
 
 _MAP_TACK_SETTLE_SECONDS = 0.5
 _MAP_TACK_SET_ATTEMPTS = 3
+# Reading a city's yield focus back after set_city_focus requested it.
+_FOCUS_READ_SECONDS = 0.25
+_FOCUS_READ_ATTEMPTS = 8
+# What a yield can be set to in set_city_focus.
+_FOCUS_STATES = ("focused", "normal", "ignored")
 
 # Response-able diplo actions toward built-in AIs: how Python waits for the
 # engine's answer after the session opens (GameState._await_diplo_ai_answer).
@@ -2022,10 +2027,62 @@ class GameState:
     # City yield focus (InGame context)
     # ------------------------------------------------------------------
 
-    async def set_city_focus(self, city_id: int, focus: str) -> str:
-        lua = lq.build_set_yield_focus(city_id, focus)
-        lines = await self.conn.execute_write(lua)
-        return _action_result(lines)
+    async def set_city_focus(self, city_id: int, yields: dict[str, str]) -> str:
+        """Set the city's whole yield focus, yield to focused/normal/ignored.
+
+        A yield that is not listed becomes normal. The game applies the
+        request on a later frame, so the city is read back until its focus is
+        the requested one and two reads in a row agree, in case the citizens
+        move after the focus changes. The result has the city's yields before
+        and after, its growth and the tiles it works now.
+        """
+        states: dict[str, str] = {}
+        for name, state in yields.items():
+            yield_type = f"YIELD_{name.upper().removeprefix('YIELD_')}"
+            if yield_type in states:
+                return f"Error: DUPLICATE_YIELD|{yield_type} is listed twice"
+            if not isinstance(state, str) or state.lower() not in _FOCUS_STATES:
+                return (
+                    f"Error: INVALID_STATE|{name}: {state!r}, expected one of "
+                    + ", ".join(_FOCUS_STATES)
+                )
+            states[yield_type] = state.lower()
+        wanted = {y: s for y, s in states.items() if s != "normal"}
+
+        # Normal yields are sent as well, so that a misspelled one is refused.
+        before = await self.conn.execute_write(
+            lq.build_city_yield_focus(city_id, states)
+        )
+        if any(line.startswith("ERR:") for line in before):
+            return _action_result(before)
+
+        lines: list[str] = []
+        settled = False
+        for _ in range(_FOCUS_READ_ATTEMPTS):
+            await asyncio.sleep(_FOCUS_READ_SECONDS)
+            previous = lines
+            lines = await self.conn.execute_write(lq.build_city_yield_focus(city_id))
+            if _parse_city_focus(lines) == wanted and lines == previous:
+                settled = True
+                break
+        if _parse_city_focus(lines) != wanted:
+            log.warning(
+                "city %s: focus %r was requested but reads %r", city_id, wanted, lines
+            )
+            return (
+                f"Error: FOCUS_NOT_APPLIED|requested {_describe_city_focus(wanted)}, "
+                f"but the city's focus (FOCUS|focused|ignored) reads {lines}"
+            )
+        report = _city_yield_report(before, lines)
+        if not settled:
+            report.append(
+                "WARNING: the city was still changing at the last read, so its "
+                "yields and tiles may not be final."
+            )
+        for text in report:
+            if text.startswith("WARNING"):
+                log.warning("set_city_focus, city %s: %s", city_id, text)
+        return "\n".join([f"FOCUS_SET|{_describe_city_focus(wanted)}", *report])
 
     # ------------------------------------------------------------------
     # Turn management
@@ -2207,6 +2264,50 @@ def _action_result(lines: list[str]) -> str:
             return f"Error: {line[4:]}"
     # No OK/ERR found — return all lines for debugging
     return "\n".join(lines)
+
+
+def _parse_city_focus(lines: list[str]) -> dict[str, str] | None:
+    """The focus in a ``FOCUS|<favored>|<ignored>`` line, yield type to
+    "focused" or "ignored"; None when there is no such line."""
+    for line in lines:
+        parts = line.split("|")
+        if parts[0] == "FOCUS" and len(parts) == 3:
+            focus = {y: "focused" for y in parts[1].split(",") if y}
+            focus.update({y: "ignored" for y in parts[2].split(",") if y})
+            return focus
+    return None
+
+
+def _describe_city_focus(focus: dict[str, str]) -> str:
+    """``FOOD focused, GOLD ignored``, or ``all yields normal``."""
+    return (
+        ", ".join(f"{y.removeprefix('YIELD_')} {state}" for y, state in focus.items())
+        or "all yields normal"
+    )
+
+
+def _city_yield_report(before: list[str], after: list[str]) -> list[str]:
+    """The lines on a city's yields, growth and worked tiles for the reader.
+
+    Both arguments are replies of ``build_city_yield_focus``. A yield that
+    differs between them is shown as ``Food 20.0 -> 16.0``.
+    """
+
+    def yields(lines: list[str]) -> dict[str, str]:
+        for line in lines:
+            if line.startswith("YIELDS|"):
+                return dict(part.split(" ", 1) for part in line.split("|")[1:])
+        return {}
+
+    old = yields(before)
+    shown = [
+        f"{name} {value}"
+        if old.get(name, value) == value
+        else f"{name} {old[name]} -> {value}"
+        for name, value in yields(after).items()
+    ]
+    report = [f"Yields: {', '.join(shown)}"] if shown else []
+    return report + [line[4:] for line in after if line.startswith("TXT|")]
 
 
 def _extract_captured_type(result: str) -> str:

@@ -1190,9 +1190,34 @@ Live-verified at T67 on 2026-12-25 (Cree, six cities), through `get_full_game_st
 
 - The citizens found equalled the population in all six cities (2 to 7), and every listed tile belonged to the city that listed it.
 - The one specialist the project owner had assigned was listed as `27,23 (1 specialist in DISTRICT_CAMPUS)`, on the city's Campus.
-- Not yet seen: the line changing after citizens are reassigned, two or more specialists in a district, and a citizen without a tile. The tiles were not compared one by one with the game's citizen view.
+- The line follows a reassignment (T68, see "City yield focus"), including a specialist that was added and removed again.
+- Not yet seen: two or more specialists in a district, and a citizen without a tile. The tiles were not compared one by one with the game's citizen view.
 
-`set_city_focus` could not be used to test a reassignment: it answered `FOCUS_SET` for four cities, but the game's UI showed no focus on any city and no worked tile changed. The command does not read the focus back. The cause is not known.
+### City yield focus
+
+Read from the game's `CityPanel.lua` (`SetYieldFocus`, `SetYieldIgnore`) on 2026-12-25. Used by `city_focus.lua` (`set_city_focus`) and, through the shared `city_citizens.lua`, by the "Citizen focus" line of each city in `cities.lua`.
+
+- **`CityCommandTypes.SET_FOCUS` takes three parameters and is not a toggle.** `PARAM_YIELD_TYPE` is the yield's index, `PARAM_FLAGS` picks the list (0 favored, 1 ignored) and `PARAM_DATA0` puts the yield on that list (1) or takes it off (0).
+- **What went wrong before.** The command sent flags 1 for a favored yield and no `PARAM_DATA0`. At T67 it answered `FOCUS_SET` for four cities, while the game's UI showed no focus on any of them and no worked tile changed.
+- **The focus is read back** with `city:GetCitizens():IsFavoredYield(index)` and `IsDisfavoredYield(index)` on later round-trips, and the command answers `FOCUS_NOT_APPLIED` when it never becomes the requested one.
+- **The command sets the whole focus.** Its `yields` param gives any yields the state focused, normal or ignored, and a yield that is not listed becomes normal. The panel handles each yield on its own, so several can be focused or ignored at once.
+- **The result shows what the focus did**: the city's yields before and after, its growth and the tiles it works, from the same functions as the city list (`city_citizens.lua`). The command reads the city until two reads in a row agree, because the citizens might move later than the focus shows. Live-verified at T70 on 2026-12-25: four commands in one batch, two of them on the same city, reported their yields, growth and tiles without a warning, and a `get_full_game_state` afterwards had the same values for all three cities. Whether the citizens ever move later than the focus was not measured. Not yet seen: a city still changing after the last read, and one that cannot be read.
+
+Live-verified at T68 on 2026-12-25 (Cree, six cities), through `execute_commands` and `get_full_game_state`, with an earlier form of the command that set a single favored yield:
+
+- **Citizens are reassigned at once**, in the same turn. Food moved a city from two mines to two tiles with 3 food (food 15 to 19, production 25.2 to 16.8), science put a specialist in a Campus, and production took two farmland tiles off for hills. The city yields changed with the tiles. The three cities without a focus did not change.
+- **Switching** from food to production, and **clearing**, worked. Both cleared cities went back to exactly the tiles they worked before.
+- An unknown yield was refused with `YIELD_NOT_FOUND`.
+
+Live-verified at T69 the same day (same game), with the `yields` param:
+
+- **Several at once.** Food and production focused with gold ignored, science focused with food ignored, and food and gold focused with production ignored were each applied and shown in the city's "Citizen focus" line, e.g. `FOOD,PRODUCTION (ignoring GOLD)`.
+- **A focus can leave the tiles as they are.** The city on food and production did not change; it already worked its best tiles for the two together.
+- **Straight from focused to ignored and back** (food and gold swapped) worked in one command, and `{}` cleared both focused and ignored yields. The two cleared cities went back to the tiles they worked before.
+- **A focus outweighs normal yields heavily.** With gold focused, food ignored and production normal, a city left an iron mine (4 production) for coast tiles with 1 gold: gold 7.8 to 15.6, production 20.8 to 9.1.
+- **No city starved, but one stagnated.** The food surplus stayed at 0 or more in every case seen on both turns. It was exactly 0 for the city that focused science and ignored food.
+- **Refusals** that sent nothing: an unknown state, a yield listed twice, an unknown yield next to a valid one, and the former `focus` param.
+- Not yet seen: `FOCUS_NOT_APPLIED`.
 
 ### Faith purchase costs
 

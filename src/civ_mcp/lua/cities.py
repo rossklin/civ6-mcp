@@ -15,6 +15,7 @@ from civ_mcp.lua._helpers import (
     _lua_get_city,
     load_lua_template,
     lua_attack_rules,
+    lua_city_citizens,
     lua_production_check,
     lua_quote,
     lua_string_set,
@@ -27,9 +28,9 @@ def build_cities_query(only_city_ids: list[int] | None = None) -> str:
     """InGame context: the Cities section of the full game state, as text.
 
     The Lua lives in ``cities.lua`` and prints the section directly: per
-    city a summary line, its buildings, the tiles its citizens work, the
-    tiles it can buy and its production options, then the distances between
-    cities.
+    city a summary line, its buildings, its yield focus, the tiles its
+    citizens work, the tiles it can buy and its production options, then the
+    distances between cities.
 
     ``only_city_ids`` limits the description to those cities (used to
     describe a city that was just founded); None describes all of them. With
@@ -43,6 +44,7 @@ def build_cities_query(only_city_ids: list[int] | None = None) -> str:
     return (
         load_lua_template("cities.lua")
         .replace("__LUA_PRODUCTION_CHECK__", lua_production_check())
+        .replace("__LUA_CITY_CITIZENS__", lua_city_citizens())
         .replace("__ONLY_CITY_IDS__", id_filter)
         .replace("__MCP_SENTINEL_TAG__", SENTINEL)
     )
@@ -268,81 +270,29 @@ print("{SENTINEL}")
 """
 
 
-def build_city_yield_focus_query(city_id: int) -> str:
-    """Get current yield focus settings for a city (InGame context)."""
-    return f"""
-{_lua_get_city(city_id)}
-local citz = pCity:GetCitizens()
-local yields = {{"YIELD_FOOD", "YIELD_PRODUCTION", "YIELD_GOLD", "YIELD_SCIENCE", "YIELD_CULTURE", "YIELD_FAITH"}}
-for _, yName in ipairs(yields) do
-    local yRow = GameInfo.Yields[yName]
-    if yRow then
-        local favored = citz:IsFavoredYield(yRow.Index)
-        local disfavored = citz:IsDisfavoredYield(yRow.Index)
-        local status = "neutral"
-        if favored then status = "favored" elseif disfavored then status = "disfavored" end
-        print("FOCUS|" .. yName .. "|" .. status)
-    end
-end
-print("{SENTINEL}")
-"""
+def build_city_yield_focus(city_id: int, wanted: dict[str, str] | None = None) -> str:
+    """InGame context: read a city's yield focus, or request a new one.
 
+    ``wanted`` is the whole focus, yield type to "focused" or "ignored"; a
+    yield that is not in it becomes normal. None only reads. A request takes
+    effect later, so its reply describes the city before it; read the city
+    again to see the result.
 
-def build_set_yield_focus(city_id: int, yield_type: str) -> str:
-    """Set or clear a yield focus for a city (InGame context).
-
-    Uses CityManager.RequestCommand with CityCommandTypes.SET_FOCUS.
-    yield_type="DEFAULT" clears all focus. Otherwise sets the given yield as favored.
-    PARAM_FLAGS: 1 = toggle favored, 0 = toggle disfavored.
+    Prints an ``ERR:`` line, or the focus, the yields and lines about growth
+    and worked tiles, in the format documented in ``city_focus.lua``.
     """
-    if yield_type.upper() == "DEFAULT":
-        # Clear all focus by toggling off any currently favored/disfavored yields
-        return f"""
-{_lua_get_city(city_id)}
-local citz = pCity:GetCitizens()
-local cleared = false
-for yRow in GameInfo.Yields() do
-    if citz:IsFavoredYield(yRow.Index) then
-        local tp = {{}}
-        tp[CityCommandTypes.PARAM_YIELD_TYPE] = yRow.Index
-        tp[CityCommandTypes.PARAM_FLAGS] = 1
-        CityManager.RequestCommand(pCity, CityCommandTypes.SET_FOCUS, tp)
-        cleared = true
-    end
-    if citz:IsDisfavoredYield(yRow.Index) then
-        local tp = {{}}
-        tp[CityCommandTypes.PARAM_YIELD_TYPE] = yRow.Index
-        tp[CityCommandTypes.PARAM_FLAGS] = 0
-        CityManager.RequestCommand(pCity, CityCommandTypes.SET_FOCUS, tp)
-        cleared = true
-    end
-end
-if cleared then print("OK:FOCUS_CLEARED|All yield focus cleared")
-else print("OK:FOCUS_CLEARED|No focus was set") end
-print("{SENTINEL}")
-"""
-    yield_name = yield_type.upper()
-    if not yield_name.startswith("YIELD_"):
-        yield_name = f"YIELD_{yield_name}"
-    return f"""
-{_lua_get_city(city_id)}
-local yRow = GameInfo.Yields["{yield_name}"]
-if yRow == nil then {_bail(f"ERR:YIELD_NOT_FOUND|{yield_name}")} end
-local citz = pCity:GetCitizens()
--- Clear existing favored focus first
-for yr in GameInfo.Yields() do
-    if citz:IsFavoredYield(yr.Index) then
-        local tp = {{}}
-        tp[CityCommandTypes.PARAM_YIELD_TYPE] = yr.Index
-        tp[CityCommandTypes.PARAM_FLAGS] = 1
-        CityManager.RequestCommand(pCity, CityCommandTypes.SET_FOCUS, tp)
-    end
-end
--- Set new focus
-local tParams = {{}}
-tParams[CityCommandTypes.PARAM_YIELD_TYPE] = yRow.Index
-tParams[CityCommandTypes.PARAM_FLAGS] = 1
-CityManager.RequestCommand(pCity, CityCommandTypes.SET_FOCUS, tParams)
-print("OK:FOCUS_SET|{yield_name}|favored")
-print("{SENTINEL}")
-"""
+    if wanted is None:
+        table = "nil"
+    else:
+        table = (
+            "{"
+            + ", ".join(f"[{lua_quote(y)}] = {lua_quote(s)}" for y, s in wanted.items())
+            + "}"
+        )
+    return (
+        load_lua_template("city_focus.lua")
+        .replace("__LUA_CITY_CITIZENS__", lua_city_citizens())
+        .replace("__CITY_ID__", str(int(city_id)))
+        .replace("__WANTED__", table)
+        .replace("__MCP_SENTINEL_TAG__", SENTINEL)
+    )

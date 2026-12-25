@@ -316,6 +316,18 @@ def lua_production_check() -> str:
     return lua_game_text() + "\n" + load_lua_template("production_check.lua")
 
 
+def lua_city_citizens() -> str:
+    """Lua snippet: what a city's citizens do and what comes of it.
+
+    ``city_citizens.lua`` defines ``mcpCityFocus``, ``mcpCityYields``,
+    ``mcpCityGrowth`` and ``mcpWorkedTiles``. Builders substitute it for a
+    template's ``__LUA_CITY_CITIZENS__`` line, so the city list
+    (``cities.lua``) and ``set_city_focus`` (``city_focus.lua``) report a
+    city the same way.
+    """
+    return load_lua_template("city_citizens.lua")
+
+
 #: The kinds of notification the server sends the human, by the prefix of
 #: their hidden marker: (notification type, icon name). Each kind has a type
 #: of its own, because the notification panel stacks by type and shows one

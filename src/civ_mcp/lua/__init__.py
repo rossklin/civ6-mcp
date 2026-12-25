@@ -25,12 +25,11 @@ from civ_mcp.lua.espionage import (  # noqa: F401
 )
 from civ_mcp.lua.cities import (  # noqa: F401
     build_city_attack,
-    build_city_yield_focus_query,
+    build_city_yield_focus,
     build_produce_item,
     build_cities_query,
     build_purchase_item,
     build_resolve_city_capture,
-    build_set_yield_focus,
     build_verify_production,
 )
 from civ_mcp.lua.district_strikes import (  # noqa: F401

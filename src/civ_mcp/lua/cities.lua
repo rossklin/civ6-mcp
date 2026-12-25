@@ -1,8 +1,10 @@
 -- Full narrated per-city report (production options, defense, buildings,
 -- distance matrix). __MCP_SENTINEL_TAG__ is replaced with the response
--- sentinel (see _helpers.SENTINEL). The next line is replaced with the shared
--- production start check (production_check.lua).
+-- sentinel (see _helpers.SENTINEL). The next two lines are replaced with the
+-- shared production start check (production_check.lua) and the shared reads of
+-- focus, worked tiles, yields and growth (city_citizens.lua).
 __LUA_PRODUCTION_CHECK__
+__LUA_CITY_CITIZENS__
 
 local function CityProductionOptions(cityId)
     -- Section headings in display order, each with its column header.
@@ -337,43 +339,18 @@ local function purchasableTilesLine(c)
     if not ok then return "WARNING: the purchasable tiles could not be read: " .. tostring(res) end
     return "Purchasable tiles, x,y (gold cost): " .. res
 end
--- The tiles the city's citizens work, nearest the city center first, as one
--- line. plot:GetWorkerCount() is what the game's plot tooltip shows as
--- citizens working a tile (PlotToolTip.lua); on a district tile it is the
--- number of specialists. The city center is left out: it is always worked
--- and takes no citizen. The heading compares the citizens found with the
--- population, so citizens without a tile show up as a difference.
 local function workedTilesLine(c)
-    local ok, res = pcall(function()
-        local cx, cy = c:GetX(), c:GetY()
-        local tiles = {}
-        local working = 0
-        for _, plotId in ipairs(Map.GetCityPlots():GetPurchasedPlots(c)) do
-            local plot = Map.GetPlotByIndex(plotId)
-            local x, y = plot:GetX(), plot:GetY()
-            local n = plot:GetWorkerCount()
-            if n > 0 and not (x == cx and y == cy) then
-                working = working + n
-                local text = x .. "," .. y
-                local dIdx = plot:GetDistrictType()
-                local dInfo = dIdx >= 0 and GameInfo.Districts[dIdx]
-                if dInfo then
-                    text = text .. " (" .. n .. " specialist" .. (n > 1 and "s" or "") .. " in " .. dInfo.DistrictType .. ")"
-                end
-                tiles[#tiles + 1] = {id = plotId, dist = Map.GetPlotDistance(cx, cy, x, y), text = text}
-            end
-        end
-        table.sort(tiles, function(a, b)
-            if a.dist ~= b.dist then return a.dist < b.dist end
-            return a.id < b.id
-        end)
-        local shown = {}
-        for i, t in ipairs(tiles) do shown[i] = t.text end
-        return "Tiles worked by citizens, x,y (" .. working .. " of " .. c:GetPopulation() .. " citizens, city center not listed): "
-            .. (#shown > 0 and table.concat(shown, ", ") or "none")
-    end)
+    local ok, res = pcall(mcpWorkedTiles, c)
     if not ok then return "WARNING: the worked tiles could not be read: " .. tostring(res) end
     return res
+end
+-- The city's yield focus as one line, with the names set_city_focus takes.
+local function focusLine(c)
+    local ok, favored, ignored = pcall(mcpCityFocus, c)
+    if not ok then return "WARNING: the citizen focus could not be read: " .. tostring(favored) end
+    local line = "Citizen focus: " .. (favored ~= "" and favored or "none")
+    if ignored ~= "" then line = line .. " (ignoring " .. ignored .. ")" end
+    return (line:gsub("YIELD_", ""))
 end
 local function describeCity(c, nm)
     local bq = c:GetBuildQueue()
@@ -466,25 +443,8 @@ local function describeCity(c, nm)
     end
 
     local baseInfo = string.format("%s (pop %d) at (%d,%d)", nm, c:GetPopulation(), c:GetX(), c:GetY())
-    local yields = string.format("Food %.1f Prod  %.1f Gold %.1f Sci %.1f Cul %.1f Faith %.1f", c:GetYield(0), c:GetYield(1), c:GetYield(2), c:GetYield(3), c:GetYield(4), c:GetYield(5))
-    -- Growth status as the game's city panel derives it (CitySupport.lua):
-    -- GetTurnsUntilGrowth() and GetTurnsUntilStarvation() each return -1
-    -- when they do not apply, and both can be -1 at once (stagnant). The
-    -- food surplus is the raw value; the housing multiplier scales it and
-    -- can zero the growth of a city with a positive surplus.
-    local turnsGrow = g:GetTurnsUntilGrowth()
-    local turnsStarve = g:GetTurnsUntilStarvation()
-    local growthStatus
-    if c:IsOccupied() then
-        growthStatus = "no growth (occupied)"
-    elseif turnsGrow ~= -1 then
-        growthStatus = string.format("%d turns to grow", turnsGrow)
-    elseif turnsStarve ~= -1 then
-        growthStatus = string.format("STARVING, loses pop in %d turns", turnsStarve)
-    else
-        growthStatus = "no growth (stagnant)"
-    end
-    local growth = string.format("Housing %.1f Amenities %.0f (needs %.0f, net %+.0f) | Growth: %+.1f food/t (housing multiplier x%.2f), %s", g:GetHousing(), amHave, amNeed, amHave - amNeed, g:GetFoodSurplus(), g:GetHousingGrowthModifier(), growthStatus)
+    local yields = table.concat(mcpCityYields(c), " ")
+    local growth = string.format("Housing %.1f Amenities %.0f (needs %.0f, net %+.0f) | %s", g:GetHousing(), amHave, amNeed, amHave - amNeed, mcpCityGrowth(c))
     local producingStr = string.format("building: %s (%d turns left)", producing, turnsLeft)
     local defense = string.format("HP:%d/%d Wall:%d/%d Def:%d Gar:%s", garHP, garMax, wallHP, wallMax, defStr, garrisonUnit)
     local loyalty = string.format("Loyalty:%.1f/%.1f (%+.1f/turn)", loy, loyMax, loyPT)
@@ -496,6 +456,7 @@ local function describeCity(c, nm)
     if #allBuildings > 0 then
         print("Buildings:" .. table.concat(allBuildings, ","))
     end
+    print(focusLine(c))
     print(workedTilesLine(c))
     print(purchasableTilesLine(c))
     print("Production options for city " .. nm .. " (" .. c:GetID() .. ")")
