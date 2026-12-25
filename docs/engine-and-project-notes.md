@@ -51,7 +51,7 @@ It is not deterministic per conversion. A single line `+75% Science in cities wi
 
 A line that fails to format is dropped from `Lua.log` without an error, so a missing line there does not mean the script did not print it.
 
-The fix is in `connection.py`. `LUA_PRINT_PREFIX` is put in front of every script sent through `GameConnection`. It shadows `print` with a local wrapper that doubles each `%`, and `_parse_output` collapses `%%` back to `%` in every received line. What follows from that:
+The fix is in `connection.py`. `lua_print_prefix` is put in front of every script sent through `GameConnection`. It shadows `print` with a local wrapper that doubles each `%`, and `_parse_output` collapses `%%` back to `%` in every line that wrapper printed. The same wrapper adds the command's id (see "Every print carries a command id" under "FireTuner connection"). What follows from that:
 
 - Verified live on the same save after the fix: `get_full_game_state` returned the Policies section with the Dark Age cards (`+75% Science` with a single `%`), and `Lua.log` showed the governors, policies and diplomacy text with single `%` signs. Before the fix those multi-line prints were missing from the log altogether.
 - `Lua.log` cuts a long `print` off after roughly 2 KB (the Policies text ended mid-word at "coast"). The tuner output is complete.
@@ -999,13 +999,34 @@ Not yet verified: what a winning vote cast by the built-in AI costs a managed ci
 
 ## FireTuner connection
 
-### Unsolicited prints can arrive mid-command
+### Every print carries a command id
 
-The tuner socket carries command responses and unsolicited Lua `print()` output on one stream. A shim print (`MCPDEAL`, `MCPDIPLO` and so on) that arrives between a command being sent and its sentinel used to be appended to that command's result and never parsed, so the event was lost.
+The tuner socket carries every Lua `print()` in the game on one stream: the output of our commands, of our listeners, and of the game's own UI and mods. Two bugs came from reading everything up to the sentinel as the command's output:
 
-Seen live on 2026-08-21: the human's first "Declare friendship" click closed the leader screen, but the mailbox never received the proposal. The notify loops poll every 5 s, which makes the mid-command window likely on any UI click.
+- **A lost event** (seen live 2026-08-21). The human's first "Declare friendship" click closed the leader screen, but the mailbox never received the proposal: the shim's print had been appended to the result of a command that was running. The notify loops poll every 5 s, which makes that likely on any UI click.
+- **A leak** (T65, found 2026-12-25). An agent's `get_dedications` began with `Updated route Västerås-Stockholm with turns remaining -1` and other civs' routes. The Better Trade Screen mod (workshop id 873246701, `TradeSupport.lua`) prints these from the `TradeOverview` context when the local player's turn is activated. It keeps one list of the "local player's" routes, so with the handoff the list appears to collect the routes of several civs. Any command running at that moment could get the lines.
 
-`GameConnection._dispatch_unsolicited()` in `connection.py` now routes messages from the main read loop as well as the pre-send and post-sentinel drains. A new shim that prints event lines needs no extra plumbing. Regression tests are in `tests/test_connection_unsolicited.py`. Still, never assume a print reached Python just because the Lua side ran.
+`lua_print_prefix` in `connection.py` therefore puts `@mcp:<id>@` in front of every line a script prints, with a new id for each command sent. What follows from that:
+
+- **The result of a command is the lines with its own id**, sentinel included. Late output of a command that timed out cannot end or fill the next one.
+- **A listener keeps the id of the command that installed it**, because the wrapper is a local of that script. Its prints are never part of a result; they are only read as events (`MCPDEAL`, `MCPDIPLO`, `MCP_TRACE` and so on). A new shim that prints event lines needs no extra plumbing.
+- **A script that calls a function an earlier command installed does not get that function's prints in its result.** Return a value instead. No server code depended on it when this was added.
+- **A print without an id is neither output nor an event.** It is logged at debug level, and in a warning when the command it arrived under got no sentinel.
+- **Ids start with a random part per server process**, since listeners outlive a server restart.
+- **`ERR:` messages have no id.** They are not prints, and fail whichever command is running. Whether an error in a mod's code can arrive that way is not known.
+- The ids also show in `Lua.log`.
+
+Regression tests are in `tests/test_connection_unsolicited.py`. Still, never assume a print reached Python just because the Lua side ran.
+
+Live-verified at T65 to T66 on 2026-12-25 (America P3 managed, Sweden P0 human), with the Better Trade Screen mod enabled:
+
+- **A mod's prints in the middle of a command.** A `run_lua` script in InGame printed `before`, fired `LuaEvents.BTS_SettingsUpdate()`, which makes the mod print, and printed `after`. `Lua.log` has the mod's three lines between ours; the result was `before` and `after` only.
+- **A turn start.** The mod printed its `Updated route` line as P3's turn began, and `get_dedications`, called right after `wait_for_turn`, was clean. The line came before that command was sent, so this alone does not test the filter.
+- **A listener's event.** A chat message typed by the human was printed by the chat shim with the id of the command that had installed it (302, while the server was at 317), and reached the message mailbox for P3.
+
+- **A deal and the main tools** (T66, Cree P2). A four-item deal the human proposed on the native trade screen reached P2's deal mailbox complete, and accepting it moved the goods. `get_full_game_state` had every section and no ids or foreign lines, and two `execute_commands` batches (research, civic, production, moves, map tacks, a message, a melee attack, a fortify) reported as before.
+
+Not yet seen live: a diplomacy event (friendship, delegation, embassy) since this change, late output of a command that timed out, and the warning for a command without a sentinel.
 
 ### Drain timeouts set the cost of every round trip
 

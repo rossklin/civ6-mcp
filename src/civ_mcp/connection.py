@@ -4,16 +4,20 @@ Wraps tuner_client.py into a stateful connection manager with:
 - Lua state index discovery (GameCore_Tuner, InGame)
 - asyncio lock for serializing commands
 - Sentinel-based multi-line response collection
-- Output prefix parsing (O\x00<context>: <value>)
+- Output parsing (O\x00<context>: @mcp:<command id>@<value>)
 - Reconnection on connection loss
 """
 
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
 import os
+import re
+import secrets
 import time
+from typing import NamedTuple
 
 from civ_mcp import tuner_client
 from civ_mcp.lua._helpers import SENTINEL
@@ -52,23 +56,50 @@ _PROMOTE_LUA_TIMING = bool(os.environ.get("CIV_MCP_PROFILE"))
 # then dereferences garbage and crashes the game with an access violation
 # (see "print() formats its text" in docs/engine-and-project-notes.md).
 #
-# Every script we send therefore starts with this prefix, which shadows
-# print with a wrapper that doubles each "%". It is a local of the chunk, so
-# functions the script defines (event listeners that run later) keep using
-# it. It stays on the script's first line so that line numbers in Lua error
-# messages do not shift. The text sent back over the tuner is not formatted,
-# so the doubled "%%" arrives as written and _parse_output collapses it.
-LUA_PRINT_PREFIX = (
-    "local print = (function(p) return function(...) "
-    "local a = {...} local n = select('#', ...) "
-    "for i = 1, n do a[i] = (tostring(a[i]):gsub('%%', '%%%%')) end "
-    "return p(unpack(a, 1, n)) end end)(print); "
-)
+# Every script we send therefore starts with a prefix that shadows print with
+# a wrapper that doubles each "%". It is a local of the chunk, so functions
+# the script defines (event listeners that run later) keep using it. It stays
+# on the script's first line so that line numbers in Lua error messages do
+# not shift. The text sent back over the tuner is not formatted, so the
+# doubled "%%" arrives as written and _parse_output collapses it.
+#
+# The wrapper also puts the command's id in front of the text. The socket
+# carries every print in the game, those of the game's UI and of mods
+# included, and the id is what tells a command's own output from the rest
+# (see "Every print carries a command id" in the engine notes).
+def lua_print_prefix(command_id: str) -> str:
+    """The Lua put in front of a script to escape and tag what it prints."""
+    return (
+        "local print = (function(p) return function(...) "
+        "local a = {...} local n = select('#', ...) "
+        "for i = 1, n do a[i] = (tostring(a[i]):gsub('%%', '%%%%')) end "
+        f"a[1] = '@mcp:{command_id}@' .. (a[1] or '') "
+        "return p(unpack(a, 1, math.max(n, 1))) end end)(print); "
+    )
 
 
-def unescape_print_text(text: str) -> str:
-    """Undo the "%" doubling of LUA_PRINT_PREFIX in a received line."""
-    return text.replace("%%", "%")
+# Listeners installed in the game outlive this process and keep the id of the
+# command that installed them, so ids must not repeat after a server restart.
+_PROCESS_ID = secrets.token_hex(4)
+_command_numbers = itertools.count(1)
+
+
+def _new_command_id() -> str:
+    return f"{_PROCESS_ID}-{next(_command_numbers)}"
+
+
+_COMMAND_TAG = re.compile(r"@mcp:([0-9a-f]+-\d+)@")
+
+# How many foreign lines the warning for a timed-out command quotes.
+_MAX_LOGGED_FOREIGN_LINES = 5
+
+
+class OutputLine(NamedTuple):
+    """One print() received over the tuner."""
+
+    context: str  # the Lua state that printed it, e.g. "InGame"
+    command_id: str | None  # None when no script of ours printed it
+    text: str
 
 
 class LuaError(Exception):
@@ -227,9 +258,14 @@ class GameConnection:
         except Exception:
             return events
         for msg in messages:
-            event = _parse_mcpdeal_line(msg.payload)
+            line = _parse_output(msg.payload)
+            if line is None:
+                continue
+            event = _parse_event(line)
             if event:
                 events.append(event)
+            else:
+                _log_ignored_line(line)
         return events
 
     async def _deal_monitor_loop(self, poll_interval: float) -> None:
@@ -397,24 +433,31 @@ class GameConnection:
                 await self._reconnect_locked()
                 return await self._locked_execute(state_index, lua_code, timeout)
 
-    def _dispatch_unsolicited(self, messages) -> None:
-        """Parse shim prints (MCPDEAL/MCPDIPLO/…) and fire deal callbacks.
+    def _dispatch_event(self, line: OutputLine) -> bool:
+        """Fire the deal callbacks if a line is an event. Returns whether it was.
 
-        Used for messages drained before/after a command AND for unsolicited
-        prints that interleave with a command's own output — a shim print
-        landing between the command send and its sentinel must still become
-        an event, or it is silently swallowed into the command result (the
-        human's click happened, the screen closed, but the mailbox never
-        heard about it).
+        Used for messages drained before/after a command AND for every line
+        read while a command runs: a shim print (MCPDEAL/MCPDIPLO/…) landing
+        between the command send and its sentinel must still become an event,
+        or it is lost (the human's click happened, the screen closed, but the
+        mailbox never heard about it).
         """
+        event = _parse_event(line)
+        if not event:
+            return False
+        for cb in self._deal_callbacks:
+            try:
+                cb(event["type"], event)
+            except Exception:
+                log.debug("Deal callback failed", exc_info=True)
+        return True
+
+    def _dispatch_unsolicited(self, messages) -> None:
+        """Dispatch the events among messages that belong to no command."""
         for msg in messages:
-            event = _parse_mcpdeal_line(msg.payload)
-            if event:
-                for cb in self._deal_callbacks:
-                    try:
-                        cb(event["type"], event)
-                    except Exception:
-                        log.debug("Deal callback failed", exc_info=True)
+            line = _parse_output(msg.payload)
+            if line is not None and not self._dispatch_event(line):
+                _log_ignored_line(line)
 
     async def _locked_execute(
         self, state_index: int, lua_code: str, timeout: float
@@ -434,6 +477,11 @@ class GameConnection:
         error = False
         error_msg = ""
         lines: list[str] = []
+        # A resend after a reconnect gets an id of its own, so output of the
+        # first attempt cannot end up in the result of the second.
+        command_id = _new_command_id()
+        # Lines read meanwhile that were neither this command's nor an event.
+        foreign: list[OutputLine] = []
         try:
             # Drain any stale messages — route through deal callbacks so
             # MCPDEAL lines aren't lost between monitor poll cycles.
@@ -446,7 +494,7 @@ class GameConnection:
             await tuner_client.send_message(
                 self._writer,
                 tuner_client.TAG_COMMAND,
-                f"CMD:{state_index}:{LUA_PRINT_PREFIX}{lua_code}",
+                f"CMD:{state_index}:{lua_print_prefix(command_id)}{lua_code}",
             )
 
             deadline = asyncio.get_running_loop().time() + timeout
@@ -467,19 +515,32 @@ class GameConnection:
                 if msg.payload.startswith("ERR:"):
                     raise LuaError(msg.payload)
 
-                # An unsolicited shim print can interleave with this command's
-                # output — dispatch it as an event before treating it as a
-                # result line (see _dispatch_unsolicited).
-                self._dispatch_unsolicited([msg])
+                line = _parse_output(msg.payload)
+                if line is None:
+                    continue  # not an output message (e.g. tag=3 empty ack)
 
-                text = _parse_output(msg.payload)
-                if text is not None:
-                    if text.strip() == SENTINEL:
-                        break
-                    lines.append(text)
-                # Ignore non-output messages (e.g. tag=3 empty ack)
+                is_event = self._dispatch_event(line)
+                if line.command_id != command_id:
+                    # A mod, the game's UI, a listener of ours, or an earlier
+                    # command that timed out. It can hold another civ's
+                    # secrets, so it must not reach the caller.
+                    if not is_event:
+                        foreign.append(line)
+                        _log_ignored_line(line)
+                    continue
+                if line.text.strip() == SENTINEL:
+                    break
+                lines.append(line.text)
 
             engine = time.perf_counter() - sent_at
+            if timed_out and foreign:
+                log.warning(
+                    "Lua command %s got no end marker; %d line(s) without its id "
+                    "were ignored meanwhile, the first: %s",
+                    command_id,
+                    len(foreign),
+                    [tuple(l) for l in foreign[:_MAX_LOGGED_FOREIGN_LINES]],
+                )
 
             # Drain any trailing unsolicited output — also route through deal
             # callbacks in case the Lua code produced MCPDEAL lines.
@@ -506,24 +567,40 @@ class GameConnection:
             )
 
 
-def _parse_output(payload: str) -> str | None:
-    """Extract value from a print() output message.
+def _parse_output(payload: str) -> OutputLine | None:
+    """Split a print() output message, or None if it is not one.
 
-    Format: O\\x00<context_name>: <value>
-    Returns the value part, or None if not an output message. The "%"
-    doubling added by LUA_PRINT_PREFIX is undone here, for command output
-    and unsolicited listener prints alike.
+    Format: O\\x00<context_name>: @mcp:<command id>@<value>
+
+    Only prints of our own scripts and listeners carry the id. For those, the
+    "%" doubling added by lua_print_prefix is undone here.
     """
     if not payload.startswith("O"):
         return None
 
-    # Find the ': ' separator after the context name
-    sep = payload.find(": ", 2)
-    if sep >= 0:
-        return unescape_print_text(payload[sep + 2 :])
+    context, sep, text = payload[1:].lstrip("\x00").partition(": ")
+    if not sep:
+        context, text = "", context
+    tag = _COMMAND_TAG.match(text)
+    if tag is None:
+        return OutputLine(context, None, text)
+    return OutputLine(context, tag.group(1), text[tag.end() :].replace("%%", "%"))
 
-    # Fallback: strip the O and null byte prefix
-    return unescape_print_text(payload.lstrip("O").lstrip("\x00").strip())
+
+def _parse_event(line: OutputLine) -> dict | None:
+    """The event in a line of output, or None. Only our own prints have any."""
+    if line.command_id is None:
+        return None
+    return _parse_mcpdeal_line(line.text)
+
+
+def _log_ignored_line(line: OutputLine) -> None:
+    log.debug(
+        "Ignored Lua print from %s (command %s): %s",
+        line.context,
+        line.command_id,
+        line.text,
+    )
 
 
 def _log_lua_timing(
@@ -591,8 +668,8 @@ _pending_deal_from: int = -1
 _pending_deal_to: int = -1
 
 
-def _parse_mcpdeal_line(payload: str) -> dict | None:
-    """Parse one unsolicited output line into a deal event dict, or None.
+def _parse_mcpdeal_line(text: str) -> dict | None:
+    """Parse the text of one output line into a deal event dict, or None.
 
     Multi-line deal serialisations (``MCPDEAL_ITEM`` / ``MCPDEAL_END``) are
     accumulated in module-level state and emitted as a single ``"proposed"``
@@ -611,10 +688,6 @@ def _parse_mcpdeal_line(payload: str) -> dict | None:
         {"type": "diplo_health", "ok": bool}
     """
     global _pending_deal_items, _pending_deal_from, _pending_deal_to
-
-    text = _parse_output(payload)
-    if text is None:
-        return None
 
     # Notification click — forwarded by the click handler
     if text.startswith("MCPDEAL_CLICK|"):

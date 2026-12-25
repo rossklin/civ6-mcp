@@ -238,20 +238,16 @@ class TestNotificationHandlerChatMarker:
 # ---------------------------------------------------------------------------
 
 
-def _p(text: str) -> str:
-    return f"O\x00InGame: {text}"
-
-
 class TestParseChatClick:
     def test_click(self):
-        result = _parse_mcpdeal_line(_p("MCPCHAT_CLICK|2|pid=0"))
+        result = _parse_mcpdeal_line("MCPCHAT_CLICK|2|pid=0")
         assert result == {"type": "chat_click", "from": 2, "pid": 0}
 
     def test_click_without_sender_is_dropped(self):
-        assert _parse_mcpdeal_line(_p("MCPCHAT_CLICK|nil|pid=0")) is None
+        assert _parse_mcpdeal_line("MCPCHAT_CLICK|nil|pid=0") is None
 
     def test_send_line_still_parses(self):
-        result = _parse_mcpdeal_line(_p("MCPCHAT|SEND|from=0|hex=6869"))
+        result = _parse_mcpdeal_line("MCPCHAT|SEND|from=0|hex=6869")
         assert result["type"] == "chat_send"
         assert result["text"] == "hi"
 

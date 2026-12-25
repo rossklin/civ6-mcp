@@ -16,28 +16,24 @@ from civ_mcp.deal_mailbox import DealMailbox, PendingProposal
 from civ_mcp.handoff import HandoffConfig
 
 
-def _p(text: str) -> str:
-    return f"O\x00DiplomacyDealView: {text}"
-
-
 def _propose(mb, from_player=1, to_player=0):
     return mb.propose(PendingProposal(from_player=from_player, to_player=to_player))
 
 
 class TestParseDealResponded:
     def test_accepted(self):
-        assert _parse_mcpdeal_line(_p("MCPDEAL_RESPONDED|abc123|ACCEPTED")) == {
+        assert _parse_mcpdeal_line("MCPDEAL_RESPONDED|abc123|ACCEPTED") == {
             "type": "deal_responded",
             "proposal_id": "abc123",
             "response": "ACCEPTED",
         }
 
     def test_rejected(self):
-        result = _parse_mcpdeal_line(_p("MCPDEAL_RESPONDED|abc123|REJECTED"))
+        result = _parse_mcpdeal_line("MCPDEAL_RESPONDED|abc123|REJECTED")
         assert result["response"] == "REJECTED"
 
     def test_malformed_is_dropped(self):
-        assert _parse_mcpdeal_line(_p("MCPDEAL_RESPONDED|abc123")) is None
+        assert _parse_mcpdeal_line("MCPDEAL_RESPONDED|abc123") is None
 
 
 class TestShimReportsTheAnswer:

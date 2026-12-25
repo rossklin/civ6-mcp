@@ -5,14 +5,12 @@ import pytest
 from civ_mcp.connection import _parse_mcpdeal_line
 
 
-# The parser expects the *payload* (raw message from the wire), which includes
-# the O\x00<context>: prefix.  _parse_output strips that prefix; the parser
-# calls _parse_output internally.
+# The parser gets the printed text; _parse_output has already removed the wire
+# format around it (see test_connection_print_escape.py).
 
 
 def _p(text: str) -> str:
-    """Wrap plain text in the wire format that _parse_output expects."""
-    return f"O\x00InGame: {text}"
+    return text
 
 
 # ---------------------------------------------------------------------------
@@ -385,11 +383,6 @@ class TestParseNonMcpdeal:
 
     def test_empty_string_returns_none(self):
         result = _parse_mcpdeal_line("")
-        assert result is None
-
-    def test_non_output_payload_returns_none(self):
-        """Messages that don't start with 'O' are not output lines."""
-        result = _parse_mcpdeal_line("ERR:something went wrong")
         assert result is None
 
     def test_similar_but_not_mcpdeal(self):
