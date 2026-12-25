@@ -87,7 +87,7 @@ Units:
 
 Settling & cities:
 - `{"action": "found_city", "params": {"unit_id": 0}}` — settle; must be at least 4 steps away from any other city
-- `{"action": "resolve_city_capture", "params": {"action": "keep"}}` — the `"action"` param (a params-level choice, not the command name): "keep" | "reject" | "raze" | "liberate_founder" | "liberate_previous"
+- `{"action": "resolve_city_capture", "params": {"action": "keep"}}` — the `"action"` param (a params-level choice, not the command name): "keep" | "reject" | "raze" | "liberate_founder" | "liberate_previous". You can't resolve_city_capture in the same command batch as you attack the city, send it in a new command after the city is captured.
 - `{"action": "set_city_production", "params": {"city_id": 3, "item_type": "UNIT", "item_name": "UNIT_WARRIOR", "target_x": 10, "target_y": 20}}` — `item_type`: "UNIT" | "BUILDING" | "DISTRICT" | "PROJECT"; `item_name` e.g. UNIT_WARRIOR, BUILDING_GRANARY, DISTRICT_CAMPUS, PROJECT_LAUNCH_EARTH_SATELLITE (the names in the city's production options). `target_x`/`target_y` (optional) are required for DISTRICTs and wonders.
 - `{"action": "purchase_item", "params": {"city_id": 3, "item_type": "BUILDING", "item_name": "BUILDING_GRANARY", "yield_type": "YIELD_GOLD"}}` — `item_type`: "UNIT" | "BUILDING"; `yield_type` (optional, default "YIELD_GOLD"): "YIELD_GOLD" | "YIELD_FAITH"
 - `{"action": "set_city_focus", "params": {"city_id": 3, "focus": "FOOD"}}` — `focus`: "DEFAULT" (clear) | "FOOD" | "PRODUCTION" | "GOLD" | "SCIENCE" | "CULTURE" | "FAITH"
