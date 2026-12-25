@@ -1218,7 +1218,7 @@ def format_deal_answer(lines: list[str], command: DealCommand) -> str:
     # AGREED: the AI answered ADJUSTED with our own terms (deal_answer.lua).
     if answer in ("ACCEPTED", "AGREED"):
         return f"ACCEPTED|{civ} accepted the {what}.{terms('You')}"
-    if answer == "ADJUSTED":
+    if answer == "ADJUSTED" and len(items) > 0:
         result = (
             f"COUNTER_OFFER|{civ} did not accept the {what} as proposed and "
             f"counter-offered. Nothing was traded.{terms('You would')}"
