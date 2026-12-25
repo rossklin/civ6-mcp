@@ -13,6 +13,7 @@ from civ_mcp.lua._helpers import (
     _bail_lua,
     _int,
     _lua_get_city,
+    drop_trace_lines,
     load_lua_template,
     lua_attack_rules,
     lua_city_citizens,
@@ -27,8 +28,9 @@ log = logging.getLogger(__name__)
 def build_cities_query(only_city_ids: list[int] | None = None) -> str:
     """InGame context: the Cities section of the full game state, as text.
 
-    The Lua lives in ``cities.lua`` and prints the section directly: per
-    city a summary line, its buildings, its yield focus, the tiles its
+    The Lua lives in ``cities.lua`` and prints the section directly: first
+    the game's tooltip of every item in the cities' production options,
+    once per type, then per city a summary line, its buildings, its yield focus, the tiles its
     citizens work, the tiles it can buy and its production options, then the
     distances between cities.
 
@@ -36,6 +38,8 @@ def build_cities_query(only_city_ids: list[int] | None = None) -> str:
     describe a city that was just founded); None describes all of them. With
     a filter the distance lines are limited to the pairs that include a
     described city, and the "City distance matrix" heading is left out.
+
+    Its ``MCP_TRACE|`` lines are removed by :func:`cities_text`.
     """
     if only_city_ids is None:
         id_filter = "nil"
@@ -48,6 +52,11 @@ def build_cities_query(only_city_ids: list[int] | None = None) -> str:
         .replace("__ONLY_CITY_IDS__", id_filter)
         .replace("__MCP_SENTINEL_TAG__", SENTINEL)
     )
+
+
+def cities_text(lines: list[str]) -> str:
+    """Log the query's ``MCP_TRACE|`` lines and return the rest as text."""
+    return "\n".join(drop_trace_lines(lines, "cities query"))
 
 
 def build_city_attack(

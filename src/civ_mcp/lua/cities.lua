@@ -1,10 +1,18 @@
 -- Full narrated per-city report (production options, defense, buildings,
--- distance matrix). __MCP_SENTINEL_TAG__ is replaced with the response
+-- distance matrix), headed by the tooltips of all production options.
+-- A tooltip that cannot be read prints an MCP_TRACE line, which the Python
+-- side logs as a warning (cities.cities_text).
+-- __MCP_SENTINEL_TAG__ is replaced with the response
 -- sentinel (see _helpers.SENTINEL). The next two lines are replaced with the
 -- shared production start check (production_check.lua) and the shared reads of
 -- focus, worked tiles, yields and growth (city_citizens.lua).
 __LUA_PRODUCTION_CHECK__
 __LUA_CITY_CITIZENS__
+
+-- Type name -> GameInfo row of every item in the production options of the
+-- described cities. Filled by CityProductionOptions; the tooltips of these
+-- items are printed once above the cities, so they are not repeated in each.
+local optionRows = {}
 
 local function CityProductionOptions(cityId)
     -- Section headings in display order, each with its column header.
@@ -18,15 +26,18 @@ local function CityProductionOptions(cityId)
         {key="UNITS:",              header="type | production cost | turns to build | gold cost | faith cost  (- = cannot be purchased with that yield)" .. START_COL},
         {key="BUILDINGS:",          header="type | production cost | turns to build | gold cost | faith cost | placement tiles (wonders only: the 5 nearest the city center, 'buy' = buy it with purchase_tile first; - = needs no tile)" .. START_COL},
         {key="DISTRICTS:",          header="type | production cost | turns to build | gold cost | faith cost | placement tiles (the 5 with the best adjacency bonus on the map as it is now, 'buy' = buy it with purchase_tile first; use place_map_tack to plan other tiles)" .. START_COL},
-        {key="PROJECTS:",           header="type | production cost | turns to build | name | description" .. START_COL},
+        {key="PROJECTS:",           header="type | production cost | turns to build | name" .. START_COL},
         {key="FAITH PURCHASE ONLY (not in the tables above; buy with purchase_item, yield_type YIELD_FAITH):", header="type | faith cost | CANNOT BUY NOW: reason (only when the purchase is refused right now)"},
         {key="REPAIRS (DISTRICTS)", header="type | production cost | turns to build"},
         {key="REPAIRS (BUILDINGS)", header="type | production cost | turns to build"},
     }
     local output = {}  -- key -> list of item lines
-    local function registerOutput(k, v)
+    -- Adds an item to section k: its type name, then the other columns. row
+    -- is its GameInfo row, kept for the shared tooltip lookup.
+    local function registerOutput(k, typeName, row, columns)
         if output[k] == nil then output[k] = {} end
-        table.insert(output[k], v)
+        table.insert(output[k], typeName .. "|" .. columns)
+        optionRows[typeName] = row
     end
 
     local me = Game.GetLocalPlayer()
@@ -187,7 +198,7 @@ local function CityProductionOptions(cityId)
             local gc = getGoldCost(unit, true)
             local adjCost = prodCost("GetUnitCost", unit)
             local fc = getFaithCost("UNIT", unit)
-            registerOutput("UNITS:", unit.UnitType .. "|" .. adjCost .. "|" .. t .. "|" .. costStr(gc) .. "|" .. costStr(fc) .. startColumn("UNIT", unit, unit.UnitType))
+            registerOutput("UNITS:", unit.UnitType, unit, adjCost .. "|" .. t .. "|" .. costStr(gc) .. "|" .. costStr(fc) .. startColumn("UNIT", unit, unit.UnitType))
             listed[unit.UnitType] = true
         end
     end
@@ -201,7 +212,7 @@ local function CityProductionOptions(cityId)
             local adjCost = prodCost("GetBuildingCost", bldg)
             local fc = -1
             if not bldg.IsWonder then fc = getFaithCost("BUILDING", bldg) end
-            registerOutput("BUILDINGS:", bldg.BuildingType .. "|" .. adjCost .. "|" .. t .. "|" .. costStr(gc) .. "|" .. costStr(fc) .. startColumn("BUILDING", bldg, bldg.BuildingType))
+            registerOutput("BUILDINGS:", bldg.BuildingType, bldg, adjCost .. "|" .. t .. "|" .. costStr(gc) .. "|" .. costStr(fc) .. startColumn("BUILDING", bldg, bldg.BuildingType))
             listed[bldg.BuildingType] = true
         end
     end
@@ -209,14 +220,14 @@ local function CityProductionOptions(cityId)
         if not dist.InternalOnly and bq:CanProduce(dist.Hash, true) then
             local t = bq:GetTurnsLeft(dist.Hash)
             local adjCost = prodCost("GetDistrictCost", dist)
-            registerOutput("DISTRICTS:", dist.DistrictType .. "|" .. adjCost .. "|" .. t .. "|-|" .. costStr(getFaithCost("DISTRICT", dist)) .. startColumn("DISTRICT", dist, dist.DistrictType))
+            registerOutput("DISTRICTS:", dist.DistrictType, dist, adjCost .. "|" .. t .. "|-|" .. costStr(getFaithCost("DISTRICT", dist)) .. startColumn("DISTRICT", dist, dist.DistrictType))
         end
     end
     for proj in GameInfo.Projects() do
         if bq:CanProduce(proj.Hash, true) then
             local t = bq:GetTurnsLeft(proj.Hash)
             local adjCost = prodCost("GetProjectCost", proj)
-            registerOutput("PROJECTS:", proj.ProjectType .. "|" .. adjCost .. "|" .. t .. "|" .. cleanText(proj.Name) .. "|" .. cleanText(proj.Description) .. startColumn("PROJECT", proj, proj.ProjectType))
+            registerOutput("PROJECTS:", proj.ProjectType, proj, adjCost .. "|" .. t .. "|" .. cleanText(proj.Name) .. startColumn("PROJECT", proj, proj.ProjectType))
         end
     end
     -- Items that can be bought with faith but are not in the tables above:
@@ -224,10 +235,9 @@ local function CityProductionOptions(cityId)
     -- items the city cannot produce right now but a belief, governor,
     -- dedication or civ ability offers for faith. An item the game refuses
     -- to sell right now stays listed, marked with the game's reason.
-    local function faithOnlyLine(name, fc, blocked)
-        local line = name .. "|" .. fc
-        if blocked then line = line .. "|CANNOT BUY NOW: " .. blocked end
-        return line
+    local function faithOnlyColumns(fc, blocked)
+        if blocked then return fc .. "|CANNOT BUY NOW: " .. blocked end
+        return tostring(fc)
     end
     for unit in GameInfo.Units() do
         if not listed[unit.UnitType] then
@@ -239,14 +249,14 @@ local function CityProductionOptions(cityId)
                 if unit.UnitType == "UNIT_TRADER" and traderCapped and not blocked then
                     blocked = "trade route capacity is full (" .. traderCount .. " Traders, capacity " .. routeCap .. ")"
                 end
-                registerOutput(FAITH_ONLY, faithOnlyLine(unit.UnitType, fc, blocked))
+                registerOutput(FAITH_ONLY, unit.UnitType, unit, faithOnlyColumns(fc, blocked))
             end
         end
     end
     for bldg in GameInfo.Buildings() do
         if not listed[bldg.BuildingType] and not bldg.IsWonder then
             local fc, blocked = getFaithCost("BUILDING", bldg)
-            if fc > 0 then registerOutput(FAITH_ONLY, faithOnlyLine(bldg.BuildingType, fc, blocked)) end
+            if fc > 0 then registerOutput(FAITH_ONLY, bldg.BuildingType, bldg, faithOnlyColumns(fc, blocked)) end
         end
     end
     -- Pillaged districts/buildings that can be repaired via production queue
@@ -263,7 +273,7 @@ local function CityProductionOptions(cityId)
                 if canRepair then
                     local t = bq:GetTurnsLeft(dInfo.Hash)
                     local adjCost = prodCost("GetDistrictCost", dInfo)
-                    registerOutput("REPAIRS (DISTRICTS)", dInfo.DistrictType .. "|" .. adjCost .. "|" .. t)
+                    registerOutput("REPAIRS (DISTRICTS)", dInfo.DistrictType, dInfo, adjCost .. "|" .. t)
                 end
             end
         end
@@ -276,7 +286,7 @@ local function CityProductionOptions(cityId)
             if canRepair then
                 local t = bq:GetTurnsLeft(bldg.Hash)
                 local adjCost = prodCost("GetBuildingCost", bldg)
-                registerOutput("REPAIRS (BUILDINGS)", bldg.BuildingType .. "|" .. adjCost .. "|" .. t)
+                registerOutput("REPAIRS (BUILDINGS)", bldg.BuildingType, bldg, adjCost .. "|" .. t)
             end
         end
     end
@@ -352,7 +362,7 @@ local function focusLine(c)
     if ignored ~= "" then line = line .. " (ignoring " .. ignored .. ")" end
     return (line:gsub("YIELD_", ""))
 end
-local function describeCity(c, nm)
+local function describeCity(c, nm, productionOptions)
     local bq = c:GetBuildQueue()
     local producing = "nothing"
     local turnsLeft = 0
@@ -460,14 +470,78 @@ local function describeCity(c, nm)
     print(workedTilesLine(c))
     print(purchasableTilesLine(c))
     print("Production options for city " .. nm .. " (" .. c:GetID() .. ")")
-    print(CityProductionOptions(c:GetID()))
+    print(productionOptions)
 end
+-- The game's own tooltip functions (ToolTipHelper.lua, with the expansions'
+-- additions) are not loaded in this context. The include defines them as
+-- globals, so it runs once per game session.
+local function loadToolTipHelper()
+    if ToolTipHelper ~= nil and ToolTipHelper.GetToolTip ~= nil then return end
+    local ok, err = pcall(include, "ToolTipHelper")
+    if not ok then print("MCP_TRACE|ToolTipHelper could not be included: " .. mcpCleanText(err)) end
+end
+-- The game's tooltip of an item, without its heading: the name, and the kind
+-- when that line is the plain word. A unique item's kind line is kept, as it
+-- says what the item replaces, and so is "Wonder". No city is passed, so the
+-- values are the base ones and hold for every city. The type name must be
+-- given, not the hash: with a hash the game's functions leave parts out.
+local plainKinds = {}
+for _, key in ipairs({"LOC_UNIT_NAME", "LOC_BUILDING_NAME", "LOC_DISTRICT_NAME", "LOC_PROJECT_NAME"}) do
+    plainKinds[Locale.Lookup(key)] = true
+end
+local function optionTooltip(typeName)
+    local BREAK = "[NEWLINE]"
+    local tip = ToolTipHelper.GetToolTip(typeName, me)
+    if tip == nil then error("no tooltip") end
+    local function cutLine(s)
+        local from, to = s:find(BREAK, 1, true)
+        if from == nil then return s, "" end
+        return s:sub(1, from - 1), s:sub(to + 1)
+    end
+    local _, rest = cutLine(tip)
+    local kind, body = cutLine(rest)
+    if plainKinds[kind] then rest = body end
+    while rest:sub(1, #BREAK) == BREAK do rest = rest:sub(#BREAK + 1) end
+    return mcpCleanText(rest)
+end
+-- The shared lookup: one line per type in the described cities' production
+-- options, sorted by type name, which also groups them by kind. An item
+-- whose tooltip cannot be read gets its description.
+local function printOptionTooltips()
+    local names = {}
+    for name in pairs(optionRows) do names[#names + 1] = name end
+    if #names == 0 then return end
+    table.sort(names)
+    loadToolTipHelper()
+    print("Production option tooltips, for all cities below")
+    print("type | the game's tooltip, with base values: a city's own bonuses are not in it, and the actual production and resource costs are those in the city's tables  (- = empty)")
+    local failed, firstError = 0, nil
+    for _, name in ipairs(names) do
+        local ok, text = pcall(optionTooltip, name)
+        if not ok then
+            failed = failed + 1
+            firstError = firstError or (name .. ": " .. tostring(text))
+            text = mcpLocText(optionRows[name].Description)
+        end
+        print(name .. "|" .. (text ~= "" and text or "-"))
+    end
+    if failed > 0 then
+        print("MCP_TRACE|" .. failed .. " tooltip(s) could not be read, their description is shown. First error: " .. mcpCleanText(firstError))
+    end
+end
+-- The options of every city are read before anything is printed, as they
+-- fill the lookup that comes first.
+local describedCities = {}
 for _, c in Players[me]:GetCities():Members() do
     local nm = Locale.Lookup(c:GetName()):gsub("|", "/")
     local shown = ONLY_IDS == nil or ONLY_IDS[c:GetID()] == true
     table.insert(cityCoords, {name=nm, x=c:GetX(), y=c:GetY(), shown=shown})
-    if shown then describeCity(c, nm) end
+    if shown then
+        table.insert(describedCities, {city=c, name=nm, options=CityProductionOptions(c:GetID())})
+    end
 end
+printOptionTooltips()
+for _, d in ipairs(describedCities) do describeCity(d.city, d.name, d.options) end
 
 if ONLY_IDS == nil and #cityCoords > 1 then print("City distance matrix") end
 for i = 1, #cityCoords do for j = i + 1, #cityCoords do

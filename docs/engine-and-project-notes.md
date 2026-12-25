@@ -1206,6 +1206,24 @@ Live-verified at T32 on 2026-12-23 (Zulu, three cities), through `get_full_game_
 - On the next read the tile was gone from the line and (35,27), which borders it, had been added.
 - Not yet seen: a listed tile that costs more than the gold we have, and a city with no tiles to buy.
 
+### Item tooltips
+
+Read from the game's `ToolTipHelper.lua` and `ToolTipLoader_Expansion2.lua` on 2026-12-25, with a probe through `run_lua` in InGame. The Cities section (`cities.lua`) starts with the tooltip of every item in the cities' production options, once per type.
+
+- **A `Description` can be missing or say little.** Granary and Library have none; the Campus has "A district in your city for scientific endeavors." The tooltip adds yields, housing, citizen slots, Great Person points, adjacency bonuses and requirements. The expansions also set descriptions that the base game's XML leaves out (Monument), so read them from `GameInfo`, not from one XML file.
+- **`ToolTipHelper` is not loaded in InGame**, but `include("ToolTipHelper")` works there and brings the expansion's additions. It defines globals (`ToolTipHelper`, `g_ToolTipGenerators`, `Add*Tooltip`, `BASE_*`, and those of `TechAndCivicUnlockables.lua`); none existed there before. `cities.lua` leaves them loaded.
+- **`ToolTipHelper.GetToolTip(typeName, playerId)` covers every kind** and picks the function from `GameInfo.Types`. No city or build queue is passed, so its values are the base ones.
+- **Give the type name, not the hash.** `GetDistrictToolTip` with the Encampment's hash left out the Great General point and the citizen yields, as it compares the argument with the `DistrictType` column.
+- **The first two lines** are the name and the kind. The kind line also says what a unique item replaces ("District (replaces ...)"), so only the plain words are cut.
+- **`_G` is nil in InGame.** To test or clear a global by name, use `loadstring`.
+
+Live-verified at T53 on 2026-12-25 (Sumeria, seven cities), through `get_full_game_state`:
+
+- The lookup had 53 types of all four kinds, each once, and matched the types in the cities' tables both ways. No tooltip failed or was empty.
+- **Base costs differ from the real ones, strategic resources included.** The Swordsman's tooltip said 90 Production and 20 Iron; the city tables had 45 Production and "requires 10 Iron". The lookup's header therefore points to the tables for costs.
+- The lookup was roughly 15,000 characters (estimated), about a quarter of the Cities section. The Campus was the longest line, at about 760.
+- Not yet seen: a unique item that replaces another (the War-Cart replaces nothing), a type that is only in a repair table, the description fallback, and `found_city`'s result with the lookup.
+
 ### Tiles worked by citizens
 
 Added 2026-12-25 from the game's `PlotToolTip.lua`. Each city in `cities.lua` has a "Tiles worked by citizens" line. It goes through `Map.GetCityPlots():GetPurchasedPlots(city)` and lists the tiles where `plot:GetWorkerCount()` is above 0. The tooltip shows the same number as the citizens working a tile; on a district tile it is taken to be the number of specialists.

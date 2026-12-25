@@ -303,6 +303,8 @@ Place districts via `{"action": "set_city_production", "params": {"city_id": 3, 
 • 7  Population for 3 Districts
 • Each additional District requires +3  Population
 
+The Cities section starts with the game's tooltip for every production option of your cities, once per type. For a district it lists the adjacency bonuses and placement rules.
+
 The city production options show valid tiles to place each district. If you see "No suitable location to zone this district" but also a list of tiles you could buy, buying one of those tiles should unlock building the district.
 
 Concrete example of district adjacency value:

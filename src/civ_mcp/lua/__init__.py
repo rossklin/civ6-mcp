@@ -31,6 +31,7 @@ from civ_mcp.lua.cities import (  # noqa: F401
     build_purchase_item,
     build_resolve_city_capture,
     build_verify_production,
+    cities_text,
 )
 from civ_mcp.lua.district_strikes import (  # noqa: F401
     build_district_strikes_query,

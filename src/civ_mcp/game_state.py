@@ -736,7 +736,7 @@ class GameState:
         except Exception:
             log.warning("Found city: new city details query failed", exc_info=True)
             return "\nNew city: details could not be read"
-        body = "\n".join(lines).strip("\n")
+        body = lq.cities_text(lines).strip("\n")
         if not body:
             log.warning("Found city: no details returned for city %s", city_id)
             return "\nNew city: details could not be read"
@@ -2217,7 +2217,7 @@ Each shows the adjacency bonus the Detailed Map Tacks mod calculates for it, cou
 
         # Append the cities query output
         lines: list[str] = await self.conn.execute_write(lq.build_cities_query())
-        text = text + "\n\n## Cities\n" + "\n".join(lines)
+        text = text + "\n\n## Cities\n" + lq.cities_text(lines)
 
         # Append the diary as of this game turn: entries from later turns
         # (left over from before an earlier save was loaded) are not shown.

@@ -8,6 +8,7 @@ of the Units and Cities queries.
 """
 
 import asyncio
+import logging
 
 from civ_mcp import lua as lq
 from civ_mcp.game_state import GameState
@@ -118,6 +119,21 @@ class TestCitiesQueryFilter:
         lua = lq.build_cities_query()
         assert "print(workedTilesLine(c))" in lua
         assert "plot:GetWorkerCount()" in lua
+
+    def test_option_tooltips_are_printed_once_before_the_cities(self):
+        lua = lq.build_cities_query()
+        # One call for the items of every production table, by type name
+        assert lua.count("ToolTipHelper.GetToolTip(typeName, me)") == 1
+        assert "proj.Description" not in lua
+        assert lua.index("\nprintOptionTooltips()") < lua.index("do describeCity(")
+
+    def test_trace_lines_are_logged_and_dropped(self, caplog):
+        with caplog.at_level(logging.WARNING):
+            text = lq.cities_text(
+                ["BUILDING_GRANARY|-", "MCP_TRACE|1 tooltip(s) could not be read"]
+            )
+        assert text == "BUILDING_GRANARY|-"
+        assert "cities query: 1 tooltip(s) could not be read" in caplog.text
 
 
 class TestFoundCity:
