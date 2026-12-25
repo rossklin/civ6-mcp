@@ -25,9 +25,10 @@
 -- lines with the pillaged flag set and the improvement's name as message.
 --
 -- Output:
---   TASK|x,y|message|IMPROVEMENT_TYPE|pillaged(0/1)|city|nearestBuilderId|distance
+--   TASK|x,y|message|IMPROVEMENT_TYPE|pillaged(0/1)|city|nearestBuilderId|distance|droughtTurns
 --     pillaged 0: an engine recommendation, message is the tooltip text
 --     pillaged 1: a pillaged improvement of ours, message is its name
+--     droughtTurns: turns left of a drought that blocks the task, else -1
 --   BUILDER|id|x,y|charges|moves
 --   WARN:...           (logged by the parser)
 
@@ -61,6 +62,31 @@ local function nearestBuilder(px, py)
     return nearId, nearDist
 end
 
+-- Turns left of a drought that blocks building or repairing the improvement
+-- on this tile, -1 when none does. The engine refuses it with "This
+-- improvement cannot be built/repaired while a drought is in progress."; the
+-- improvements are taken to be the ones the drought pillages (farms, camps,
+-- pastures, plantations, ...), so a mine is not marked.
+local function droughtTurns(plot, improvementType)
+    local turns = -1
+    if GameClimate == nil then return turns end  -- Gathering Storm only
+    local ok, err = pcall(function()
+        local drought = GameClimate.GetActiveDroughtTypeAtPlot(plot)
+        if drought == -1 then return end
+        local eventType = GameInfo.RandomEvents[drought].RandomEventType
+        for row in GameInfo.RandomEvent_PillagedImprovements() do
+            if row.RandomEventType == eventType and row.ImprovementType == improvementType then
+                turns = GameClimate.GetDroughtTurnsAtPlot(plot)
+                return
+            end
+        end
+    end)
+    if not ok then
+        print("WARN:TASK_DROUGHT|" .. plot:GetX() .. "," .. plot:GetY() .. "|" .. clean(err))
+    end
+    return turns
+end
+
 -- Pillaged improvements on our plots (listed whether or not we have a builder).
 for i = 0, Map.GetPlotCount() - 1 do
     local plot = Map.GetPlotByIndex(i)
@@ -74,7 +100,7 @@ for i = 0, Map.GetPlotCount() - 1 do
             if city ~= nil then cityName = clean(Locale.Lookup(city:GetName())) end
             local px, py = plot:GetX(), plot:GetY()
             local nearId, nearDist = nearestBuilder(px, py)
-            print("TASK|" .. px .. "," .. py .. "|" .. clean(Locale.Lookup(info.Name)) .. "|" .. info.ImprovementType .. "|1|" .. cityName .. "|" .. nearId .. "|" .. nearDist)
+            print("TASK|" .. px .. "," .. py .. "|" .. clean(Locale.Lookup(info.Name)) .. "|" .. info.ImprovementType .. "|1|" .. cityName .. "|" .. nearId .. "|" .. nearDist .. "|" .. droughtTurns(plot, info.ImprovementType))
         end)
         if not ok then
             print("WARN:TASK_PILLAGED|" .. plot:GetX() .. "," .. plot:GetY() .. "|" .. clean(err))
@@ -105,7 +131,7 @@ if askUnit ~= nil then
                     local px, py = plot:GetX(), plot:GetY()
                     local msg = clean(Locale.Lookup("LOC_TOOLTIP_IMPROVEMENT_RECOMMENDATION", info.Name))
                     local nearId, nearDist = nearestBuilder(px, py)
-                    print("TASK|" .. px .. "," .. py .. "|" .. msg .. "|" .. info.ImprovementType .. "|0|" .. cityName .. "|" .. nearId .. "|" .. nearDist)
+                    print("TASK|" .. px .. "," .. py .. "|" .. msg .. "|" .. info.ImprovementType .. "|0|" .. cityName .. "|" .. nearId .. "|" .. nearDist .. "|" .. droughtTurns(plot, info.ImprovementType))
                 end
             end
         end)

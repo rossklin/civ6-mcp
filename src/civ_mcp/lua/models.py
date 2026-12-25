@@ -943,6 +943,7 @@ class BuilderTask:
     city_name: str
     nearest_builder_id: int = -1
     distance: int = 999
+    drought_turns: int = -1  # turns left of a drought that blocks it, else -1
 
 
 @dataclass

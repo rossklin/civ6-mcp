@@ -1055,9 +1055,9 @@ def parse_builder_tasks(
     for line in lines:
         try:
             if line.startswith("TASK|"):
-                # TASK|x,y|message|IMPROVEMENT_TYPE|pillaged|city|builderId|distance
+                # TASK|x,y|message|IMPROVEMENT_TYPE|pillaged|city|builderId|distance|droughtTurns
                 parts = line.split("|")
-                xy = parts[1].split(",") if len(parts) >= 8 else []
+                xy = parts[1].split(",") if len(parts) >= 9 else []
                 if len(xy) != 2:
                     log.warning("builder tasks query: malformed line: %s", line)
                     continue
@@ -1071,6 +1071,7 @@ def parse_builder_tasks(
                         city_name=parts[5],
                         nearest_builder_id=int(parts[6]),
                         distance=int(parts[7]),
+                        drought_turns=int(parts[8]),
                     )
                 )
             elif line.startswith("BUILDER|"):

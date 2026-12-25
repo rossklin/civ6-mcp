@@ -2123,6 +2123,10 @@ class GameState:
         )
         text = text + "\n\n## Research & Civics\n" + "\n".join(lines)
 
+        # Append the disasters in progress, rendered by disasters.lua
+        lines = await self.conn.execute_write(lq.build_disasters_query())
+        text = text + "\n\n## Active Disasters\n" + lq.disasters_text(lines)
+
         # Append the map query output
         lines: list[str] = lq.drop_tile_trace_lines(
             await self.conn.execute_write(lq.build_map_query())

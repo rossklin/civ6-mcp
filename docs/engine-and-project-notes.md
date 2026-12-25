@@ -1110,6 +1110,25 @@ Verified at T86 on 2026-12-06 (InGame). `city:GetCityAI():GetImprovementRecommen
 
 The Builder Tasks section (`builder_tasks.lua`) is built from this call. The score is not shown, as the game's UI does not show it either. Pillaged improvements are found separately by reading `plot:IsImprovementPillaged()` on our own plots, and are listed whether or not we have a builder.
 
+### Natural disasters and their tiles
+
+Read from the game's `PlotTooltip_Expansion2.lua`, `NaturalDisasterPopup.lua` and random event data on 2026-12-25. Used by `disasters.lua` (the Active Disasters section) and `builder_tasks.lua`. What was verified live is listed at the end of the section.
+
+- **Droughts and storms are not map features.** The tooltip reads `GameClimate.GetActiveStormTypeAtPlot(plot)` and `GetActiveDroughtTypeAtPlot(plot)` (a `GameInfo.RandomEvents` index, -1 for none) and `GetDroughtTurnsAtPlot(plot)`, for any revealed tile, also in fog. The popup reads the event's id with `GetActiveStormIDAtPlot(x, y)` and `GetActiveDroughtIDAtPlot(x, y)`; we group the tiles by it.
+- **Fires are features**: `FEATURE_BURNING_FOREST` and `FEATURE_BURNING_JUNGLE`, so the map lines should show them as well. `FEATURE_BURNT_*` is the harmless stage afterwards.
+- **Floods and eruptions** are over at once, so they are not listed.
+- **A drought blocks building and repairing some improvements.** Seen in an agent's log (America, T63 on 2026-12-23): "This improvement cannot be repaired while a drought is in progress." for a Farm. Builder Tasks marks the improvements that `RandomEvent_PillagedImprovements` lists for the drought. That the engine blocks exactly those is an assumption, checked for a Farm and a Mine only (below).
+- **The notification cannot be relied on.** In the same game the farms were pillaged and their tiles lost 1 food between T55 and T56, and no state or change report mentioned a drought. Why is not known.
+- **The game's UI goes by `IsRevealed`, not `IsVisible`**, wherever it shows a disaster: the plot tooltip, the map search, the climate screen and the popup. Whether the engine draws the storm or drought itself in fog, and whether the `GameClimate` calls answer for a tile in fog, is not known.
+
+Live-verified at T60 to T63 on 2026-12-25 (America P3, a replay of that game), through `get_full_game_state` and `execute_commands`:
+
+- **The section.** "Withering Drought (5 more turns): (7,9) Chicago [your WARRIOR], (8,9) Chicago, ..." with 7 tiles, two of them unowned. On T63 it read 2 more turns. The Notifications section did not mention the drought on either turn.
+- **A Farm is blocked.** Building one on (7,11) and repairing one on (7,10) were refused with the drought as the reason. All three pillaged Farms were marked BLOCKED in Builder Tasks.
+- **A Mine is not.** On the hill (8,11), in the same drought, the Mine was built, and Builder Tasks had recommended it without a mark.
+
+Not yet seen: a storm, a fire, two droughts at once, a disaster on a tile in fog, a recommendation (not a repair) marked as blocked, and the line for no disaster.
+
 ### Religions and their beliefs
 
 Verified from InGame at T85 on 2026-12-02. `Game.GetReligion():GetReligions()` returns one entry per founded religion with `Religion` (a `GameInfo.Religions` index), `Founder` (player id) and `Beliefs` (a list of `GameInfo.Beliefs` indices). The game's `ReligionScreen.lua` reads the same table. Pantheons were not in the list, although that screen guards against them with `GameInfo.Religions[...].Pantheon`; a player's pantheon comes from `Players[p]:GetReligion():GetPantheon()`.

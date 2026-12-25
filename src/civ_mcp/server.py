@@ -2345,8 +2345,8 @@ async def get_full_game_state(ctx: Context) -> str:
     Returns all game information needed to plan your turn: overview, units,
     cities, diplomacy, research, trade routes, resources, victory progress,
     religion, governors, policies, city-states, builder tasks, great people,
-    world congress, notifications, strategic map, and your diary (long-term
-    plans and the next-turn plan you wrote last turn).
+    world congress, notifications, active disasters, strategic map, and your
+    diary (long-term plans and the next-turn plan you wrote last turn).
 
     This replaces all individual get_* query tools. Call this once at the
     start of your turn to orient yourself, then issue commands via

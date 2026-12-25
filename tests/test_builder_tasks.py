@@ -10,9 +10,9 @@ from civ_mcp import lua as lq
 from civ_mcp.narrate import narrate_builder_tasks
 
 _LINES = [
-    "TASK|21,16|Recommended improvement: Quarry|IMPROVEMENT_QUARRY|0|Uxmal|1376258|4",
-    "TASK|17,17|Recommended improvement: Pasture|IMPROVEMENT_PASTURE|0|Uxmal|1376258|0",
-    "TASK|18,17|Farm|IMPROVEMENT_FARM|1|Uxmal|1376258|1",
+    "TASK|21,16|Recommended improvement: Quarry|IMPROVEMENT_QUARRY|0|Uxmal|1376258|4|-1",
+    "TASK|17,17|Recommended improvement: Pasture|IMPROVEMENT_PASTURE|0|Uxmal|1376258|0|-1",
+    "TASK|18,17|Farm|IMPROVEMENT_FARM|1|Uxmal|1376258|1|-1",
     "WARN:TASK_CITY|Coba|no city AI",
     "TASK|broken",
     "BUILDER|1376258|17,17|3|2.0",
@@ -78,12 +78,30 @@ class TestNarrate:
 
     def test_pillaged_improvements_listed_without_a_builder(self):
         tasks, _ = lq.parse_builder_tasks(
-            ["TASK|18,17|Farm|IMPROVEMENT_FARM|1|Uxmal|-1|999"]
+            ["TASK|18,17|Farm|IMPROVEMENT_FARM|1|Uxmal|-1|999|-1"]
         )
         text = narrate_builder_tasks(tasks, [])
         assert "(18,17): Pillaged Farm (IMPROVEMENT_FARM) [city: Uxmal]" in text
         assert "nearest builder" not in text
         assert text.endswith("No builders with charges available.")
+
+    def test_task_blocked_by_a_drought_is_marked_and_comes_last(self):
+        tasks, _ = lq.parse_builder_tasks(
+            [
+                "TASK|7,10|Farm|IMPROVEMENT_FARM|1|Chicago|5|1|4",
+                "TASK|7,11|Farm|IMPROVEMENT_FARM|1|Chicago|5|2|1",
+                "TASK|9,11|Mine|IMPROVEMENT_MINE|1|Chicago|5|3|-1",
+            ]
+        )
+        lines = narrate_builder_tasks(tasks, []).splitlines()
+        assert lines[1:4] == [
+            "  (9,11): Pillaged Mine (IMPROVEMENT_MINE) [city: Chicago]"
+            " — nearest builder id:5, 3 tiles",
+            "  (7,10): Pillaged Farm (IMPROVEMENT_FARM) [city: Chicago]"
+            " — BLOCKED by a drought, 4 more turns — nearest builder id:5, 1 tile",
+            "  (7,11): Pillaged Farm (IMPROVEMENT_FARM) [city: Chicago]"
+            " — BLOCKED by a drought, 1 more turn — nearest builder id:5, 2 tiles",
+        ]
 
     def test_builder_lists(self):
         text = narrate_builder_tasks(*lq.parse_builder_tasks(_LINES))

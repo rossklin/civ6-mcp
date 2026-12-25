@@ -12,6 +12,7 @@ from civ_mcp.lua._helpers import (
     _lua_get_unit,
     drop_trace_lines,
     load_lua_template,
+    lua_game_text,
 )
 from civ_mcp.lua.models import (
     DistrictPlacement,
@@ -601,6 +602,25 @@ def build_map_query() -> str:
         .replace("__LUA_TILE_DESCRIBE__", load_lua_template("tile_describe.lua"))
         .replace("__MCP_SENTINEL_TAG__", SENTINEL)
     )
+
+
+def build_disasters_query() -> str:
+    """InGame: droughts, storms and fires in progress with their tiles.
+
+    The template (disasters.lua) prints the Active Disasters section of
+    get_full_game_state directly. Its ``MCP_TRACE|`` lines are removed by
+    :func:`disasters_text`.
+    """
+    return (
+        load_lua_template("disasters.lua")
+        .replace("__LUA_GAME_TEXT__", lua_game_text())
+        .replace("__MCP_SENTINEL_TAG__", SENTINEL)
+    )
+
+
+def disasters_text(lines: list[str]) -> str:
+    """Log the query's ``MCP_TRACE|`` lines and return the rest as text."""
+    return "\n".join(drop_trace_lines(lines, "disasters query"))
 
 
 def build_describe_tiles_query(tiles: list[tuple[int, int]]) -> str:

@@ -367,13 +367,23 @@ def narrate_builder_tasks(
         builder_str = ""
         if t.nearest_builder_id >= 0:
             builder_str = f" — nearest builder id:{t.nearest_builder_id}, {t.distance} tile{'s' if t.distance != 1 else ''}"
-        return f"  ({t.x},{t.y}): {action} [city: {t.city_name}]{builder_str}"
+        drought_str = ""
+        if t.drought_turns >= 0:
+            drought_str = (
+                f" — BLOCKED by a drought, {t.drought_turns} more"
+                f" turn{'s' if t.drought_turns != 1 else ''}"
+            )
+        return (
+            f"  ({t.x},{t.y}): {action} [city: {t.city_name}]"
+            f"{drought_str}{builder_str}"
+        )
 
-    # Nearest tasks first.
-    repairs = sorted((t for t in tasks if t.pillaged), key=lambda t: t.distance)
-    recommended = sorted(
-        (t for t in tasks if not t.pillaged), key=lambda t: t.distance
-    )
+    # Nearest tasks first, the ones a drought blocks last.
+    def order(t: lq.BuilderTask) -> tuple[bool, int]:
+        return (t.drought_turns >= 0, t.distance)
+
+    repairs = sorted((t for t in tasks if t.pillaged), key=order)
+    recommended = sorted((t for t in tasks if not t.pillaged), key=order)
     lines: list[str] = []
     if repairs:
         # The game does not recommend repairs, so these come from the tiles.

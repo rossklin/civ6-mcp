@@ -111,7 +111,9 @@ from civ_mcp.lua.governance import (  # noqa: F401
 )
 from civ_mcp.lua.map import (  # noqa: F401
     build_describe_tiles_query,
+    build_disasters_query,
     build_map_query,
+    disasters_text,
     drop_tile_trace_lines,
     build_empire_resources_query,
     build_found_city,
