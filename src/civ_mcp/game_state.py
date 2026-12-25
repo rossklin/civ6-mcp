@@ -2139,6 +2139,7 @@ Each row represents one tile with a number of possible fields:
 "mv" is the movement cost for a unit to enter the tile, only marked when greater than 1.
 The map consists of hexagonal tiles so each tile has six neighbours.
 Neighbour edge modifiers are "RC" for river crossing (costing +2 movement points unless there is a road or railroad), and "cliffs" for impassable cliffs.
+Note that moving into or out of a city center counts as moving on a road or bridge.
 If the tile is a valid settle location it is marked [VSL].
 A [VSL] tile with [loyalty:-N] has the settler lens's loyalty warning: nearby cities would apply -N loyalty per turn to a city founded there, before a governor, garrison or other bonuses of the new city. A [VSL] tile without it has no such warning.
 
