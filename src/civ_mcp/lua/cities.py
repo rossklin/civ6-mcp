@@ -27,8 +27,9 @@ def build_cities_query(only_city_ids: list[int] | None = None) -> str:
     """InGame context: the Cities section of the full game state, as text.
 
     The Lua lives in ``cities.lua`` and prints the section directly: per
-    city a summary line, its buildings, the tiles it can buy and its
-    production options, then the distances between cities.
+    city a summary line, its buildings, the tiles its citizens work, the
+    tiles it can buy and its production options, then the distances between
+    cities.
 
     ``only_city_ids`` limits the description to those cities (used to
     describe a city that was just founded); None describes all of them. With

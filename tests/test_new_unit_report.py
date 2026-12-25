@@ -114,6 +114,11 @@ class TestCitiesQueryFilter:
         # The engine lookup is made in the shared helper only
         assert lua.count("CityManager.GetCommandTargets(") == 1
 
+    def test_worked_tiles_are_listed(self):
+        lua = lq.build_cities_query()
+        assert "print(workedTilesLine(c))" in lua
+        assert "plot:GetWorkerCount()" in lua
+
 
 class TestFoundCity:
     _CITY = [

@@ -1180,6 +1180,20 @@ Live-verified at T32 on 2026-12-23 (Zulu, three cities), through `get_full_game_
 - On the next read the tile was gone from the line and (35,27), which borders it, had been added.
 - Not yet seen: a listed tile that costs more than the gold we have, and a city with no tiles to buy.
 
+### Tiles worked by citizens
+
+Added 2026-12-25 from the game's `PlotToolTip.lua`. Each city in `cities.lua` has a "Tiles worked by citizens" line. It goes through `Map.GetCityPlots():GetPurchasedPlots(city)` and lists the tiles where `plot:GetWorkerCount()` is above 0. The tooltip shows the same number as the citizens working a tile; on a district tile it is taken to be the number of specialists.
+
+The city center is left out, as it is worked without a citizen. The line gives the citizens found and the population ("5 of 6 citizens"), so a wrong assumption here, or a citizen without a tile, shows as a difference.
+
+Live-verified at T67 on 2026-12-25 (Cree, six cities), through `get_full_game_state`:
+
+- The citizens found equalled the population in all six cities (2 to 7), and every listed tile belonged to the city that listed it.
+- The one specialist the project owner had assigned was listed as `27,23 (1 specialist in DISTRICT_CAMPUS)`, on the city's Campus.
+- Not yet seen: the line changing after citizens are reassigned, two or more specialists in a district, and a citizen without a tile. The tiles were not compared one by one with the game's citizen view.
+
+`set_city_focus` could not be used to test a reassignment: it answered `FOCUS_SET` for four cities, but the game's UI showed no focus on any city and no worked tile changed. The command does not read the focus back. The cause is not known.
+
 ### Faith purchase costs
 
 Read from the game's `ProductionPanel.lua` on 2026-12-01 (`ComposeUnitForPurchase`, `ComposeBldgForPurchase`, `ComposeDistrictForPurchase`). An item is offered for faith when its `PurchaseYield` is `YIELD_FAITH` or `city:GetGold():IsUnitFaithPurchaseEnabled(hash)` / `IsBuildingFaithPurchaseEnabled(hash)` is true, and `CityManager.CanStartCommand(city, CityCommandTypes.PURCHASE, true, params, false)` passes. The cost is `city:GetGold():GetPurchaseCost(yieldIndex, hash, formation)` for units and without the formation for buildings and districts. `cities.lua` follows this.

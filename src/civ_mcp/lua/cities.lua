@@ -337,6 +337,44 @@ local function purchasableTilesLine(c)
     if not ok then return "WARNING: the purchasable tiles could not be read: " .. tostring(res) end
     return "Purchasable tiles, x,y (gold cost): " .. res
 end
+-- The tiles the city's citizens work, nearest the city center first, as one
+-- line. plot:GetWorkerCount() is what the game's plot tooltip shows as
+-- citizens working a tile (PlotToolTip.lua); on a district tile it is the
+-- number of specialists. The city center is left out: it is always worked
+-- and takes no citizen. The heading compares the citizens found with the
+-- population, so citizens without a tile show up as a difference.
+local function workedTilesLine(c)
+    local ok, res = pcall(function()
+        local cx, cy = c:GetX(), c:GetY()
+        local tiles = {}
+        local working = 0
+        for _, plotId in ipairs(Map.GetCityPlots():GetPurchasedPlots(c)) do
+            local plot = Map.GetPlotByIndex(plotId)
+            local x, y = plot:GetX(), plot:GetY()
+            local n = plot:GetWorkerCount()
+            if n > 0 and not (x == cx and y == cy) then
+                working = working + n
+                local text = x .. "," .. y
+                local dIdx = plot:GetDistrictType()
+                local dInfo = dIdx >= 0 and GameInfo.Districts[dIdx]
+                if dInfo then
+                    text = text .. " (" .. n .. " specialist" .. (n > 1 and "s" or "") .. " in " .. dInfo.DistrictType .. ")"
+                end
+                tiles[#tiles + 1] = {id = plotId, dist = Map.GetPlotDistance(cx, cy, x, y), text = text}
+            end
+        end
+        table.sort(tiles, function(a, b)
+            if a.dist ~= b.dist then return a.dist < b.dist end
+            return a.id < b.id
+        end)
+        local shown = {}
+        for i, t in ipairs(tiles) do shown[i] = t.text end
+        return "Tiles worked by citizens, x,y (" .. working .. " of " .. c:GetPopulation() .. " citizens, city center not listed): "
+            .. (#shown > 0 and table.concat(shown, ", ") or "none")
+    end)
+    if not ok then return "WARNING: the worked tiles could not be read: " .. tostring(res) end
+    return res
+end
 local function describeCity(c, nm)
     local bq = c:GetBuildQueue()
     local producing = "nothing"
@@ -458,6 +496,7 @@ local function describeCity(c, nm)
     if #allBuildings > 0 then
         print("Buildings:" .. table.concat(allBuildings, ","))
     end
+    print(workedTilesLine(c))
     print(purchasableTilesLine(c))
     print("Production options for city " .. nm .. " (" .. c:GetID() .. ")")
     print(CityProductionOptions(c:GetID()))
