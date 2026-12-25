@@ -197,7 +197,7 @@ Command output:
 - `game:` lines come from the game asynchronously, so one can end up under a later command of the batch than the one that caused it. Use the coordinates and unit names in the line to tell what it belongs to, not its position in the output.
 - The name in brackets after a floating number is what the number belongs to. A bare `-36` is a unit's HP, `-36 Health` is a district's garrison HP and `-79 Defenses` its walls. Other floating texts on a city center, such as religious pressure or XP, list both the units there and the city, because the game does not say which one is meant.
 - A notification can be out of date within a batch. For example "Choose a Technology" can appear after `found_city` although `set_research` is in the same batch. If the command that resolves it reports success, ignore the notification.
-- `STOPPED_MID_PATH (moves exhausted)` means the unit ran out of movement points before it reached the target. This can happen even if the unit has movement points left, if the points are not sufficient to enter the next tile, or the tile is blocked.
+- `STOPPED_MID_PATH (moves exhausted)` means the unit ran out of movement points or hit a blocker before it reached the target. This can happen even if the unit has movement points left, if the points are not sufficient to enter the next tile.
 - `moves_left:N` at the end of a move's output is the unit's movement points after the move.
 - The attacker's position is not reported after a melee kill, because the attacker always moves to the target's tile.
 - A formation move reports the position of one unit only. All units of a formation are by definition on the same tile.
@@ -223,6 +223,7 @@ Other:
 - If your civilian unit is captured, this will be reported under "Units no longer on the map", but you can see the unit listed under the foreign civ that captured it.
 - City loyalty info has no detail.
 - Great person activation requirement not visible until after recruiting.
+- When moving units, the message `BLOCKED ({reason})` is intended for when the unit can not move at all due to some condition. However if you called move_unit on a unit that had already moved and was at less than full movement points, you can get this message simply due to insufficient movement points to enter the target tile.
 
 ### What to do when you don't understand how something works
 Searching the civilopedia takes less than 0.1 seconds. Reading the rules explains the rules. Rather than repeated trial and error on some command where you don't fully understand the mechanisms, take the time to read the civilopedia. You have time for this. It is invaluable for anything that is not explained in sufficient detail in this reference or the tool output. 
