@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from pathlib import Path
 
-log = logging.getLogger(__name__)
+log =logging.getLogger(__name__)
 
 SENTINEL = "---END---"
 
@@ -38,6 +39,11 @@ def lua_quote(s: str) -> str:
     s = s.replace("\\", "\\\\").replace('"', '\\"').replace("\r", "")
     s = s.replace("\n", "\\n")
     return '"' + s + '"'
+
+
+def lua_string_set(items: Iterable[str]) -> str:
+    """A Lua table literal with each string as a key, ``{["a"]=true}``."""
+    return "{" + ", ".join(f"[{lua_quote(s)}]=true" for s in items) + "}"
 
 
 class FreeText:

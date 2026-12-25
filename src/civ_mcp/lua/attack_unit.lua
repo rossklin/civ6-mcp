@@ -12,6 +12,9 @@
 --   __UNIT_ID__             -> engine unit id (UnitManager.GetUnit key)
 --   __TARGET_X__            -> target tile X
 --   __TARGET_Y__            -> target tile Y
+--   __PRESENT_TARGETS__     -> what really stands on the tile, read from
+--                           GameCore just before: a set of "owner:unit id"
+--                           keys (see targetGoneError in attack_rules.lua)
 --
 -- Attack validity follows the shared attack rules, the same ones units.lua
 -- (the game-state attack listing, checked against the game's own UI source)
@@ -39,8 +42,7 @@
 --     units cannot attack military/civilian units. A SUPPORT unit
 --     (FORMATION_CLASS_SUPPORT) stacks with the defender like a civilian
 --     and is the target only when it stands alone - attacking a lone
---     support unit kills it (the OK line then carries
---     target_class:SUPPORT). A hostile DEFENSIBLE DISTRICT (city center,
+--     support unit kills it. A hostile DEFENSIBLE DISTRICT (city center,
 --     encampment, ... - GameInfo HitPoints > 0) outranks the units on its
 --     tile: combat targets the district, its garrisoned units are not
 --     separately targetable and take no damage while its defenses stand.
@@ -74,10 +76,11 @@
 -- attacker's real position when the charge stopped short.
 --
 -- Emits OK:RANGE_ATTACK / OK:AIR_ATTACK / OK:MELEE_ATTACK /
--- OK:THEOLOGICAL_ATTACK / OK:CAPTURE / OK:DISPLACE (the pre_hp:/your HP: fields feed
--- game_state.attack_unit's post-combat GameCore poll; for a district
--- target pre_hp is the defense layer that takes damage - walls first,
--- else the district HP) or ERR:* with a specific reason.
+-- OK:THEOLOGICAL_ATTACK / OK:CAPTURE / OK:DISPLACE or ERR:* with a specific
+-- reason. The line of an attack ends with target_class: MILITARY, DISTRICT,
+-- RELIGIOUS or SUPPORT, which tells game_state.attack_unit whose HP to
+-- compare in its GameCore reads (attack_outcome_query.lua). No HP is
+-- printed here: right after another attack InGame still shows the old one.
 
 __LUA_ATTACK_RULES__
 
@@ -139,12 +142,11 @@ local function ownerDisplayName(pid)
 end
 
 -- The combat target (district, defender, religious unit or lone support
--- unit - tagged target_class:SUPPORT so the caller's GameCore poll reads
--- the support unit, not a defender, as the enemy), or else an unescorted
--- civilian next to a melee-capable attacker: a capture, or a displacement
--- when the civilian retreats to its owner's nearest city instead (same
--- engine order, isCapture covers both; isDisplace tells them apart).
-local simName, simHP, simMax = nil, 0, 0
+-- unit), or else an unescorted civilian next to a melee-capable attacker: a
+-- capture, or a displacement when the civilian retreats to its owner's
+-- nearest city instead (same engine order, isCapture covers both;
+-- isDisplace tells them apart).
+local simName, simOwner, simUnitId = nil, -1, -1
 local isCapture = false
 local isDisplace = false
 -- What moving onto the unescorted civilian does, for the messages.
@@ -154,13 +156,12 @@ if tile.civ ~= nil and tile.civ.retreats then
     civNote = " It cannot be captured: a unit that moves onto it sends it back to its owner's nearest city."
 end
 local isTheological = tile.kind == "theological"
-local isSupport = tile.kind == "support"
 if tile.kind == "district" then
-    simName, simHP, simMax = tile.district.type, tile.district.hp, tile.district.max
+    simName, simOwner = tile.district.type, tile.district.owner
 elseif tile.target ~= nil then
-    simName, simHP, simMax = tile.target.type, tile.target.hp, tile.target.max
+    simName, simOwner, simUnitId = tile.target.type, tile.target.owner, tile.target.unit:GetID()
 elseif tile.civ ~= nil and cs > 0 and dist == 1 and not isAir then
-    simName, simHP, simMax = tile.civ.type, tile.civ.hp, tile.civ.max
+    simName, simOwner, simUnitId = tile.civ.type, tile.civ.owner, tile.civ.unit:GetID()
     isCapture = true
     isDisplace = tile.civ.retreats
 end
@@ -196,8 +197,19 @@ if simName == nil then
     return
 end
 
-local myHP = unit:GetMaxDamage() - unit:GetDamage()
-local classNote = isSupport and "|target_class:SUPPORT" or ""
+-- The target must still exist in GameCore. This also keeps a melee unit from
+-- walking onto the tile of a defender that has just died, which would
+-- capture a civilian left behind there.
+local goneError = targetGoneError(__PRESENT_TARGETS__, simName, simOwner, simUnitId, tx, ty)
+if goneError ~= nil then
+    print(goneError)
+    print("__MCP_SENTINEL_TAG__")
+    return
+end
+
+-- Not used for a capture or a displacement, which engage nothing (kind nil).
+local TARGET_CLASSES = { district = "DISTRICT", military = "MILITARY", theological = "RELIGIOUS", support = "SUPPORT" }
+local classNote = "|target_class:" .. (TARGET_CLASSES[tile.kind or ""] or "NONE")
 local params = {}
 params[UnitOperationTypes.PARAM_X] = tx
 params[UnitOperationTypes.PARAM_Y] = ty
@@ -221,7 +233,7 @@ if isAir then
         return
     end
     UnitManager.RequestOperation(unit, UnitOperationTypes.AIR_ATTACK, params)
-    print("OK:AIR_ATTACK|target:" .. simName .. " at (" .. tx .. "," .. ty .. ")|pre_hp:" .. simHP .. "/" .. simMax .. "|your HP:" .. myHP .. "|range:" .. rng .. " dist:" .. dist .. classNote)
+    print("OK:AIR_ATTACK|target:" .. simName .. " at (" .. tx .. "," .. ty .. ")|range:" .. rng .. " dist:" .. dist .. classNote)
     print("__MCP_SENTINEL_TAG__")
     return
 end
@@ -242,7 +254,7 @@ if not isCapture and not isTheological and firesRanged then
         return
     end
     UnitManager.RequestOperation(unit, UnitOperationTypes.RANGE_ATTACK, params)
-    print("OK:RANGE_ATTACK|target:" .. simName .. " at (" .. tx .. "," .. ty .. ")|pre_hp:" .. simHP .. "/" .. simMax .. "|your HP:" .. myHP .. "|range:" .. rng .. " dist:" .. dist .. classNote)
+    print("OK:RANGE_ATTACK|target:" .. simName .. " at (" .. tx .. "," .. ty .. ")|range:" .. rng .. " dist:" .. dist .. classNote)
     print("__MCP_SENTINEL_TAG__")
     return
 end
@@ -305,7 +317,7 @@ if isDisplace then
 elseif isCapture then
     print("OK:CAPTURE|unit:" .. simName .. " at (" .. tx .. "," .. ty .. ")")
 elseif isTheological then
-    print("OK:THEOLOGICAL_ATTACK|target:" .. simName .. " at (" .. tx .. "," .. ty .. ")|pre_hp:" .. simHP .. "/" .. simMax .. "|your HP:" .. myHP)
+    print("OK:THEOLOGICAL_ATTACK|target:" .. simName .. " at (" .. tx .. "," .. ty .. ")" .. classNote)
 else
     -- A civilian stacked with the defender is captured if the melee attack
     -- kills its escort (matches the units.lua ~captures: target listing;
@@ -318,6 +330,6 @@ else
     elseif tile.civ ~= nil then
         capNote = "|captures:" .. tile.civ.type .. " if the defender dies"
     end
-    print("OK:MELEE_ATTACK|target:" .. simName .. " at (" .. tx .. "," .. ty .. ")|pre_hp:" .. simHP .. "/" .. simMax .. "|your HP:" .. myHP .. "|CS:" .. cs .. capNote .. classNote)
+    print("OK:MELEE_ATTACK|target:" .. simName .. " at (" .. tx .. "," .. ty .. ")|CS:" .. cs .. capNote .. classNote)
 end
 print("__MCP_SENTINEL_TAG__")

@@ -162,8 +162,7 @@ for i, u in Players[id]:GetUnits():Members() do
                         -- else, for a religious attacker, the religious
                         -- unit; else a support unit standing alone. The
                         -- district's HP is the defense layer that takes the
-                        -- damage (walls first, else district HP) - the same
-                        -- layer attack_unit.lua reports as pre_hp.
+                        -- damage (walls first, else district HP).
                         local tile = classifyAttackTile(id, tx, ty, aIsReligious)
                         do
                             -- An unescorted hostile civilian (cleared by the

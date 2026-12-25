@@ -16,8 +16,9 @@
 --
 -- Use only calls that exist in both contexts. Gold and research progress are
 -- here because they change on almost every turn; moves, population and
--- buildings because they are what an agent acts on. Unit HP is left out on
--- purpose: InGame keeps the old value after combat for the rest of the turn.
+-- buildings because they are what an agent acts on. Unit HP is left out: it
+-- was thought to stay old in InGame after combat for the rest of the turn,
+-- but it catches up within about a second, so it could be added.
 --
 -- Emits:
 --   SEAT_ACTIVE|bool    whether the seat is the local player with its turn

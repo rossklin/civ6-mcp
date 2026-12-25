@@ -435,6 +435,7 @@ Do not use `WebFetch` or web search to look up rules. It would cause a blocking 
 - Attacking consumes all remaining movement.
 - Attacking a target that is too far away will cause your unit to move towards it, expending all movement without completing the attack.
 - If your unit is next to the target but has too few movement points left to enter its tile, the attack does not happen: `attack_unit` says so and cancels the order. The unit keeps its remaining movement points.
+- `TARGET_GONE` means an earlier attack already killed that target or captured that city. Nothing was ordered, so the unit can still act.
 - Ranged attacks don't take damage; melee attacks do
 - Forests/mountains block ranged LOS — targets with blocked LOS are filtered from attack lists
 - Fortified units: +4 defense

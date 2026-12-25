@@ -639,17 +639,15 @@ class TestBuildAttackUnit:
         assert "ERR:STOPPED_SHORT" not in lua
         assert "newDist" not in lua
         outcome = lq.build_attack_outcome_query(7, 12, 4)
-        assert '"|att_pos:"' in outcome
-        assert '"|att_dist:"' in outcome
+        assert "Map.GetPlotDistance(ax, ay, tx, ty)" in outcome
 
     def test_defensible_district_is_combat_target(self):
         """A hostile defensible district (GameInfo HitPoints > 0 - city
         center, encampment) IS the combat target: garrisoned units are not
         separately targetable and take no damage while its defenses stand.
-        pre_hp/enemy stats report the layer that takes damage (walls first,
-        else district HP). City capture surfaces as enemy:CAPTURED_CITY in
-        the outcome query, and capture verification is a separate
-        ownership-only query."""
+        The outcome query reports its walls and its own HP, and whether it
+        is ours after a city capture; the capture of a civilian is verified
+        by a separate ownership-only query."""
         lua = lq.build_attack_unit(7, 12, 4)
         assert "(dInfo.HitPoints or 0) <= 0" in lua
         assert "DISTRICT_OUTER" in lua
@@ -660,8 +658,9 @@ class TestBuildAttackUnit:
         )
         assert 'if tile.kind == "district" then' in lua
         outcome = lq.build_attack_outcome_query(7, 12, 4)
-        assert "CAPTURED_CITY" in outcome
+        assert "dOwner == me)" in outcome
         assert "DISTRICT_OUTER" in outcome
+        assert "DISTRICT_GARRISON" in outcome
         assert "OURS|" not in outcome  # ownership check lives elsewhere
         cap = lq.build_capture_outcome_query(12, 4)
         assert 'print("OURS|"' in cap
@@ -693,9 +692,10 @@ class TestBuildAttackUnit:
         # DISPLACE: a civilian that retreats instead of being captured
         assert "OK:DISPLACE|" in lua
         assert "CanRetreatWhenCaptured" in lua
-        # pre_hp:/your HP: fields feed _extract_pre_hp/_extract_attacker_pre_hp
-        assert "pre_hp:" in lua
-        assert "your HP:" in lua
+        # Every kind of attack names the target whose HP is compared
+        assert lua.count(".. classNote)") == 4
+        for name in ("DISTRICT", "MILITARY", "RELIGIOUS", "SUPPORT"):
+            assert f'= "{name}"' in lua
 
 
 class _StubConnection:
@@ -714,21 +714,30 @@ class _StubConnection:
         return self._read_lines
 
 
-class _QueuedWriteConnection:
-    """One reply per execute_write (the last one repeats), a fixed reply for
-    every execute_read; records the Lua written."""
+class _QueuedConnection:
+    """One reply per execute_write and per execute_read (the last one of each
+    repeats); records the Lua sent. An exception in a queue is raised."""
 
-    def __init__(self, writes, read_lines):
+    def __init__(self, writes, reads):
         self._writes = list(writes)
-        self._read_lines = read_lines
+        self._reads = list(reads)
         self.sent = []
+        self.read = []
+
+    @staticmethod
+    def _reply(queue, count):
+        reply = queue[min(count, len(queue)) - 1]
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
 
     async def execute_write(self, lua):
         self.sent.append(lua)
-        return self._writes[min(len(self.sent), len(self._writes)) - 1]
+        return self._reply(self._writes, len(self.sent))
 
     async def execute_read(self, lua):
-        return self._read_lines
+        self.read.append(lua)
+        return self._reply(self._reads, len(self.read))
 
 
 class TestGameStateUnitAction:
@@ -793,143 +802,215 @@ class TestSkipRemainingUnits:
 class TestGameStateAttackUnit:
     """The GameCore poll settles the outcomes the Lua layer cannot prove:
     damage (any attack changes at least one combatant's HP or the district
-    defense HP), city capture (CAPTURED_CITY), and civilian capture by
-    ownership change (OURS| from the dedicated capture query)."""
+    defense HP), city capture (the district is ours), and civilian capture by
+    ownership change (OURS| from the dedicated capture query).
 
-    def test_capture_verified_by_ownership(self):
-        conn = _StubConnection(
-            ["OK:CAPTURE|unit:UNIT_SETTLER at (12,4)", "---END---"],
-            read_lines=[
-                "OURS|UNIT_WARRIOR",
-                "OURS|UNIT_SETTLER",
-                "---END---",
-            ],
-        )
+    The first GameCore read gives the state before the attack, the ones after
+    the order are compared with it."""
+
+    @pytest.fixture(autouse=True)
+    def _no_sleep(self, monkeypatch):
+        import civ_mcp.game_state as game_state
+
+        async def no_sleep(_):
+            return None
+
+        monkeypatch.setattr(game_state.asyncio, "sleep", no_sleep)
+
+    @staticmethod
+    def _state(att_hp=100, enemy_hp=88, pos=(7, 6), dist=1, enemy_id=5, extra=()):
+        """A combat state reply; None as an HP leaves that side out."""
+        lines = [
+            "ATTACKER|none"
+            if att_hp is None
+            else f"ATTACKER|{att_hp}|100|{pos[0]}|{pos[1]}|{dist}"
+        ]
+        if enemy_hp is not None:
+            lines.append(
+                f"TARGET|MILITARY|UNIT_MAN_AT_ARMS|0|{enemy_id}|{enemy_hp}|100|0|0|0"
+            )
+        return [*lines, *extra, "---END---"]
+
+    @staticmethod
+    def _city(gar, walls, wall_max=100, mine=0, owner=0):
+        """A combat state reply for a city center with a unit in it."""
+        return [
+            "ATTACKER|100|100|7|6|1",
+            f"TARGET|DISTRICT|DISTRICT_CITY_CENTER|{owner}|-1|{gar}|200|{walls}|{wall_max}|{mine}",
+            "TARGET|MILITARY|UNIT_ARCHER|0|9|100|100|0|0|0",
+            "---END---",
+        ]
+
+    _MELEE_OK = [
+        "OK:MELEE_ATTACK|target:UNIT_MAN_AT_ARMS at (7,7)|CS:40|target_class:MILITARY",
+        "---END---",
+    ]
+    _RANGE_CITY_OK = [
+        "OK:RANGE_ATTACK|target:DISTRICT_CITY_CENTER at (7,7)|range:2 dist:1|target_class:DISTRICT",
+        "---END---",
+    ]
+
+    def _attack(self, writes, *reads):
+        conn = _QueuedConnection(writes, reads)
         gs = GameState.__new__(GameState)
         gs.conn = conn
-        result = asyncio.run(gs.attack_unit(7, 12, 4))
+        return asyncio.run(gs.attack_unit(1638400, 7, 7)), conn
+
+    def test_capture_verified_by_ownership(self):
+        result, _ = self._attack(
+            [["OK:CAPTURE|unit:UNIT_SETTLER at (7,7)", "---END---"]],
+            self._state(enemy_hp=None),
+            ["OURS|UNIT_WARRIOR", "OURS|UNIT_SETTLER", "---END---"],
+        )
         assert result.startswith("CAPTURE|unit:UNIT_SETTLER")
         assert "captured — the unit is yours" in result
 
     def test_capture_failure_reported_by_ownership(self):
         # No OURS|UNIT_SETTLER at the tile — the order silently no-opped
-        conn = _StubConnection(
-            ["OK:CAPTURE|unit:UNIT_SETTLER at (12,4)", "---END---"],
-            read_lines=["---END---"],
+        result, _ = self._attack(
+            [["OK:CAPTURE|unit:UNIT_SETTLER at (7,7)"], ["PENDING|none"]],
+            self._state(enemy_hp=None),
+            ["---END---"],
         )
-        gs = GameState.__new__(GameState)
-        gs.conn = conn
-        result = asyncio.run(gs.attack_unit(7, 12, 4))
         assert "capture did NOT complete" in result
         assert "UNIT_SETTLER" in result
 
     def test_displace_verified_by_position(self):
         # A great person is not captured: no ownership change, the attacker
         # standing on the tile is the proof.
-        conn = _StubConnection(
-            ["OK:DISPLACE|unit:UNIT_GREAT_GENERAL at (12,4)", "---END---"],
-            read_lines=["POS|12|4", "---END---"],
+        result, _ = self._attack(
+            [["OK:DISPLACE|unit:UNIT_GREAT_GENERAL at (7,7)", "---END---"]],
+            self._state(enemy_hp=None),
+            ["POS|7|7", "---END---"],
         )
-        gs = GameState.__new__(GameState)
-        gs.conn = conn
-        result = asyncio.run(gs.attack_unit(7, 12, 4))
         assert result.startswith("DISPLACE|unit:UNIT_GREAT_GENERAL")
         assert "was not captured" in result
         assert "retreated to its owner's nearest city" in result
-        assert "holds (12,4)" in result
+        assert "holds (7,7)" in result
         assert "did NOT complete" not in result
 
     def test_displace_failure_reported_by_position(self):
-        conn = _StubConnection(
-            ["OK:DISPLACE|unit:UNIT_GREAT_GENERAL at (12,4)", "---END---"],
-            read_lines=["POS|11|4", "---END---"],
+        result, _ = self._attack(
+            [["OK:DISPLACE|unit:UNIT_GREAT_GENERAL at (7,7)"], ["PENDING|none"]],
+            self._state(enemy_hp=None),
+            ["POS|7|6", "---END---"],
         )
-        gs = GameState.__new__(GameState)
-        gs.conn = conn
-        result = asyncio.run(gs.attack_unit(7, 12, 4))
         assert "did NOT complete" in result
-        assert "is at (11,4)" in result
-
-    def test_no_damage_reports_failure(self):
-        # Both HPs unchanged in GameCore -> the strike did not land; the
-        # failure string is kept separate from any combat stats
-        conn = _StubConnection(
-            [
-                "OK:MELEE_ATTACK|target:UNIT_WARRIOR at (12,4)|pre_hp:100/100|your HP:100|CS:30",
-                "---END---",
-            ],
-            read_lines=[
-                "OUTCOME|att_hp:100|att_max:100|enemy:UNIT_WARRIOR|enemy_hp:100|enemy_max:100",
-                "---END---",
-            ],
-        )
-        gs = GameState.__new__(GameState)
-        gs.conn = conn
-        result = asyncio.run(gs.attack_unit(7, 12, 4))
-        assert "Combat could not resolve" in result
+        assert "is at (7,6)" in result
 
     def test_charge_stopped_short_reports_real_position(self):
         # No damage and the attacker is still 2 tiles out in GameCore -> the
         # charge ran out of movement; the real position is reported
-        conn = _StubConnection(
-            [
-                "OK:MELEE_ATTACK|target:UNIT_WARRIOR at (12,4)|pre_hp:100/100|your HP:100|CS:30",
-                "---END---",
-            ],
-            read_lines=[
-                "OUTCOME|att_hp:100|att_max:100|att_pos:14,4|att_dist:2|enemy:UNIT_WARRIOR|enemy_hp:100|enemy_max:100",
-                "---END---",
-            ],
+        result, _ = self._attack(
+            [self._MELEE_OK],
+            self._state(pos=(7, 4), dist=3),
+            self._state(pos=(7, 5), dist=2),
         )
-        gs = GameState.__new__(GameState)
-        gs.conn = conn
-        result = asyncio.run(gs.attack_unit(7, 12, 4))
         assert "attack did NOT land" in result
-        assert "stopped at (14,4), 2 tiles from the target at (12,4)" in result
+        assert "stopped at (7,5), 2 tiles from the target at (7,7)" in result
         assert "order stays queued" in result
         assert "could not resolve" not in result
 
     def test_adjacent_no_damage_is_not_stopped_short(self):
         # Adjacent (dist 1) but nothing landed -> generic unresolved message
-        conn = _StubConnection(
-            [
-                "OK:MELEE_ATTACK|target:UNIT_WARRIOR at (12,4)|pre_hp:100/100|your HP:100|CS:30",
-                "---END---",
-            ],
-            read_lines=[
-                "OUTCOME|att_hp:100|att_max:100|att_pos:13,4|att_dist:1|enemy:UNIT_WARRIOR|enemy_hp:100|enemy_max:100",
-                "---END---",
-            ],
+        result, _ = self._attack(
+            [self._MELEE_OK, ["PENDING|none"]], self._state()
         )
-        gs = GameState.__new__(GameState)
-        gs.conn = conn
-        result = asyncio.run(gs.attack_unit(7, 12, 4))
         assert "Combat could not resolve" in result
         assert "attack did NOT land" not in result
         # No guess at the cause: the unit is next to its target
         assert "insufficient movement" not in result
-        assert "Your unit is at (13,4), 1 tile(s) from the target." in result
+        assert "Your unit is at (7,6), 1 tile(s) from the target." in result
 
-    _ADJACENT_NO_DAMAGE = [
-        "OUTCOME|att_hp:100|att_max:100|att_pos:7,6|att_dist:1|enemy:UNIT_MAN_AT_ARMS|enemy_hp:88|enemy_max:100",
-        "---END---",
-    ]
-    _MELEE_OK = [
-        "OK:MELEE_ATTACK|target:UNIT_MAN_AT_ARMS at (7,7)|pre_hp:88/100|your HP:100|CS:40",
-        "---END---",
-    ]
+    # --- Attacks after another attack in the same batch -------------------
 
-    def _attack(self, writes, read_lines):
-        conn = _QueuedWriteConnection(writes, read_lines)
-        gs = GameState.__new__(GameState)
-        gs.conn = conn
-        return asyncio.run(gs.attack_unit(1638400, 7, 7)), conn
+    def test_before_state_is_read_from_gamecore_ahead_of_the_order(self):
+        """InGame shows a combat's result a moment late, so its HP must not
+        be the "before": the attack Lua prints none, and tells the script
+        which targets still exist."""
+        _, conn = self._attack(
+            [self._MELEE_OK], self._state(enemy_hp=42), self._state(enemy_hp=5)
+        )
+        assert len(conn.read) == 2
+        assert "local attackerId = 1638400" in conn.read[0]
+        assert 'targetGoneError({["0:5"]=true}, simName' in conn.sent[0]
+        for lua in (conn.sent[0], lq.build_city_attack(3, 7, 7)):
+            assert "pre_hp:" not in lua
+            assert "your HP:" not in lua
+
+    def test_refused_second_attack_is_not_reported_as_landed(self):
+        """The target was hit by the attack before this one: 88 HP in
+        GameCore, still 100 in InGame. This attack is refused for movement,
+        and must be cancelled instead of passing for a hit."""
+        result, conn = self._attack(
+            [self._MELEE_OK, ["PENDING|7,6|1|2|2|0"], ["PENDING|none"]],
+            self._state(att_hp=80, enemy_hp=88),
+        )
+        assert "the attack did NOT happen" in result
+        assert "order was cancelled" in result
+        assert "enemy HP" not in result
+        assert len(conn.sent) == 3
+
+    def test_second_attack_waits_for_its_own_damage(self):
+        # The damage of this attack lands on the third poll
+        result, conn = self._attack(
+            [self._MELEE_OK],
+            self._state(enemy_hp=60),
+            self._state(enemy_hp=60),
+            self._state(enemy_hp=60),
+            self._state(att_hp=90, enemy_hp=25),
+        )
+        assert "enemy HP: 60 -> 25/100 | your HP: 100 -> 90" in result
+        assert len(conn.read) == 4
+
+    def test_target_already_gone_is_refused_by_the_lua(self):
+        """A target killed a moment ago can still be seen in InGame. The
+        check comes before every order."""
+        for lua, order in (
+            (lq.build_attack_unit(7, 12, 4, ["0:5"]), "UnitManager.RequestOperation"),
+            (
+                lq.build_city_attack(3, 12, 4, present_targets=["0:5"]),
+                "CityManager.RequestCommand(",
+            ),
+        ):
+            assert "ERR:TARGET_GONE|" in lua
+            assert lua.index('targetGoneError({["0:5"]=true}') < lua.index(order)
+        # Nothing there: every target InGame still shows is refused
+        assert "targetGoneError({}, " in lq.build_attack_unit(7, 12, 4)
+
+        result, conn = self._attack(
+            [["ERR:TARGET_GONE|UNIT_WARRIOR is no longer at (7,7)"]],
+            self._state(enemy_hp=None),
+        )
+        assert result.startswith("Error: TARGET_GONE")
+        assert len(conn.sent) == 1 and len(conn.read) == 1
+
+    @pytest.mark.parametrize(
+        "bad", [RuntimeError("tuner gone"), ["ERR:DISTRICT_LOOKUP|boom"], []]
+    )
+    def test_nothing_is_ordered_when_the_state_before_is_unreadable(self, bad, caplog):
+        result, conn = self._attack([self._MELEE_OK], bad)
+        assert result.startswith("Error: COMBAT_STATE_UNREADABLE")
+        assert conn.sent == []
+        assert "combat state read failed" in caplog.text
+
+    def test_unreadable_outcome_is_not_called_a_failed_attack(self, caplog):
+        result, conn = self._attack(
+            [self._MELEE_OK], self._state(), RuntimeError("tuner gone")
+        )
+        assert "outcome could not be read" in result
+        assert "could not resolve" not in result
+        # The order may have gone through, so it is not cancelled
+        assert len(conn.sent) == 1
+        assert "tuner gone" in caplog.text
+
+    # --- Orders the unit could not carry out ------------------------------
 
     def test_not_enough_movement_is_named_and_cancelled(self):
         # Live case T126: 1 move left next to a unit on a forest tile
         result, conn = self._attack(
             [self._MELEE_OK, ["PENDING|7,6|1|2|2|0"], ["PENDING|none"]],
-            self._ADJACENT_NO_DAMAGE,
+            self._state(),
         )
         assert "not enough movement" in result
         assert "at (7,6) with 1 of 2 movement points left" in result
@@ -943,14 +1024,14 @@ class TestGameStateAttackUnit:
     def test_river_crossing_does_not_state_a_misleading_cost(self):
         result, _ = self._attack(
             [self._MELEE_OK, ["PENDING|7,6|2|3|1|1"], ["PENDING|none"]],
-            self._ADJACENT_NO_DAMAGE,
+            self._state(),
         )
         assert "terrain costs 1, and crossing the river to it costs extra" in result
 
     def test_cost_that_explains_nothing_is_left_out(self):
         result, _ = self._attack(
             [self._MELEE_OK, ["PENDING|7,6|1.5|3|1|0"], ["PENDING|none"]],
-            self._ADJACENT_NO_DAMAGE,
+            self._state(),
         )
         assert "with 1.5 of 3 movement points left" in result
         assert "terrain costs" not in result
@@ -958,7 +1039,7 @@ class TestGameStateAttackUnit:
     def test_pending_at_full_movement_does_not_blame_movement(self):
         result, _ = self._attack(
             [self._MELEE_OK, ["PENDING|7,6|2|2|3|0"], ["PENDING|none"]],
-            self._ADJACENT_NO_DAMAGE,
+            self._state(),
         )
         assert "not enough movement" not in result
         assert "unknown reason" in result
@@ -967,7 +1048,7 @@ class TestGameStateAttackUnit:
     def test_unconfirmed_cancel_is_reported(self, caplog):
         result, _ = self._attack(
             [self._MELEE_OK, ["PENDING|7,6|1|2|2|0"]],
-            self._ADJACENT_NO_DAMAGE,
+            self._state(),
         )
         assert "order was cancelled" not in result
         assert "could not be confirmed as cancelled" in result
@@ -975,7 +1056,7 @@ class TestGameStateAttackUnit:
 
     def test_no_pending_order_keeps_the_generic_message(self):
         result, _ = self._attack(
-            [self._MELEE_OK, ["PENDING|none"]], self._ADJACENT_NO_DAMAGE
+            [self._MELEE_OK, ["PENDING|none"]], self._state()
         )
         assert "Combat could not resolve" in result
         assert "not enough movement" not in result
@@ -983,26 +1064,22 @@ class TestGameStateAttackUnit:
     def test_unreadable_pending_order_is_logged(self, caplog):
         result, _ = self._attack(
             [self._MELEE_OK, ["ERR:PENDING_ATTACK_FAILED|boom"]],
-            self._ADJACENT_NO_DAMAGE,
+            self._state(),
         )
         assert "Combat could not resolve" in result
         assert "boom" in caplog.text
 
     def test_landed_attack_never_touches_the_order(self):
         _, conn = self._attack(
-            [self._MELEE_OK],
-            [
-                "OUTCOME|att_hp:50|att_max:100|att_pos:7,6|att_dist:1|enemy:UNIT_MAN_AT_ARMS|enemy_hp:70|enemy_max:100",
-            ],
+            [self._MELEE_OK], self._state(), self._state(att_hp=50, enemy_hp=70)
         )
         assert len(conn.sent) == 1
 
     def test_charge_stopped_short_keeps_its_order(self):
         result, conn = self._attack(
             [self._MELEE_OK],
-            [
-                "OUTCOME|att_hp:100|att_max:100|att_pos:7,5|att_dist:2|enemy:UNIT_MAN_AT_ARMS|enemy_hp:88|enemy_max:100",
-            ],
+            self._state(pos=(7, 4), dist=3),
+            self._state(pos=(7, 5), dist=2),
         )
         assert "order stays queued" in result
         assert len(conn.sent) == 1
@@ -1015,6 +1092,7 @@ class TestGameStateAttackUnit:
                 ["PENDING|7,6|1|2|2|0"],
                 ["PENDING|none"],
             ],
+            self._state(enemy_hp=None),
             ["POS|7|6"] if kind == "DISPLACE" else [],
         )
         assert "not enough movement" in result
@@ -1027,55 +1105,67 @@ class TestGameStateAttackUnit:
         assert "UnitCommandTypes.CANCEL" in lua
         assert lua.rstrip().endswith('print("---END---")')
 
-    def test_city_capture_reported(self):
-        conn = _StubConnection(
-            [
-                "OK:MELEE_ATTACK|target:DISTRICT_CITY_CENTER at (12,4)|pre_hp:200/200|your HP:100|CS:30",
-                "---END---",
-            ],
-            read_lines=[
-                "OUTCOME|att_hp:100|att_max:100|enemy:CAPTURED_CITY",
-                "---END---",
-            ],
-        )
-        gs = GameState.__new__(GameState)
-        gs.conn = conn
-        result = asyncio.run(gs.attack_unit(7, 12, 4))
-        assert "city CAPTURED" in result
+    # --- What an attack that landed reports -------------------------------
 
-    def test_district_damage_resolves(self):
-        # Walls take the damage; the formatter covers district stats out of
-        # the box because they ride the enemy* variables
-        conn = _StubConnection(
+    def test_city_capture_reported(self):
+        result, _ = self._attack(
             [
-                "OK:RANGE_ATTACK|target:DISTRICT_CITY_CENTER at (12,4)|pre_hp:100/100|your HP:100|range:2 dist:2",
-                "---END---",
+                [
+                    "OK:MELEE_ATTACK|target:DISTRICT_CITY_CENTER at (7,7)|CS:30|target_class:DISTRICT"
+                ]
             ],
-            read_lines=[
-                "OUTCOME|att_hp:100|att_max:100|enemy:DISTRICT_CITY_CENTER|enemy_hp:82|enemy_max:100",
-                "---END---",
-            ],
+            self._city(1, 0),
+            self._city(100, 0, mine=1, owner=1),
         )
-        gs = GameState.__new__(GameState)
-        gs.conn = conn
-        result = asyncio.run(gs.attack_unit(7, 12, 4))
-        assert "enemy HP: 100 -> 82/100" in result
+        assert "city CAPTURED" in result
+        assert "enemy HP" not in result
+
+    def test_wall_damage_resolves(self):
+        result, _ = self._attack(
+            [self._RANGE_CITY_OK], self._city(200, 100), self._city(200, 82)
+        )
+        assert "enemy HP: 200 -> 200/200 | enemy walls: 100 -> 82/100" in result
         assert "your HP: 100 -> 100" in result
 
-    def test_melee_damage_resolves_normally(self):
-        conn = _StubConnection(
-            [
-                "OK:MELEE_ATTACK|target:UNIT_WARRIOR at (12,4)|pre_hp:100/100|your HP:100|CS:30",
-                "---END---",
-            ],
-            read_lines=[
-                "OUTCOME|att_hp:86|att_max:100|enemy:UNIT_WARRIOR|enemy_hp:62|enemy_max:100",
-                "---END---",
-            ],
+    def test_city_damage_behind_fallen_walls_resolves(self):
+        """With the walls at 0 only the city's own HP changes. Comparing the
+        walls alone called this "Combat could not resolve"."""
+        result, _ = self._attack(
+            [self._RANGE_CITY_OK], self._city(200, 0), self._city(170, 0)
         )
-        gs = GameState.__new__(GameState)
-        gs.conn = conn
-        result = asyncio.run(gs.attack_unit(7, 12, 4))
-        assert "enemy HP: 100 -> 62/100" in result
+        assert "enemy HP: 200 -> 170/200 | enemy walls: 0 -> 0/100" in result
+        assert "could not resolve" not in result
+
+    def test_city_without_walls_shows_no_walls(self):
+        result, _ = self._attack(
+            [self._RANGE_CITY_OK],
+            self._city(200, 0, wall_max=0),
+            self._city(170, 0, wall_max=0),
+        )
+        assert "enemy HP: 200 -> 170/200" in result
+        assert "walls" not in result
+
+    def test_melee_damage_resolves_normally(self):
+        result, _ = self._attack(
+            [self._MELEE_OK], self._state(), self._state(att_hp=86, enemy_hp=62)
+        )
+        assert "enemy HP: 88 -> 62/100" in result
         assert "your HP: 100 -> 86" in result
         assert "could not resolve" not in result
+
+    def test_kill_leaves_a_civilian_behind(self):
+        civilian = ["TARGET|CIVILIAN|UNIT_SETTLER|0|6|100|100|0|0|0"]
+        result, _ = self._attack(
+            [self._MELEE_OK],
+            self._state(extra=civilian),
+            self._state(enemy_hp=None, extra=civilian),
+        )
+        assert "enemy HP: 88 -> KILLED" in result
+
+    def test_attacker_killed(self):
+        result, _ = self._attack(
+            [self._MELEE_OK],
+            self._state(att_hp=10),
+            self._state(att_hp=None, enemy_hp=80),
+        )
+        assert "enemy HP: 88 -> 80/100 | your HP: 10 -> KILLED" in result

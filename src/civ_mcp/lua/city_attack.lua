@@ -15,6 +15,10 @@
 --                           for the city center
 --   __TARGET_X__, __TARGET_Y__
 --                           -> target tile
+--   __PRESENT_TARGETS__     -> what really stands on the target tile, read
+--                           from GameCore just before: a set of "owner:unit
+--                           id" keys (see targetGoneError in
+--                           attack_rules.lua)
 --
 -- The command side of district_strikes.lua (the "City and District Strikes"
 -- section of the game state), on the same shared rules, so that what is
@@ -33,10 +37,10 @@
 -- otherwise, as in the UI (WorldInput.lua CityRangeAttack and
 -- DistrictRangeAttack).
 --
--- Prints OK:CITY_RANGE_ATTACK|<attacker> -> <unit type>@x,y|pre_hp:hp/max
--- [|est_damage:N] (pre_hp feeds game_state.city_attack's GameCore outcome
--- poll, the read attack_unit uses) or
--- one ERR: line. The body runs in a function so every early exit still
+-- Prints OK:CITY_RANGE_ATTACK|<attacker> -> <unit type>@x,y[|est_damage:N]
+-- or one ERR: line. No HP is printed: right after another attack InGame
+-- still shows the old one, so game_state.city_attack reads it from GameCore,
+-- as attack_unit does. The body runs in a function so every early exit still
 -- reaches the sentinel print.
 
 __LUA_ATTACK_RULES__
@@ -110,6 +114,12 @@ local function strike()
         return
     end
 
+    local goneError = targetGoneError(__PRESENT_TARGETS__, target.target.type, target.target.owner, target.target.unit:GetID(), tx, ty)
+    if goneError ~= nil then
+        print(goneError)
+        return
+    end
+
     -- The engine's targets: range, line of sight and "already fired".
     local targetList, targetSet = strikeTargetPlots(attacker)
     local targetPlot = Map.GetPlot(tx, ty)
@@ -152,7 +162,6 @@ local function strike()
     local sim = simulateAttack(attacker.district, strikeProfile(), tx, ty)
     CityManager.RequestCommand(attacker.cmd, CityCommandTypes.RANGE_ATTACK, params)
     local line = "OK:CITY_RANGE_ATTACK|" .. label .. " -> " .. target.target.type .. "@" .. tx .. "," .. ty
-        .. "|pre_hp:" .. target.target.hp .. "/" .. target.target.max
     if sim ~= nil then line = line .. "|est_damage:" .. sim.dd end
     print(line)
 end

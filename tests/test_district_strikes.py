@@ -123,7 +123,6 @@ class TestCityAttackCommand:
             assert lua.index(err) < order
         assert "pCity:GetID() ~= cityId" in lua
         assert "OK:CITY_RANGE_ATTACK|" in lua
-        assert '"|pre_hp:" .. target.target.hp .. "/" .. target.target.max' in lua
 
     def test_game_state_refuses_half_a_district_tile(self):
         from civ_mcp.game_state import GameState
@@ -131,6 +130,8 @@ class TestCityAttackCommand:
         class Conn:
             async def execute_write(self, lua):
                 raise AssertionError("nothing may be sent")
+
+            execute_read = execute_write
 
         gs = GameState.__new__(GameState)
         gs.conn = Conn()
@@ -148,7 +149,7 @@ class TestCityAttackCommand:
 
             async def execute_write(self, lua):
                 self.writes += 1
-                return ["OK:CITY_RANGE_ATTACK|Ur -> UNIT_SCOUT@14,11|pre_hp:100/100|est_damage:48"]
+                return ["OK:CITY_RANGE_ATTACK|Ur -> UNIT_SCOUT@14,11|est_damage:48"]
 
             async def execute_read(self, lua):
                 self.reads.append(lua)
@@ -159,32 +160,38 @@ class TestCityAttackCommand:
         return asyncio.run(gs.city_attack(3, 14, 11)), gs.conn
 
     def test_outcome_is_read_from_gamecore_without_an_attacker(self, monkeypatch):
-        """InGame keeps the pre-combat HP, so the target is read in GameCore
-        with the query attack_unit uses, polled until the HP changes."""
+        """InGame shows the new HP a moment late, so the target is read in
+        GameCore with the query attack_unit uses: once before the order, then
+        polled until the HP changes."""
         import civ_mcp.game_state as game_state
 
         async def no_sleep(_):
             return None
 
         monkeypatch.setattr(game_state.asyncio, "sleep", no_sleep)
-        base = "OUTCOME|att_hp:-1|att_max:-1|att_pos:-1,-1|att_dist:-1|enemy:"
-        text, conn = self._strike(
-            [[base + "UNIT_SCOUT|enemy_hp:100|enemy_max:100"],
-             [base + "UNIT_SCOUT|enemy_hp:60|enemy_max:100"]]
-        )
-        assert text.endswith("Post-combat: enemy HP: 100 -> 60/100")
-        assert "yours" not in text
-        # One order, then only GameCore reads
-        assert conn.writes == 1 and len(conn.reads) == 2
+
+        def scout(hp):
+            return ["ATTACKER|none", f"TARGET|MILITARY|UNIT_SCOUT|0|5|{hp}|100|0|0|0"]
+
+        text, conn = self._strike([scout(70), scout(70), scout(18)])
+        assert text.endswith("Post-combat: enemy HP: 70 -> 18/100")
+        assert "your" not in text
+        # One order, the rest are GameCore reads
+        assert conn.writes == 1 and len(conn.reads) == 3
         assert "local attackerId = nil" in conn.reads[0]
         assert "__" not in conn.reads[0]
 
-        text, _ = self._strike([[base + "KILLED"]])
-        assert text.endswith("Post-combat: enemy HP: 100 -> KILLED")
+        text, _ = self._strike([scout(18), ["ATTACKER|none"]])
+        assert text.endswith("Post-combat: enemy HP: 18 -> KILLED")
 
-        text, conn = self._strike([[base + "UNIT_SCOUT|enemy_hp:100|enemy_max:100"]])
-        assert len(conn.reads) == 4
-        assert "has not changed (100/100)" in text
+        text, conn = self._strike([scout(70)])
+        assert len(conn.reads) == 5
+        assert "has not changed (70/100)" in text
+
+        # Without the state before it, no strike is ordered
+        text, conn = self._strike([["ERR:DISTRICT_LOOKUP|boom"]])
+        assert text.startswith("Error: COMBAT_STATE_UNREADABLE")
+        assert conn.writes == 0
 
     def test_outcome_query_still_checks_a_unit_attackers_id(self):
         lua = lq.build_attack_outcome_query(7, 12, 4)

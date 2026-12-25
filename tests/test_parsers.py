@@ -281,31 +281,58 @@ class TestParseUnits:
 
 
 class TestParseAttackOutcome:
-    def test_enemy_killed(self):
-        lines = ["OUTCOME|att_hp:88|att_max:100|enemy:KILLED", "---END---"]
-        outcome = parse_attack_outcome(lines)
-        assert outcome is not None
-        assert outcome.attacker_hp == 88
-        assert outcome.attacker_max == 100
-        assert outcome.enemy_present is False
+    def test_attacker_and_empty_tile(self):
+        outcome = parse_attack_outcome(["ATTACKER|88|100|7|6|1", "---END---"])
+        assert (outcome.attacker_hp, outcome.attacker_max) == (88, 100)
+        assert (outcome.attacker_x, outcome.attacker_y) == (7, 6)
+        assert outcome.attacker_dist == 1
+        assert outcome.targets == []
+        assert outcome.target("MILITARY") is None
 
-    def test_enemy_survives(self):
-        lines = ["OUTCOME|att_hp:80|att_max:100|enemy:UNIT_WARRIOR|enemy_hp:31|enemy_max:100"]
-        outcome = parse_attack_outcome(lines)
-        assert outcome is not None
-        assert outcome.enemy_present is True
-        assert outcome.enemy_type == "UNIT_WARRIOR"
-        assert outcome.enemy_hp == 31
-        assert outcome.enemy_max == 100
-        assert outcome.attacker_hp == 80
+    def test_no_attacker(self):
+        # A city strike, or an attacker that died
+        assert parse_attack_outcome(["ATTACKER|none"]).attacker_hp == -1
+
+    def test_targets_by_class(self):
+        outcome = parse_attack_outcome(
+            [
+                "ATTACKER|80|100|7|6|1",
+                "TARGET|DISTRICT|DISTRICT_CITY_CENTER|0|-1|170|200|0|100|0",
+                "TARGET|CIVILIAN|UNIT_SETTLER|0|6|100|100|0|0|0",
+                "TARGET|MILITARY|UNIT_WARRIOR|0|2293773|31|100|0|0|0",
+            ]
+        )
+        warrior = outcome.target("MILITARY")
+        assert warrior is not None
+        assert (warrior.type, warrior.hp, warrior.hp_max) == ("UNIT_WARRIOR", 31, 100)
+        city = outcome.target("DISTRICT")
+        assert city is not None
+        assert (city.hp, city.hp_max, city.wall_hp, city.wall_max) == (170, 200, 0, 100)
+        assert outcome.foreign_keys() == ["0:-1", "0:6", "0:2293773"]
 
     def test_captured_city(self):
-        # The target district's city now belongs to the local player
-        lines = ["OUTCOME|att_hp:100|att_max:100|enemy:CAPTURED_CITY"]
-        outcome = parse_attack_outcome(lines)
-        assert outcome is not None
-        assert outcome.enemy_present is False
-        assert outcome.enemy_type == "CAPTURED_CITY"
+        # The target district's city now belongs to the local player: it is
+        # no longer something to attack
+        outcome = parse_attack_outcome(
+            [
+                "ATTACKER|100|100|7|7|0",
+                "TARGET|DISTRICT|DISTRICT_CITY_CENTER|1|-1|100|200|0|0|1",
+            ]
+        )
+        city = outcome.target("DISTRICT")
+        assert city is not None and city.mine is True
+        assert outcome.foreign_keys() == []
+
+    @pytest.mark.parametrize(
+        "lines",
+        [
+            ["some other line"],
+            ["ATTACKER|80|100|7|6|1", "ERR:DISTRICT_LOOKUP|boom"],
+        ],
+    )
+    def test_failed_query_is_not_an_empty_tile(self, lines):
+        with pytest.raises(ValueError):
+            parse_attack_outcome(lines)
 
 
 class TestParseCaptureOutcome:
@@ -318,9 +345,6 @@ class TestParseCaptureOutcome:
 
     def test_no_ours_lines_empty(self):
         assert parse_capture_outcome(["---END---"]) == []
-
-    def test_no_outcome_line(self):
-        assert parse_attack_outcome(["some other line"]) is None
 
 
 # ---------------------------------------------------------------------------

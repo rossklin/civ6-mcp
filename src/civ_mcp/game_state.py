@@ -78,6 +78,17 @@ _DIPLO_AI_ANSWER_TIMEOUT = 8.0
 _DIPLO_AI_REJECT_SETTLE = 1.5
 _DIPLO_AI_TEARDOWN_SETTLE = 0.5
 
+# attack_unit and city_attack: the GameCore reads around the order failed.
+_COMBAT_STATE_UNREADABLE = (
+    "Error: COMBAT_STATE_UNREADABLE|The HP of the units involved could not be"
+    " read, so the result of the attack could not be checked. Nothing was"
+    " ordered; try again."
+)
+_OUTCOME_UNREADABLE = (
+    "the attack was ordered but its outcome could not be read. Check the unit"
+    " and the target in the game state."
+)
+
 # Result-message nouns for the three response-able actions.
 _DIPLO_ACTION_NOUNS: dict[str, str] = {
     "DECLARE_FRIENDSHIP": "friendship declaration",
@@ -391,8 +402,66 @@ class GameState:
             " UNITCOMMAND_CANCEL if you do not want that."
         )
 
+    async def _read_combat_state(
+        self, unit_id: int | None, target_x: int, target_y: int, what: str
+    ) -> lq.AttackOutcome | None:
+        """The HP of an attacker and of what is on a tile, from GameCore.
+
+        ``unit_id`` is None for a city or district strike. None when the read
+        failed (logged).
+        """
+        try:
+            return lq.parse_attack_outcome(
+                await self.conn.execute_read(
+                    lq.build_attack_outcome_query(unit_id, target_x, target_y)
+                )
+            )
+        except Exception:
+            log.warning("%s: combat state read failed", what, exc_info=True)
+            return None
+
+    async def _await_combat(
+        self,
+        before: lq.AttackOutcome,
+        target_class: str,
+        unit_id: int | None,
+        target_x: int,
+        target_y: int,
+        what: str,
+    ) -> tuple[lq.AttackOutcome | None, bool]:
+        """Poll GameCore until an ordered attack has changed something.
+
+        Returns the last state read (None when every read failed) and whether
+        the attack landed: a combat changes the HP of the target or of the
+        attacker, or removes one of them, compared to *before*.
+        """
+        after: lq.AttackOutcome | None = None
+        for _ in range(4):
+            await asyncio.sleep(0.4)
+            state = await self._read_combat_state(unit_id, target_x, target_y, what)
+            if state is None:
+                continue
+            after = state
+            if (
+                after.target(target_class) != before.target(target_class)
+                or after.attacker_hp != before.attacker_hp
+            ):
+                return after, True
+        return after, False
+
     async def attack_unit(self, unit_id: int, target_x: int, target_y: int) -> str:
-        lua = lq.build_attack_unit(unit_id, target_x, target_y)
+        # The state before the attack comes from GameCore, like the state
+        # after it. InGame shows a combat's result a moment late, so after
+        # another attack in the same batch its HP would differ from GameCore
+        # although this attack has done nothing.
+        before = await self._read_combat_state(
+            unit_id, target_x, target_y, "attack_unit"
+        )
+        if before is None:
+            return _COMBAT_STATE_UNREADABLE
+        lua = lq.build_attack_unit(
+            unit_id, target_x, target_y, before.foreign_keys()
+        )
         lines = await self.conn.execute_write(lua)
         for line in lines:
             if line.startswith("MCP_TRACE|"):
@@ -400,14 +469,13 @@ class GameState:
                 log.warning("attack_unit: %s", line[len("MCP_TRACE|") :])
         result = _action_result(lines)
         # Combat estimates now live in the game state (units section), not here.
-        # Post-combat HP is unreadable from InGame within the same turn (async
-        # combat resolution), but GameCore (execute_read) reflects the true
-        # state once resolved. Poll GameCore for the actual outcome. Every
-        # attack kind has a GameCore-verifiable effect: damage changes at
-        # least one combatant's HP, and a civilian capture changes the
-        # civilian's ownership (OURS| lines) — no damage lands for a capture.
-        # A civilian that retreats instead of being captured (great people)
-        # changes nothing but the attacker's position: it takes the tile.
+        # The order resolves asynchronously, so GameCore is polled for the
+        # actual outcome. Every attack kind has a GameCore-verifiable effect:
+        # damage changes at least one combatant's HP, and a civilian capture
+        # changes the civilian's ownership (OURS| lines) — no damage lands
+        # for a capture. A civilian that retreats instead of being captured
+        # (great people) changes nothing but the attacker's position: it
+        # takes the tile.
         if result.startswith("DISPLACE"):
             displaced_type = _extract_captured_type(result)
             now: tuple[int, int] | None = None
@@ -446,14 +514,11 @@ class GameState:
             is_melee or is_ranged or is_air or is_theological or is_capture
         ):
             return result
-        pre_enemy_hp = _extract_pre_hp(result)
-        pre_att_hp = _extract_attacker_pre_hp(result)
-        outcome: lq.AttackOutcome | None = None
-        resolved = False
         if is_capture:
             # No damage lands — verify by ownership: the captured unit joins
             # the local player and appears in the OURS| lines at the tile.
             captured_type = _extract_captured_type(result)
+            resolved = False
             for _ in range(4):
                 await asyncio.sleep(0.4)
                 try:
@@ -482,56 +547,27 @@ class GameState:
                 " silently blocked (popup/diplomacy) or movement rules prevented"
                 " entering the tile."
             )
-        # Which occupancy class the attack engaged — the outcome query reads
-        # that unit (not whatever else shares the tile) as the enemy.
-        if is_theological:
-            target_class = "RELIGIOUS"
-        elif "|target_class:SUPPORT" in result:
-            target_class = "SUPPORT"
-        else:
-            target_class = "MILITARY"
-        for _ in range(4):
-            await asyncio.sleep(0.4)
-            try:
-                out_lines = await self.conn.execute_read(
-                    lq.build_attack_outcome_query(
-                        unit_id, target_x, target_y, target_class=target_class
-                    )
-                )
-            except Exception as e:
-                log.debug("Attack outcome read failed: %s", e)
-                continue
-            query_err = next((l for l in out_lines if l.startswith("ERR:")), None)
-            if query_err is not None:
-                # The outcome query itself failed (not the attack) — say so
-                # instead of guessing an outcome.
-                log.warning("Attack outcome query failed: %s", query_err)
-                return (
-                    result
-                    + "\n  Post-combat: outcome could not be read — "
-                    + query_err
-                )
-            outcome = lq.parse_attack_outcome(out_lines)
-            if outcome is None:
-                continue
-            if not outcome.enemy_present:
-                resolved = True
-                break  # enemy gone -> killed
-            if pre_enemy_hp is not None and outcome.enemy_hp != pre_enemy_hp:
-                resolved = True
-                break  # enemy took damage
-            if (
-                pre_att_hp is not None
-                and outcome.attacker_hp >= 0
-                and outcome.attacker_hp != pre_att_hp
-            ):
-                resolved = True
-                break  # attacker took damage
+        # Which target on the tile the attack engaged; whatever else shares
+        # the tile is not compared.
+        class_match = re.search(r"\|target_class:([A-Z]+)", result)
+        target_class = class_match.group(1) if class_match else ""
+        if before.target(target_class) is None:
+            # The attack rules and the GameCore query sort units by the same
+            # occupancy classes, so this should not happen.
+            log.warning(
+                "attack_unit: no %r target at (%d,%d) in the state before the"
+                " attack %r: %s",
+                target_class, target_x, target_y, before, result,
+            )
+        outcome, resolved = await self._await_combat(
+            before, target_class, unit_id, target_x, target_y, "attack_unit"
+        )
+        if outcome is None:
+            return result + "\n  Post-combat: " + _OUTCOME_UNREADABLE
         pending_text = None
         if (
             not resolved
             and (is_melee or is_theological)
-            and outcome is not None
             and outcome.attacker_dist == 1
         ):
             # Next to the target and nothing happened: usually too few
@@ -540,16 +576,10 @@ class GameState:
                 unit_id, target_x, target_y
             )
         if resolved:
-            outcome_str = _format_attack_outcome(
-                outcome, pre_enemy_hp, pre_att_hp
-            )
+            outcome_str = _format_attack_outcome(before, outcome, target_class)
         elif pending_text is not None:
             outcome_str = pending_text
-        elif (
-            (is_melee or is_theological)
-            and outcome is not None
-            and outcome.attacker_dist > 1
-        ):
+        elif (is_melee or is_theological) and outcome.attacker_dist > 1:
             # A charge that ran out of movement before reaching the target.
             # Reported from the GameCore position: the attack Lua cannot
             # tell, its own position read is stale right after the order.
@@ -567,7 +597,7 @@ class GameState:
             # known here, so none is guessed (this used to say "probably
             # insufficient movement", also for a unit next to its target).
             where = ""
-            if outcome is not None and outcome.attacker_dist >= 0:
+            if outcome.attacker_dist >= 0:
                 where = (
                     f" Your unit is at ({outcome.attacker_x},{outcome.attacker_y}),"
                     f" {outcome.attacker_dist} tile(s) from the target."
@@ -601,7 +631,15 @@ class GameState:
                 " firing district's tile), or neither to fire from the city"
                 " center."
             )
-        lua = lq.build_city_attack(city_id, target_x, target_y, district_x, district_y)
+        # Before and after are both read from GameCore, as in attack_unit.
+        # There is no attacking unit, and a strike takes no damage back, so
+        # only the target is compared; it is always a military unit.
+        before = await self._read_combat_state(None, target_x, target_y, "city_attack")
+        if before is None:
+            return _COMBAT_STATE_UNREADABLE
+        lua = lq.build_city_attack(
+            city_id, target_x, target_y, district_x, district_y, before.foreign_keys()
+        )
         lines = await self.conn.execute_write(lua)
         for line in lines:
             if line.startswith("MCP_TRACE|"):
@@ -610,42 +648,20 @@ class GameState:
         result = _action_result(lines)
         if not result.startswith("CITY_RANGE_ATTACK"):
             return result
-        # The target's HP after the strike, read from GameCore like
-        # attack_unit does: InGame keeps the pre-combat HP for the rest of
-        # the turn (live-verified T53: 100/100 right after a 40-damage
-        # strike). There is no attacking unit, and a strike takes no damage
-        # back, so only the target is read. Polled until its HP changes or
-        # it is gone.
-        pre_hp = _extract_pre_hp(result)
-        outcome: lq.AttackOutcome | None = None
-        resolved = False
-        for _ in range(4):
-            await asyncio.sleep(0.4)
-            try:
-                out_lines = await self.conn.execute_read(
-                    lq.build_attack_outcome_query(None, target_x, target_y)
-                )
-            except Exception as e:
-                log.warning("City attack outcome read failed: %s", e)
-                continue
-            outcome = lq.parse_attack_outcome(out_lines)
-            if outcome is None:
-                log.warning("City attack outcome read gave no result: %s", out_lines)
-                continue
-            if not outcome.enemy_present or (
-                pre_hp is not None and outcome.enemy_hp != pre_hp
-            ):
-                resolved = True
-                break
-        if resolved:
-            outcome_str = _format_attack_outcome(outcome, pre_hp, None)
-        elif outcome is None:
-            outcome_str = "outcome could not be read."
+        outcome, resolved = await self._await_combat(
+            before, "MILITARY", None, target_x, target_y, "city_attack"
+        )
+        if outcome is None:
+            outcome_str = _OUTCOME_UNREADABLE
+        elif resolved:
+            outcome_str = _format_attack_outcome(before, outcome, "MILITARY")
         else:
+            target = outcome.target("MILITARY")
+            hp = f" ({target.hp}/{target.hp_max})" if target else ""
+            log.warning("city_attack: order accepted but no damage seen: %s", result)
             outcome_str = (
-                "the target's HP has not changed"
-                f" ({outcome.enemy_hp}/{outcome.enemy_max}), so the strike may"
-                " not have landed."
+                f"the target's HP has not changed{hp}, so the strike may not"
+                " have landed."
             )
         return result + "\n  Post-combat: " + outcome_str
 
@@ -2188,26 +2204,6 @@ def _action_result(lines: list[str]) -> str:
     return "\n".join(lines)
 
 
-def _extract_pre_hp(result: str) -> int | None:
-    """Extract pre-attack enemy HP from the attack result line (``pre_hp:N/``)."""
-    import re
-
-    m = re.search(r"pre_hp:(\d+)/", result)
-    if m:
-        return int(m.group(1))
-    return None
-
-
-def _extract_attacker_pre_hp(result: str) -> int | None:
-    """Extract pre-attack attacker HP from the ``your HP:N`` field."""
-    import re
-
-    m = re.search(r"your HP:(\d+)", result)
-    if m:
-        return int(m.group(1))
-    return None
-
-
 def _extract_captured_type(result: str) -> str:
     """Extract the civilian's unit type from a CAPTURE or DISPLACE result.
 
@@ -2258,33 +2254,28 @@ def _format_pending_attack(
 
 
 def _format_attack_outcome(
-    outcome: lq.AttackOutcome | None,
-    pre_enemy_hp: int | None,
-    pre_att_hp: int | None,
+    before: lq.AttackOutcome, after: lq.AttackOutcome, target_class: str
 ) -> str:
-    """Build the human-readable post-combat line from a GameCore outcome read."""
-    if outcome is None:
-        return "outcome unavailable (GameCore read failed)"
+    """The human-readable post-combat line, from the GameCore state before and
+    after an attack that landed."""
     parts: list[str] = []
-    if not outcome.enemy_present:
-        if outcome.enemy_type == "CAPTURED_CITY":
-            parts.append("city CAPTURED — it is yours")
-        elif pre_enemy_hp is not None:
-            parts.append(f"enemy HP: {pre_enemy_hp} -> KILLED")
+    old, new = before.target(target_class), after.target(target_class)
+    if new is not None and new.mine:
+        parts.append("city CAPTURED — it is yours")
+    elif old is not None:
+        if new is None or new.key != old.key:
+            # Another unit in its place (a different key) counts as gone too
+            gone = "GONE" if target_class == "DISTRICT" else "KILLED"
+            parts.append(f"enemy HP: {old.hp} -> {gone}")
         else:
-            parts.append("enemy KILLED")
-    else:
-        if pre_enemy_hp is not None:
-            parts.append(
-                f"enemy HP: {pre_enemy_hp} -> {outcome.enemy_hp}/{outcome.enemy_max}"
-            )
-        else:
-            parts.append(f"enemy HP: {outcome.enemy_hp}/{outcome.enemy_max}")
-    if outcome.attacker_hp >= 0:
-        if pre_att_hp is not None:
-            parts.append(f"your HP: {pre_att_hp} -> {outcome.attacker_hp}")
-        else:
-            parts.append(f"your HP: {outcome.attacker_hp}/{outcome.attacker_max}")
+            parts.append(f"enemy HP: {old.hp} -> {new.hp}/{new.hp_max}")
+            if old.wall_max > 0:
+                parts.append(
+                    f"enemy walls: {old.wall_hp} -> {new.wall_hp}/{new.wall_max}"
+                )
+    if before.attacker_hp >= 0:
+        now = after.attacker_hp if after.attacker_hp >= 0 else "KILLED"
+        parts.append(f"your HP: {before.attacker_hp} -> {now}")
     return " | ".join(parts)
 
 

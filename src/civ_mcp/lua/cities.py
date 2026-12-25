@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 
 from civ_mcp.lua._helpers import (
     _ITEM_PARAM_MAP,
@@ -16,6 +17,7 @@ from civ_mcp.lua._helpers import (
     lua_attack_rules,
     lua_production_check,
     lua_quote,
+    lua_string_set,
 )
 
 log = logging.getLogger(__name__)
@@ -51,6 +53,7 @@ def build_city_attack(
     target_y: int,
     district_x: int | None = None,
     district_y: int | None = None,
+    present_targets: Iterable[str] = (),
 ) -> str:
     """InGame context: fire the ranged strike of a city center or encampment.
 
@@ -61,7 +64,11 @@ def build_city_attack(
     target. Without ``district_x``/``district_y`` the city center fires; with
     them, the city's defensible district (an encampment) on that tile.
 
-    Prints ``OK:CITY_RANGE_ATTACK|...|pre_hp:hp/max`` or one ``ERR:`` line.
+    ``present_targets`` are the keys of what GameCore says is on the target
+    tile (``AttackOutcome.foreign_keys``); any other target is refused with
+    ``ERR:TARGET_GONE``.
+
+    Prints ``OK:CITY_RANGE_ATTACK|...`` or one ``ERR:`` line.
     """
     if (district_x is None) != (district_y is None):
         raise ValueError("district_x and district_y must be given together")
@@ -75,6 +82,7 @@ def build_city_attack(
         .replace("__DISTRICT_Y__", dy)
         .replace("__TARGET_X__", str(int(target_x)))
         .replace("__TARGET_Y__", str(int(target_y)))
+        .replace("__PRESENT_TARGETS__", lua_string_set(present_targets))
         .replace("__MCP_SENTINEL_TAG__", SENTINEL)
     )
 

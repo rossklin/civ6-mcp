@@ -167,7 +167,7 @@ Verified at T126 on 2026-12-24 (Rome at war with Cree), with one Legion at (7,6)
 
 Live-verified the same day on the same turn, through `execute_commands` after a server restart: the attack on (7,7) answered "not enough movement ... with 1 of 2 movement points left ... The tile's terrain costs 2. The order was cancelled", and the attack on (8,6) by the same Legion, next in the same batch, landed. Not yet seen: a river crossing, a capture, a displacement, theological combat, a charge that runs out of movement next to its target, and an order still queued at full movement.
 
-Known gap: `pre_hp` is stale for a second attack on the same target in one turn (see "City and district ranged strikes"), so such an attack can be reported as landed when it was refused for movement, and its order then stays queued.
+Until 2026-12-25 a refused attack that followed another one on the same target in the same batch could be reported as landed, and its order then stayed queued, because the HP before the attack was read in InGame. See "Combat HP" under "Which context has fresh state".
 
 ### Civilians that retreat instead of being captured
 
@@ -218,7 +218,7 @@ Live-verified at T53 on 2026-12-10 (Sumeria at war with Russia), through `get_fu
 - **Listing.** Shuruppak (walls) listed a fortified Russian Scout at distance 2: `est ~48 dmg (ranged), strength 28 vs 16`, with the modifier texts of both sides. The section's strength (25, `GetAttackStrength`) is the base value; the 28 in the fight includes the difficulty bonus. Cities without walls or without a target were left out, and no trace line appeared.
 - **Strike.** The command fired: popup "Shuruppak bombarded an enemy Scout! (40 damage)" and a `-40` floater, against the estimate of 48.
 - **Refusals.** `NO_WALLS` (Lagash), `NO_TARGETS` (Uruk, 11 tiles away, and Shuruppak when ordered a second time), `NOT_MILITARY` (a Russian Apostle) and `NO_STRIKE_DISTRICT` (a Holy Site tile given as `district_x`/`district_y`).
-- **InGame HP is stale after a strike too.** The InGame follow-up read `city_attack` used then (`attack_followup_query.lua`, since removed) still gave the Scout 100/100 right after the strike, as the "Combat HP" section below describes for unit attacks. `city_attack` now polls `attack_outcome_query.lua` in GameCore, as `attack_unit` does, with no attacker unit (`build_attack_outcome_query(None, ...)`).
+- **InGame HP is late after a strike too.** The InGame follow-up read `city_attack` used then (`attack_followup_query.lua`, since removed) still gave the Scout 100/100 right after the strike, see the "Combat HP" section below. `city_attack` now polls `attack_outcome_query.lua` in GameCore, as `attack_unit` does, with no attacker unit (`build_attack_outcome_query(None, ...)`).
 
 Live-verified at T54 to T57 on the same day, after `city_attack` was moved to the GameCore outcome read:
 
@@ -231,7 +231,7 @@ Live-verified at T54 to T57 on the same day, after `city_attack` was moved to th
 
 Not yet seen: a target out of line of sight (`NOT_A_TARGET`).
 
-Seen in the same session, in `attack_unit` and not fixed: the `pre_hp` of a second attack on the same target in one turn is the InGame value from before the first attack (a melee attack after a ranged one reported `enemy HP: 42 -> 5` when the target was at 25), since `attack_unit.lua` reads it in InGame.
+Seen in the same session, in `attack_unit`: the HP before a second attack on the same target was the InGame value from before the first attack (a melee attack after a ranged one reported `enemy HP: 42 -> 5` when the target was at 25). Fixed on 2026-12-25, see "Combat HP".
 
 ### Religious units do not share a tile
 
@@ -415,11 +415,34 @@ The two Lua contexts update at different times for different subsystems, and the
 
 ### Combat HP
 
-After `UnitManager.RequestOperation` issues a melee, ranged or air attack from InGame, `unit:GetDamage()` read from InGame returns the pre-combat value for the rest of the turn, however long you wait. A GameCore read (`Players[me]:GetUnits():FindID(...)`) shows the true result. In one live case a melee kill left the attacker at 88 HP in GameCore while InGame still showed 61 HP.
+InGame shows the result of a combat a moment after GameCore. Measured at T125 on 2026-12-25 (Maya, a Hul'che firing at an adjacent Cree Horseman through `attack_unit`), with a listener that read both contexts on every `Events.GameCoreEventPublishComplete`:
 
-Unit position does update synchronously in InGame. `attack_unit` therefore reads the outcome with `build_attack_outcome_query` (GameCore) in a short polling loop.
+| Time | InGame | GameCore | |
+|---|---|---|---|
+| before the shot | 79 | 79 | |
+| 0.00 s | 79 | 42 | the combat resolved in GameCore |
+| +0.66 s | 42 | 42 | `Events.UnitDamageChanged` fired |
+| about +5 s | 42 | 42 | read again by unit id and by tile |
 
-City district defense APIs, such as wall and garrison `GetMaxDamage(DefenseTypes.*)`, exist only in InGame, so those still need an InGame read.
+- **It does catch up in the same turn.** This section used to say that InGame keeps the old HP for the rest of the turn, however long you wait. That was wrong. The earlier cases behind it (a melee attacker at 88 HP in GameCore and 61 in InGame, a Scout at 100/100 after a city strike) were reads right after the attack, or InGame may have been held up by a popup (see "InGame is behind while a popup holds the event queue"); which one is not known.
+- **Only this one ranged attack was measured.** A melee attack or a longer animation may take longer.
+- **The next command of a batch can run inside that gap**, since `attack_unit` returns as soon as GameCore shows the damage.
+
+So the HP before and after an attack must both come from GameCore. `attack_unit` and `city_attack` read `attack_outcome_query.lua` once before the order and poll it afterwards, and the attack landed when the target or the attacker differs (`GameState._await_combat`). What follows from that:
+
+- **No order without the state before it.** If that read fails, the command answers `COMBAT_STATE_UNREADABLE` and sends nothing.
+- **A target that is already gone is refused.** The attack Lua runs in InGame and can still see a unit that the attack before it killed. It gets the "owner:unit id" keys GameCore found on the tile, and answers `ERR:TARGET_GONE` for a target that is not among them, before any order (`targetGoneError` in `attack_rules.lua`).
+- **For a district both the walls and the city's own HP are compared.** Until 2026-12-25 only the walls were, for a district that has any, so damage behind walls at 0 would have been reported as "Combat could not resolve".
+
+`GetMaxDamage` and `GetDamage` with `DefenseTypes.DISTRICT_OUTER` and `DISTRICT_GARRISON` work in GameCore (read on 2026-12-25 for all 19 city centers and encampments on the map, with and without walls). This section used to say that they exist only in InGame.
+
+Live-verified at T126 on 2026-12-25 (Maya at war with the human's Cree), through `execute_commands` after a server restart:
+
+- **`city_attack`** from Coba on a Horseman reported `enemy HP: 42 -> 23/100`; the game's popup said 19 damage.
+- **Two Hul'che on that Horseman in one batch.** The first reported `enemy HP: 23 -> KILLED`. The second got `TARGET_GONE`: InGame still showed the dead Horseman when the second command ran, so the gap does reach the next command of a batch.
+- **The refused unit could still act.** The same Hul'che then fired at another Horseman, `enemy HP: 100 -> 70/100`, 30 damage in the popup. Ordered again in the same batch it got `NO_MOVES`, so InGame had its moves up to date by then.
+
+Not yet seen live: a second attack on a target that survived the first (landed, or refused for movement and cancelled), a melee attack since this change, an attack on a district (walls standing or at 0), a captured city, and `COMBAT_STATE_UNREADABLE`.
 
 ### Diplomacy state
 
@@ -448,7 +471,7 @@ Reported by an agent and reproduced on 2026-12-24 on the same save (Cree P2, T66
 
 **The fix.** `ui_sync.settle_ui` closes the popups and compares those values (`lua/sync_snapshot.lua`, run in both contexts) until they agree, for at most 5 seconds. After closing a popup it always looks once more. `wait_for_turn` runs it before it answers "Your turn", `get_full_game_state` before it reads; if they still differ, the state starts with a warning and the server logs the differences. It asks GameCore first in every round and does nothing when the seat is not on turn. It does not close a diplomacy screen, so one that is open at the start of a turn would end in the warning.
 
-**Verified live** the same day on the same save, through the tools: `wait_for_turn` was already waiting when the human passed the turn, and the first `get_full_game_state` after it had population 3 with the Granary, full moves, era score 47 and Drama and Poetry boosted, with no warning. In the middle of the turn, a unit move and a chop that grew a city also led to no warning. Not yet seen: the warning itself, the other popups that hold the queue, a check right after an attack (InGame may keep old moves, as it keeps old HP), and a diplomacy screen open at the start of a turn.
+**Verified live** the same day on the same save, through the tools: `wait_for_turn` was already waiting when the human passed the turn, and the first `get_full_game_state` after it had population 3 with the Granary, full moves, era score 47 and Drama and Poetry boosted, with no warning. In the middle of the turn, a unit move and a chop that grew a city also led to no warning. Not yet seen: the warning itself, the other popups that hold the queue, a check right after an attack (InGame may show old moves for a moment, as it does old HP), and a diplomacy screen open at the start of a turn.
 
 ## Game feedback: notifications, popups and floating text
 

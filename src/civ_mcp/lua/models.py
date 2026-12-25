@@ -167,21 +167,51 @@ class AttackTarget:
 
 
 @dataclass
-class AttackOutcome:
-    """True post-combat state, read from GameCore after an attack resolves."""
+class CombatTarget:
+    """A foreign unit, or a defensible district, on the tile of an attack."""
 
-    attacker_hp: int
-    attacker_max: int
-    enemy_present: bool  # False when the target was killed or its city captured
-    enemy_type: str = ""  # CAPTURED_CITY marks a captured city/district target
-    enemy_hp: int = 0
-    enemy_max: int = 0
-    # Attacker's real position and distance to the target tile (-1 = unknown
-    # or attacker gone). The attack Lua cannot read these: the position is
-    # stale in InGame right after an attack-move order.
+    target_class: str  # MILITARY, CIVILIAN, SUPPORT, RELIGIOUS or DISTRICT
+    type: str
+    owner: int
+    unit_id: int  # -1 for a district
+    hp: int  # for a district the HP behind the walls
+    hp_max: int
+    wall_hp: int = 0
+    wall_max: int = 0
+    mine: bool = False  # a district that is ours now, so it was captured
+
+    @property
+    def key(self) -> str:
+        """``owner:unit id``, as the attack Lua looks its target up."""
+        return f"{self.owner}:{self.unit_id}"
+
+
+@dataclass
+class AttackOutcome:
+    """The combat state of an attacker and a tile, read from GameCore.
+
+    Read before and after an attack; the difference is its outcome. The
+    attacker fields are -1 when the attacker is gone, or is a city or
+    district. Its position is here because the attack Lua cannot read it: it
+    is stale in InGame right after an attack-move order.
+    """
+
+    attacker_hp: int = -1
+    attacker_max: int = -1
     attacker_x: int = -1
     attacker_y: int = -1
     attacker_dist: int = -1
+    targets: list[CombatTarget] = field(default_factory=list)
+
+    def target(self, target_class: str) -> CombatTarget | None:
+        """The first target of that class (a tile holds one of each)."""
+        return next(
+            (t for t in self.targets if t.target_class == target_class), None
+        )
+
+    def foreign_keys(self) -> list[str]:
+        """The keys of all targets that are not ours."""
+        return [t.key for t in self.targets if not t.mine]
 
 
 @dataclass

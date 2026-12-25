@@ -259,6 +259,17 @@ local function classifyAttackTile(me, tx, ty, aIsReligious, includePeaceful)
     return t
 end
 
+-- The ERR: line for a target that no longer exists, or nil when it does.
+-- InGame, where the commands run, shows the result of a combat a moment
+-- late, so a target killed (or a city captured) by the previous attack can
+-- still be seen here. `present` is the truth, read from GameCore before the
+-- command: a set of "owner:unit id" keys, with unit id -1 for a district
+-- (CombatTarget.key in models.py).
+local function targetGoneError(present, typeName, owner, unitId, tx, ty)
+    if present[owner .. ":" .. unitId] then return nil end
+    return "ERR:TARGET_GONE|" .. typeName .. " is no longer at (" .. tx .. "," .. ty .. "): it was killed or captured a moment ago. Nothing was ordered."
+end
+
 -- The engine's combat estimate for `unit` attacking the tile:
 -- CombatManager.SimulateAttackInto, the call behind the UI's combat preview
 -- (authoritative for damage, modifiers and combat type). `unit` is a unit,

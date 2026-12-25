@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 import logging
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 from civ_mcp.lua._helpers import (
     _LUA_OCCUPANCY_CLASS,
     _LUA_RES_VISIBLE,
     SENTINEL,
+    _int,
     _lua_get_unit_gamecore,
     load_lua_template,
     lua_attack_rules,
     lua_game_text,
     lua_quote,
+    lua_string_set,
 )
 from civ_mcp.lua.models import (
     AttackOutcome,
@@ -20,6 +23,7 @@ from civ_mcp.lua.models import (
     BuilderInfo,
     BuilderTask,
     CombatEstimate,
+    CombatTarget,
     PendingAttack,
     PromotionOption,
     UnitActionInfo,
@@ -297,9 +301,19 @@ else print("POS|GONE") end
 """
 
 
-def build_attack_unit(unit_id: int, target_x: int, target_y: int) -> str:
+def build_attack_unit(
+    unit_id: int,
+    target_x: int,
+    target_y: int,
+    present_targets: Iterable[str] = (),
+) -> str:
     """InGame context: attack the hostile unit on a tile, or capture an
     unescorted civilian there.
+
+    ``present_targets`` are the keys of what GameCore says is on the tile
+    (``AttackOutcome.foreign_keys``). Any other target is refused with
+    ``ERR:TARGET_GONE``: InGame can still show a unit that the previous
+    attack killed.
 
     The Lua lives in ``attack_unit.lua`` (loaded via ``load_lua_template``)
     and uses the shared attack rules (``attack_rules.lua``, see
@@ -326,12 +340,11 @@ def build_attack_unit(unit_id: int, target_x: int, target_y: int) -> str:
       CanStartOperation with the target params.
 
     Emits ``OK:RANGE_ATTACK`` / ``OK:AIR_ATTACK`` / ``OK:MELEE_ATTACK`` /
-    ``OK:THEOLOGICAL_ATTACK`` / ``OK:CAPTURE`` / ``OK:DISPLACE`` (the ``pre_hp:``/``your HP:``
-    fields feed game_state.attack_unit's post-combat GameCore poll; for a
-    defensible-district target ``pre_hp`` is the defense layer that takes
-    damage — walls first, else district HP) or ``ERR:*`` with a specific
-    reason. Whether a strike landed is not provable in Lua state; the
-    GameCore poll gives the concrete outcome (combat HP deltas, district
+    ``OK:THEOLOGICAL_ATTACK`` / ``OK:CAPTURE`` / ``OK:DISPLACE`` or ``ERR:*``
+    with a specific reason. An attack's line ends with ``target_class:``,
+    which names the target to compare in the GameCore reads of
+    game_state.attack_unit. Whether a strike landed is not provable in this
+    script; those reads give the concrete outcome (combat HP deltas, district
     defense HP, the ownership change of a capture, or the attacker standing
     on the tile after a displacement).
     """
@@ -341,44 +354,26 @@ def build_attack_unit(unit_id: int, target_x: int, target_y: int) -> str:
         .replace("__UNIT_ID__", str(unit_id))
         .replace("__TARGET_X__", str(target_x))
         .replace("__TARGET_Y__", str(target_y))
+        .replace("__PRESENT_TARGETS__", lua_string_set(present_targets))
         .replace("__MCP_SENTINEL_TAG__", SENTINEL)
     )
 
 
 def build_attack_outcome_query(
-    attacker_unit_id: int | None,
-    target_x: int,
-    target_y: int,
-    target_class: str = "MILITARY",
+    attacker_unit_id: int | None, target_x: int, target_y: int
 ) -> str:
-    """GameCore context: read true post-combat state after an attack.
+    """GameCore context: the attacker's HP and position, and every foreign
+    unit and defensible district on the target tile with its HP.
 
-    ``attacker_unit_id`` is None when the attacker is not a unit (a city or
-    district strike): the attacker fields of the reply are then -1.
+    Read before an attack and after it; the difference is the outcome. InGame
+    must not be used for either read: it shows a combat's result a moment
+    late. ``attacker_unit_id`` is None when the attacker is not a unit (a
+    city or district strike).
 
-    The Lua lives in ``attack_outcome_query.lua`` (loaded via
-    ``load_lua_template``). InGame state does not reflect post-combat HP
-    within the same turn, but GameCore (authoritative sim state) does. Reads
-    the attacker's real HP and the enemy at the target tile; a defensible
-    district outranks units on its tile, and its defense layer (walls first,
-    else district HP) becomes the enemy stats — matching the pre_hp the
-    attack Lua reports for district targets. Otherwise the enemy is the unit
-    of the occupancy class the attack engaged, given by ``target_class``:
-    ``MILITARY`` (the defender — never a civilian, support or religious unit
-    stacked with it), ``RELIGIOUS`` (theological combat) or ``SUPPORT`` (a
-    lone support unit, tagged ``target_class:SUPPORT`` by the attack Lua).
-
-    Emits ``OUTCOME|att_hp:N|att_max:N|att_pos:X,Y|att_dist:N|enemy:TYPE|
-    enemy_hp:N|enemy_max:N`` (``att_pos``/``att_dist``: the attacker's real
-    position and distance to the target — the attack Lua cannot read them,
-    the position is stale in InGame right after an attack-move order),
-    ``...|enemy:CAPTURED_CITY`` after a city capture, ``...|enemy:KILLED``
-    when no enemy remains, or ``ERR:DISTRICT_LOOKUP|reason`` when the
-    district defense read fails. (Civilian-capture verification lives in
+    The reply, for :func:`parse_attack_outcome`, is described in
+    ``attack_outcome_query.lua``. (Civilian-capture verification lives in
     build_capture_outcome_query instead — ownership, not damage.)
     """
-    if target_class not in ("MILITARY", "RELIGIOUS", "SUPPORT"):
-        raise ValueError(f"Unknown target_class: {target_class!r}")
     return (
         load_lua_template("attack_outcome_query.lua")
         .replace("__LUA_OCCUPANCY_CLASS__", _LUA_OCCUPANCY_CLASS)
@@ -388,7 +383,6 @@ def build_attack_outcome_query(
         )
         .replace("__TARGET_X__", str(target_x))
         .replace("__TARGET_Y__", str(target_y))
-        .replace("__TARGET_CLASS__", target_class)
         .replace("__MCP_SENTINEL_TAG__", SENTINEL)
     )
 
@@ -451,56 +445,36 @@ def parse_pending_attack(lines: list[str]) -> PendingAttack | None:
     raise ValueError(f"no PENDING line in reply {lines!r}")
 
 
-def parse_attack_outcome(lines: list[str]) -> AttackOutcome | None:
-    """Parse OUTCOME| line from build_attack_outcome_query."""
+def parse_attack_outcome(lines: list[str]) -> AttackOutcome:
+    """Parse the reply of build_attack_outcome_query.
+
+    Raises ValueError when the query failed or its reply is incomplete, so
+    that this is never taken for an empty tile.
+    """
     outcome: AttackOutcome | None = None
+    targets: list[CombatTarget] = []
     for line in lines:
-        if line.startswith("OUTCOME|"):
-            # OUTCOME|att_hp:N|att_max:N|enemy:TYPE|enemy_hp:N|enemy_max:N
-            # OUTCOME|att_hp:N|att_max:N|enemy:KILLED
-            # OUTCOME|att_hp:N|att_max:N|enemy:CAPTURED_CITY
-            parts = line.split("|")
-            fields: dict[str, str] = {}
-            for p in parts[1:]:
-                if ":" in p:
-                    k, _, v = p.partition(":")
-                    fields[k] = v
-            att_hp = int(fields.get("att_hp", "-1") or "-1")
-            att_max = int(fields.get("att_max", "-1") or "-1")
-            enemy = fields.get("enemy", "KILLED")
-            # att_pos:X,Y / att_dist:N — absent in older lines, -1 = unknown
-            att_x, att_y = -1, -1
-            pos_x, sep, pos_y = fields.get("att_pos", "").partition(",")
-            if sep:
-                try:
-                    att_x, att_y = int(pos_x), int(pos_y)
-                except ValueError:
-                    att_x, att_y = -1, -1
-            att_dist = int(fields.get("att_dist", "-1") or "-1")
-            if enemy == "KILLED" or enemy == "CAPTURED_CITY" or "enemy_hp" not in fields:
-                outcome = AttackOutcome(
-                    attacker_hp=att_hp,
-                    attacker_max=att_max,
-                    enemy_present=False,
-                    enemy_type=enemy,
-                    attacker_x=att_x,
-                    attacker_y=att_y,
-                    attacker_dist=att_dist,
+        if line.startswith("ERR:"):
+            raise ValueError(line[4:])
+        if line == "ATTACKER|none":
+            outcome = AttackOutcome()
+        elif line.startswith("ATTACKER|"):
+            outcome = AttackOutcome(*(_int(v) for v in line.split("|")[1:]))
+        elif line.startswith("TARGET|"):
+            _, target_class, type_name, *numbers, mine = line.split("|")
+            targets.append(
+                CombatTarget(
+                    target_class,
+                    type_name,
+                    *(_int(v) for v in numbers),
+                    mine=mine == "1",
                 )
-            else:
-                outcome = AttackOutcome(
-                    attacker_hp=att_hp,
-                    attacker_max=att_max,
-                    enemy_present=True,
-                    enemy_type=enemy,
-                    enemy_hp=int(fields["enemy_hp"] or "0"),
-                    enemy_max=int(fields.get("enemy_max", "0") or "0"),
-                    attacker_x=att_x,
-                    attacker_y=att_y,
-                    attacker_dist=att_dist,
-                )
-        else:
+            )
+        elif line != SENTINEL:
             log.warning("parse_attack_outcome: ignoring unexpected line: %s", line)
+    if outcome is None:
+        raise ValueError(f"no ATTACKER line in reply {lines!r}")
+    outcome.targets = targets
     return outcome
 
 

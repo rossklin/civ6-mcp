@@ -137,6 +137,7 @@ from civ_mcp.lua.models import (  # noqa: F401
     AttackTarget,
     BuilderInfo,
     BuilderTask,
+    CombatTarget,
     CityRow,
     DiarySnapshot,
     BeliefInfo,
