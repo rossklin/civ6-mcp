@@ -12,12 +12,23 @@ import pytest
 
 from civ_mcp import handoff, server
 from civ_mcp.connection import _parse_mcpdeal_line
-from civ_mcp.deal_mailbox import DealMailbox, PendingProposal
+from civ_mcp.deal_mailbox import DealMailbox, PendingProposal, SerializedDealItem
 from civ_mcp.handoff import HandoffConfig
 
 
 def _propose(mb, from_player=1, to_player=0):
-    return mb.propose(PendingProposal(from_player=from_player, to_player=to_player))
+    """The proposer offers 50 gold for 20 iron."""
+    return mb.propose(PendingProposal(
+        from_player=from_player,
+        to_player=to_player,
+        items_from_proposer=[SerializedDealItem(
+            item_type="GOLD", from_player_id=from_player, amount=50, duration=0
+        )],
+        items_from_target=[SerializedDealItem(
+            item_type="RESOURCE", from_player_id=to_player, amount=20, duration=0,
+            name="RESOURCE_IRON",
+        )],
+    ))
 
 
 class TestParseDealResponded:
@@ -98,12 +109,23 @@ class TestHandleDealResponse:
             f"P0 accepted your trade proposal {pid}; the deal is in effect."
         ]
 
-    def test_rejected(self):
+    def test_rejected_describes_the_deal_from_the_proposers_side(self):
         mb = DealMailbox()
         pid = _propose(mb)
         server._handle_deal_response(mb, {"proposal_id": pid, "response": "REJECTED"})
         assert server._drain_deal_answers(mb, 1) == [
-            f"P0 declined your trade proposal {pid}."
+            f"P0 declined your trade proposal {pid} "
+            "(you give 50 Gold; you get 20 RESOURCE_IRON)."
+        ]
+
+    def test_invalid_describes_the_deal_and_gives_the_reason(self):
+        mb = DealMailbox()
+        pid = _propose(mb)
+        mb.invalidate(pid, "20 RESOURCE_IRON from P0 is not valid now")
+        assert server._drain_deal_answers(mb, 1) == [
+            f"Your trade proposal {pid} to P0 "
+            "(you give 50 Gold; you get 20 RESOURCE_IRON) could not go through "
+            "and was cancelled: 20 RESOURCE_IRON from P0 is not valid now."
         ]
 
     def test_unknown_proposal_no_crash(self):

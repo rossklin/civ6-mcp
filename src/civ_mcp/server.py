@@ -887,7 +887,10 @@ def _handle_deal_response(mailbox: DealMailbox, data: dict) -> None:
 
 def _drain_deal_answers(mailbox: DealMailbox, proposer_pid: int) -> list[str]:
     """One line per trade proposal of *proposer_pid* answered since the last
-    call. Report-only: an accepted deal was executed when it was accepted."""
+    call. Report-only: an accepted deal was executed when it was accepted.
+
+    A deal that did not happen is described in full, because the proposer no
+    longer sees it anywhere else. An accepted one is in the game state."""
     lines: list[str] = []
     for proposal, outcome in mailbox.drain_answered(proposer_pid):
         if outcome == "accepted":
@@ -898,13 +901,15 @@ def _drain_deal_answers(mailbox: DealMailbox, proposer_pid: int) -> list[str]:
         elif outcome == "invalid":
             lines.append(
                 f"Your trade proposal {proposal.proposal_id} to "
-                f"P{proposal.to_player} could not go through and was "
-                f"cancelled: {proposal.invalid_reason}."
+                f"P{proposal.to_player} "
+                f"({_deal_summary(proposal, for_proposer=True)}) could not go "
+                f"through and was cancelled: {proposal.invalid_reason}."
             )
         else:
             lines.append(
                 f"P{proposal.to_player} declined your trade proposal "
-                f"{proposal.proposal_id}."
+                f"{proposal.proposal_id} "
+                f"({_deal_summary(proposal, for_proposer=True)})."
             )
     return lines
 
@@ -1067,19 +1072,20 @@ def _warn_if_notification_not_unique(lines: list[str], what: str) -> None:
             log.warning("%s: %s", what, line[len("MCP_TRACE|user_notification|") :])
 
 
-def _deal_summary(proposal: PendingProposal) -> str:
-    """Both sides of a mailbox proposal in one line, for the notification to
-    its target: what the target gives and what it gets, each item in the
-    mailbox's own wording (:func:`_format_mailbox_item`)."""
+def _deal_summary(proposal: PendingProposal, for_proposer: bool = False) -> str:
+    """Both sides of a mailbox proposal in one line: what the reader gives and
+    what it gets, each item in the mailbox's own wording
+    (:func:`_format_mailbox_item`). The reader is the proposal's target, or
+    its proposer with *for_proposer*."""
 
     def items(side: list[SerializedDealItem]) -> str:
         texts = [_format_mailbox_item(it, indent="")[2:].strip() for it in side]
         return ", ".join(texts) or "nothing"
 
-    return (
-        f"you give {items(proposal.items_from_target)}; "
-        f"you get {items(proposal.items_from_proposer)}"
-    )
+    give, get = proposal.items_from_target, proposal.items_from_proposer
+    if for_proposer:
+        give, get = get, give
+    return f"you give {items(give)}; you get {items(get)}"
 
 
 async def _send_deal_notifications(
