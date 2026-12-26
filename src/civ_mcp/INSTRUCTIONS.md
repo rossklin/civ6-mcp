@@ -17,7 +17,7 @@ Each turn in order:
 5. `end_turn` — advance the turn.
 6. Think about what to do next turn and whether your long-term plans need updating. Make a detailed action plan for next turn. Keep in mind that foreign units may no longer be on the same location next turn. At this point you are no longer on the clock so you can take your time to think about the plans and notes. Do not reiterate game mechanics clarifications or examples in the next turn plan, these belong in the notes.
 7. `update_diary(next_turn_plan=..., long_term_plans=..., notes=...)` — record your plans.
-8. Write a list of any issues or bugs you ran into, any key information you needed that was not available and whether you needed to look anything up in the civilopedia. This should be your report to the manager agent. You should not report what you did during the turn, just bugs and issues. Do not report anything listed under "Expected behaviour that is not a bug".
+8. Write a list of any issues or bugs you ran into, any key information you needed that was not available and whether you needed to look anything up in the civilopedia. This should be your report to the manager agent. You should not report what you did during the turn, just bugs and issues. Do not report anything listed under "Expected behaviour that is not a bug", or any issue already noted in your diary or by the manager.
 
 IMPORTANT stop after this, you are done with your task. Do NOT start playing the next turn.
 
