@@ -1230,6 +1230,21 @@ Added 2026-12-12 and verified live the same day (Maya, T85). The DISTRICTS and B
 - A one-per-city district that is already on the map shows "placed at x,y" (seen for a Government Plaza under construction).
 - Wonder tiles are now looked up for every listed wonder, not only blocked ones, which adds one `GetOperationTargets` and one `GetCommandTargets` call per wonder and city.
 
+#### Continuing a wonder or district that is already placed
+
+Added 2026-12-27 from the game's `ProductionPanel.lua` (`BuildBuilding`, `ZoneDistrict`), and verified live the same day (Cree, T88, the turn of the failure below) through `get_full_game_state` and `set_city_production`.
+
+- **The panel sends no tile for a placed item.** When `city:GetBuildQueue():HasBeenPlaced(hash)` passes it skips the placement screen and requests `BUILD` without `PARAM_X` and `PARAM_Y`. `ZoneDistrict` does the same for districts.
+- **With the tile, the request is dropped.** Seen in an agent's log (Cree, T88 and T89): Petra was partly built at (18,25), and `set_city_production` with that tile passed `CanStartOperation`, but the queue read back empty every time. The city's previous production was gone too, which fits the `VALUE_EXCLUSIVE` insert mode clearing the queue first. On the same turn the request without the tile was accepted and stayed in the queue, so the tile was the cause.
+- **The progress is kept.** Petra was listed with 7 turns where the city's other wonders of the same cost had 11.
+- **A started wonder's own tile is not among its operation targets**, so the table listed only tiles to buy.
+
+`mcpPlacedTiles` (`production_check.lua`) makes this test and finds the tile: for a wonder the city's district whose plot has that `GetWonderType()`, for a district the unfinished or pillaged one of that type. The tables show "placed at x,y", and `set_city_production` drops the tile from the request, needs no coordinates, and refuses a different tile with `ERR:ALREADY_PLACED`.
+
+- **Seen live:** Petra and a half-built Campus were continued without a tile and with their own tile, and a wrong tile was refused with the queue left as it was. A new Commercial Hub and a new Oracle were placed, switched away from and continued in one batch, so `HasBeenPlaced` is up to date right after a placement.
+- **Placing one can lower the city's production at once.** The Oracle went on a worked pasture, so its citizen moved to a tile without production, and Petra went from 7 to 9 turns.
+- Not yet seen: repairing a pillaged district this way, and whether a district request with its own tile was also dropped before this change.
+
 #### Purchasable tiles
 
 Added 2026-12-23 from the game's `PlotInfo.lua` (`ShowPurchases`). Each city in `cities.lua` has a "Purchasable tiles" line with every tile it can buy and its gold cost, cheapest first. The tiles come from the same `GetCommandTargets(PURCHASE)` lookup as the buyable placement tiles (`mcpBuyablePlots`), and the cost from `city:GetGold():GetPlotPurchaseCost(plotIndex)`. The game's purchase buttons include tiles the player cannot afford (disabled), so the line should too.

@@ -134,6 +134,36 @@ local function mcpPlacementTileList(pCity, kind, row, owned, buyable)
     return text
 end
 
+-- The tiles of a district or wonder that the city has already placed and can
+-- continue (or repair) where it stands, as a list of "x,y" texts; nil when
+-- the item still needs a tile. HasBeenPlaced is the game's own test
+-- (BuildBuilding and ZoneDistrict in ProductionPanel.lua): when it passes,
+-- the BUILD request must be sent WITHOUT a tile. With one, CanStartOperation
+-- still says yes but the engine drops the request. The list is empty when
+-- the tile cannot be found on the map.
+local function mcpPlacedTiles(pCity, kind, row)
+    if kind ~= "DISTRICT" and not (kind == "BUILDING" and row.IsWonder) then return nil end
+    if not pCity:GetBuildQueue():HasBeenPlaced(row.Hash) then return nil end
+    local out = {}
+    for _, d in pCity:GetDistricts():Members() do
+        local x, y = d:GetX(), d:GetY()
+        local match
+        if kind == "DISTRICT" then
+            match = d:GetType() == row.Index and (d:IsPillaged() or not d:IsComplete())
+        else
+            match = Map.GetPlot(x, y):GetWonderType() == row.Index
+        end
+        if match then out[#out + 1] = x .. "," .. y end
+    end
+    return out
+end
+
+-- The tiles of mcpPlacedTiles as text, e.g. "18,25".
+local function mcpPlacedText(placed)
+    if #placed == 0 then return "a tile that could not be read" end
+    return table.concat(placed, " and ")
+end
+
 -- Whether the city can start producing an item that passed the exclusion
 -- test. kind is "UNIT", "BUILDING", "DISTRICT" or "PROJECT"; row its
 -- GameInfo row. Returns four values:
@@ -146,7 +176,7 @@ end
 --            note are nil and the caller must report err)
 --   tiles:   nil for an item that needs no tile, else where a district or
 --            wonder can go (see mcpPlacementTileList), or "placed at x,y"
---            for a one-per-city district that is already on the map
+--            for one that is already on the map
 local function mcpProductionStartCheck(pCity, kind, row)
     local blocked, note, tiles = nil, nil, nil
     local BUY_NOTE = "NEEDS TILE PURCHASE: no tile the city owns can hold it; buy one of the tiles marked 'buy' with purchase_tile first"
@@ -161,6 +191,7 @@ local function mcpProductionStartCheck(pCity, kind, row)
         local disabled = not canStart
         local rawReasons = (results and results[CityCommandResults.FAILURE_REASONS]) or {}
         local extra = nil
+        local placed = mcpPlacedTiles(pCity, kind, row)
 
         if kind == "DISTRICT" then
             local owned = mcpOwnedPlacementPlots(pCity, "PARAM_DISTRICT_TYPE", row.Hash)
@@ -172,7 +203,9 @@ local function mcpProductionStartCheck(pCity, kind, row)
             for _, d in pCity:GetDistricts():Members() do
                 if d:GetType() == row.Index then placedAt = d:GetX() .. "," .. d:GetY(); break end
             end
-            if placedAt and row.OnePerCity then
+            if placed then
+                tiles = "placed at " .. mcpPlacedText(placed)
+            elseif placedAt and row.OnePerCity then
                 tiles = "placed at " .. placedAt
             else
                 -- A city at its population limit gets no operation targets
@@ -197,7 +230,7 @@ local function mcpProductionStartCheck(pCity, kind, row)
             if #owned + #buyable == 0 then
                 -- No tile at all. Fine only when the district is already on
                 -- the map.
-                if not placedAt then
+                if not placedAt and not placed then
                     disabled = true
                     extra = "no tile this city owns or can buy can hold this district"
                 end
@@ -208,9 +241,13 @@ local function mcpProductionStartCheck(pCity, kind, row)
                 end
                 if onlyLocation then
                     disabled = false
-                    note = BUY_NOTE
+                    if not placed then note = BUY_NOTE end
                 end
             end
+        elseif placed then
+            -- A started wonder needs no other tile, so neither the tiles to
+            -- choose from nor a tile purchase apply to it.
+            tiles = "placed at " .. mcpPlacedText(placed)
         elseif kind == "BUILDING" and row.IsWonder then
             local owned = mcpOwnedPlacementPlots(pCity, "PARAM_BUILDING_TYPE", row.Hash)
             local buyable = mcpBuyablePlots(pCity, function(plot)

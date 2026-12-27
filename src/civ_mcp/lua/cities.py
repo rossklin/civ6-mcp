@@ -150,8 +150,9 @@ def build_produce_item(
 
     item_type is UNIT/BUILDING/DISTRICT/PROJECT, item_name is e.g.
     UNIT_WARRIOR. Districts and wonders need target_x/target_y for the
-    placement tile. The Lua lives in ``produce_item.lua`` (which documents
-    the result lines) and uses the shared start check
+    placement tile, unless the city has already placed them (only the game
+    knows, so the Lua checks it). The Lua lives in ``produce_item.lua``
+    (which documents the result lines) and uses the shared start check
     (``lua_production_check``) that the production tables use, so an item
     the tables mark CANNOT START is refused here with the same reasons.
     """
@@ -164,15 +165,6 @@ def build_produce_item(
         )
     if (target_x is None) != (target_y is None):
         return _bail("ERR:MISSING_COORDS|target_x and target_y must be given together")
-    # Districts require placement coordinates
-    if itype == "DISTRICT" and target_x is None:
-        return _bail_lua(
-            lua_quote(
-                f"ERR:MISSING_COORDS|{item_name} is a district and requires "
-                "target_x/target_y for placement. Use place_map_tack to compare "
-                "tiles."
-            )
-        )
     tx = "nil" if target_x is None else str(int(target_x))
     ty = "nil" if target_y is None else str(int(target_y))
     return (

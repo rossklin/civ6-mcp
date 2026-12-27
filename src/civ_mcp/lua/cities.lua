@@ -24,8 +24,8 @@ local function CityProductionOptions(cityId)
     local START_COL = " | CANNOT START: reason, or NEEDS TILE PURCHASE (only when the item cannot be started right now)"
     local sections = {
         {key="UNITS:",              header="type | production cost | turns to build | gold cost | faith cost  (- = cannot be purchased with that yield)" .. START_COL},
-        {key="BUILDINGS:",          header="type | production cost | turns to build | gold cost | faith cost | placement tiles (wonders only: the 5 nearest the city center, 'buy' = buy it with purchase_tile first; - = needs no tile)" .. START_COL},
-        {key="DISTRICTS:",          header="type | production cost | turns to build | gold cost | faith cost | placement tiles (the 5 with the best adjacency bonus on the map as it is now, 'buy' = buy it with purchase_tile first; use place_map_tack to plan other tiles)" .. START_COL},
+        {key="BUILDINGS:",          header="type | production cost | turns to build | gold cost | faith cost | placement tiles (wonders only: the 5 nearest the city center, 'buy' = buy it with purchase_tile first; 'placed at' = already started there, continue it without target_x/target_y; - = needs no tile)" .. START_COL},
+        {key="DISTRICTS:",          header="type | production cost | turns to build | gold cost | faith cost | placement tiles (the 5 with the best adjacency bonus on the map as it is now, 'buy' = buy it with purchase_tile first; 'placed at' = already on the map there, continue it without target_x/target_y; use place_map_tack to plan other tiles)" .. START_COL},
         {key="PROJECTS:",           header="type | production cost | turns to build | name" .. START_COL},
         {key="FAITH PURCHASE ONLY (not in the tables above; buy with purchase_item, yield_type YIELD_FAITH):", header="type | faith cost | CANNOT BUY NOW: reason (only when the purchase is refused right now)"},
         {key="REPAIRS (DISTRICTS)", header="type | production cost | turns to build"},

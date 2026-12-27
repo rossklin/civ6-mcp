@@ -821,11 +821,11 @@ class GameState:
         # An item the shared start check refuses comes back as
         # ERR:CANNOT_START with the game's reasons (see produce_item.lua)
         # and is returned as is. MAYBE: the start check passed but the BUILD
-        # operation test failed for the given tile; the request was sent, so
-        # verify via readback.
+        # operation test failed; the request was sent, so verify via readback.
         if any("MAYBE:" in l for l in lines):
             # Fields of the MAYBE line; their texts contain no "|".
             op_reasons = ""
+            placed_at = ""
             valid_tiles = ""
             for ml in lines:
                 if "MAYBE:" not in ml:
@@ -833,11 +833,15 @@ class GameState:
                 for part in ml.split("|"):
                     if part.startswith("REASONS:"):
                         op_reasons = part[len("REASONS:") :]
+                    elif part.startswith("PLACED:"):
+                        placed_at = part[len("PLACED:") :]
                     elif part.startswith("TILES:"):
                         valid_tiles = part[len("TILES:") :]
                 break
             tiles_hint = ""
-            if valid_tiles:
+            if placed_at:
+                tiles_hint = f" It is already placed at {placed_at}."
+            elif valid_tiles:
                 tiles_hint = (
                     f" Tried ({target_x},{target_y}). Tiles it can go on:"
                     f" {valid_tiles}. Use place_map_tack to check another tile."
@@ -869,7 +873,7 @@ class GameState:
                                 f" Prerequisite district is pillaged:"
                                 f" {pillaged_dists}. Repair it first via"
                                 " set_city_production (item_type DISTRICT,"
-                                " with the district's target_x/target_y)."
+                                " without target_x/target_y)."
                             )
                         else:
                             bld_info = item_name.replace("BUILDING_", "")
@@ -901,11 +905,20 @@ class GameState:
                     (vl for vl in verify_lines if vl.startswith("NOT_SET|")),
                     "NOT_SET|unknown",
                 )
+                log.warning(
+                    "set_city_production: the engine dropped %s in city %s (%s)",
+                    item_name,
+                    city_id,
+                    not_set,
+                )
+                # The request uses the EXCLUSIVE insert mode, which clears
+                # the queue even when the engine then drops the item.
                 return (
                     f"Error: SILENT_FAILURE|{item_name} appeared to set but "
-                    f"the game engine did not persist it ({not_set}). Retry "
-                    f"the same call, or use purchase_item to force-commit "
-                    f"with gold/faith."
+                    f"the game engine did not persist it ({not_set}). The "
+                    f"request also clears the city's previous production, so "
+                    f"if current is NONE the city now produces nothing: set "
+                    f"another item."
                 )
             except Exception:
                 log.warning("OK-path production verify failed", exc_info=True)
