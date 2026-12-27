@@ -383,12 +383,10 @@ flowchart TD
     B --> B1["Check 10+ popup names via IsHidden"]
     B --> B2["Close DiplomacyActionView<br/>session close + ShowIngameUI + HideLeaderScreen"]
     B --> B3["Detect DiplomacyDealView<br/>DO NOT dismiss — pending trade"]
-    B --> B4["Reset cinematic camera"]
 
     B1 --> C["Phase 2: ExclusivePopupManager States"]
     B2 --> C
     B3 --> C
-    B4 --> C
 
     C --> C1["For each known popup state:<br/>NaturalDisaster, NaturalWonder,<br/>WonderBuilt, EraComplete,<br/>ProjectBuilt, RockBand"]
     C1 --> C2["execute_in_state‹N›:<br/>Close or OnClose"]
@@ -408,7 +406,9 @@ flowchart TD
 
 **Phase 2** handles `ExclusivePopupManager` popups. These run in their own Lua states (not InGame), so they require `execute_in_state(N)` to reach them. Each has a `Close()` or `OnClose()` function that releases the engine lock. The queue can stack up (e.g. two wonders built on the same turn), so the code drains each popup state in a loop of up to 20 iterations.
 
-**Phase 3** is a fallback for popup states that weren't discovered during the initial handshake. The code probes state indexes 50-200, looking for contexts with a `Close` function. Any discovered states are cached for future calls.
+**Phase 3** is a fallback for popups whose state wasn't discovered during the initial handshake or no longer answers. The code probes state indexes 50-199 for a context with the popup's name. Any discovered states are cached for future calls.
+
+The three phases repeat until a pass closes nothing. After that, a cinematic camera mode that no popup owns any more is reset. While a popup is open its own `Close()` does that, together with restoring the map lens.
 
 ---
 

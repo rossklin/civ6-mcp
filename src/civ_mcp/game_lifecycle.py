@@ -9,6 +9,21 @@ from civ_mcp.connection import GameConnection
 
 log = logging.getLogger(__name__)
 
+# Popups that are closed through Close() in their own Lua state. The ones that
+# use ExclusivePopupManager hold the engine's event queue until then.
+EXCLUSIVE_POPUPS = [
+    "TechCivicCompletedPopup",
+    "NaturalWonderPopup",
+    "NaturalDisasterPopup",
+    "WonderBuiltPopup",
+    "EraCompletePopup",
+    "HistoricMoments",
+    "MomentPopup",
+    "ProjectBuiltPopup",
+    "RockBandPopup",
+    "RockBandMoviePopup",
+]
+
 
 async def dismiss_popup(conn: GameConnection) -> str:
     """Dismiss any blocking popup or UI overlay in the game.
@@ -32,6 +47,8 @@ async def dismiss_popup(conn: GameConnection) -> str:
     # drained (the popup's own Lua state can lag the reveal, or the
     # control is stuck visible) and let end_turn's retry/backstops cope.
     stuck_rounds = 0
+    # Set once the game was found in cinematic mode with no popup visible.
+    cinematic_seen = False
     for _drain_round in range(10):
         (
             round_dismissed,
@@ -48,10 +65,22 @@ async def dismiss_popup(conn: GameConnection) -> str:
             # close — settle so the next pass's visibility checks see it
             # instead of declaring the stack drained one layer early.
             stuck_rounds = 0
+            cinematic_seen = False
             await asyncio.sleep(0.25)
             continue
         if not exclusive_visible:
-            break  # full pass dismissed nothing — stack drained
+            # Full pass dismissed nothing — stack drained. A popup sets the
+            # cinematic mode before it shows, so the mode alone may mean that
+            # one is about to open: wait and look for it once more, and reset
+            # the mode only if it is still there without a popup.
+            mode = await _check_cinematic(conn, reset=cinematic_seen)
+            if mode == "RESET":
+                dismissed.append("cinematic_camera")
+            if mode == "POPUP" or (mode == "STUCK" and not cinematic_seen):
+                cinematic_seen = cinematic_seen or mode == "STUCK"
+                await asyncio.sleep(0.75)
+                continue
+            break
         # An exclusive popup is still visible but this pass closed
         # nothing: its own state usually just hasn't caught up with the
         # reveal yet.  Settle longer and retry before giving up.
@@ -83,6 +112,30 @@ async def dismiss_popup(conn: GameConnection) -> str:
     if pending_deal:
         return "No popups to dismiss (incoming trade deal pending — it is declined automatically at end_turn)."
     return "No popups to dismiss."
+
+
+async def _check_cinematic(conn: GameConnection, reset: bool) -> str:
+    """Look for a cinematic mode that no popup owns, and end it if ``reset``.
+
+    Returns the state cinematic_reset.lua reports: NO, POPUP, STUCK or RESET.
+    A failed check is logged and reported as NO.
+    """
+    try:
+        lines = await conn.execute_write(
+            lq.build_cinematic_reset(EXCLUSIVE_POPUPS, reset)
+        )
+    except Exception:
+        log.warning("Cinematic mode check failed", exc_info=True)
+        return "NO"
+    state = "NO"
+    for line in lines:
+        if line.startswith("WARN|"):
+            log.warning("Cinematic mode reset: %s", line.split("|", 1)[1])
+        elif line.startswith("CINEMATIC|"):
+            state = line.split("|")[1]
+    if state == "RESET":
+        log.warning("Cinematic mode was left on without a popup; it was reset")
+    return state
 
 
 async def _dismiss_pass(conn: GameConnection) -> tuple[list[str], bool, bool, bool]:
@@ -160,18 +213,9 @@ async def _dismiss_pass(conn: GameConnection) -> tuple[list[str], bool, bool, bo
         '  print("PENDING|DiplomacyDealView") '
         "end end"
     )
-    # Camera reset for cinematic mode
-    checks.append(
-        "local mode = UI.GetInterfaceMode() "
-        "if mode == InterfaceModeTypes.CINEMATIC then "
-        '  pcall(function() UI.ClearTemporaryPlotVisibility("NaturalDisaster") end) '
-        '  pcall(function() UI.ClearTemporaryPlotVisibility("NaturalWonder") end) '
-        "  pcall(function() Events.StopAllCameraAnimations() end) "
-        "  pcall(function() UILens.RestoreActiveLens() end) "
-        "  UI.SetInterfaceMode(InterfaceModeTypes.SELECTION) "
-        '  print("DISMISSED|cinematic_camera") '
-        "end"
-    )
+    # NOTE: The cinematic mode is NOT reset here. The popup that set it ends
+    # it and restores the map lens in its own Close() (Phase 2); doing it
+    # here as well restored the lens twice. See _check_cinematic.
     pending_deal = False
     pending_diplomacy = False
     try:
@@ -192,25 +236,13 @@ async def _dismiss_pass(conn: GameConnection) -> tuple[list[str], bool, bool, bo
     # popups.  Phase 2 scans ~30 Lua states individually (~450ms each = ~13.5s)
     # to find these.  This pre-check costs one round-trip (~500ms) and skips
     # Phase 2+3 entirely when no ExclusivePopups are active (>99% of calls).
-    exclusive_popup_names = [
-        "TechCivicCompletedPopup",
-        "NaturalWonderPopup",
-        "NaturalDisasterPopup",
-        "WonderBuiltPopup",
-        "EraCompletePopup",
-        "HistoricMoments",
-        "MomentPopup",
-        "ProjectBuiltPopup",
-        "RockBandPopup",
-        "RockBandMoviePopup",
-    ]
     any_exclusive_visible = False
     try:
         precheck_lua = (
             " ".join(
                 f'do local c = ContextPtr:LookUpControl("/InGame/{n}") '
                 f'if c and not c:IsHidden() then print("EXCL_VISIBLE") end end'
-                for n in exclusive_popup_names
+                for n in EXCLUSIVE_POPUPS
             )
             + f' print("{lq.SENTINEL}")'
         )
@@ -233,9 +265,11 @@ async def _dismiss_pass(conn: GameConnection) -> tuple[list[str], bool, bool, bo
         popup_states = {
             idx: n
             for idx, n in conn.lua_states.items()
-            if n in exclusive_popup_names
+            if n in EXCLUSIVE_POPUPS
         }
         log.debug("Phase 2 popup states: %s", popup_states)
+        # Popups whose state answered: Phase 3 has nothing to find for them.
+        reachable: set[str] = set()
         for state_idx, name in popup_states.items():
             # Loop to drain the ExclusivePopupManager's engine queue —
             # each Close() pops the next event, so we keep closing until
@@ -253,12 +287,13 @@ async def _dismiss_pass(conn: GameConnection) -> tuple[list[str], bool, bool, bo
                         "end; "
                         'print("---END---")',
                     )
+                    reachable.add(name)
                     if any("DISMISSED" in l for l in lines):
                         closed = closed + 1
                     else:
                         break  # popup stayed hidden, queue drained
                 except Exception as e:
-                    log.debug(
+                    log.warning(
                         "Popup check failed for %s (state %d): %s",
                         name,
                         state_idx,
@@ -271,12 +306,16 @@ async def _dismiss_pass(conn: GameConnection) -> tuple[list[str], bool, bool, bo
         # Phase 3: Fallback — if InGame still sees visible ExclusivePopups,
         # probe state indexes to find and close them.  Handles cases where
         # lua_states from the handshake is incomplete (truncated LSQ).
+        # A popup whose state answered in Phase 2 is left to the next pass:
+        # it only came up after Phase 2 had looked at it, because closing a
+        # popup reveals the one below. Probing for it cannot succeed, and
+        # logged an "Invalid Lua State" error for every unused index.
         try:
             check_lua = (
                 " ".join(
                     f'do local c = ContextPtr:LookUpControl("/InGame/{n}") '
                     f'if c and not c:IsHidden() then print("STILL_VISIBLE|{n}") end end'
-                    for n in exclusive_popup_names
+                    for n in EXCLUSIVE_POPUPS
                 )
                 + f' print("{lq.SENTINEL}")'
             )
@@ -286,6 +325,7 @@ async def _dismiss_pass(conn: GameConnection) -> tuple[list[str], bool, bool, bo
                 for l in still_visible
                 if l.startswith("STILL_VISIBLE|")
             ]
+            remaining = [n for n in remaining if n not in reachable]
             if remaining:
                 log.info(
                     "Phase 3: ExclusivePopups still visible after Phase 2: %s "

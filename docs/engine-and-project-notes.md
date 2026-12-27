@@ -60,6 +60,25 @@ The fix is in `connection.py`. `lua_print_prefix` is put in front of every scrip
 - The standalone REPL in `tuner_client.py` sends scripts without the prefix.
 - A listener installed by a server version from before the fix keeps the raw `print` until the game is restarted.
 
+### Crash while clearing a tile's yield icons
+
+Seen once, on 2026-12-27 (America P3, T93), during an `execute_commands` batch. Read from the crash dump; not reproduced, and the cause is not known.
+
+- **Where to find a dump.** The game writes one folder per crash under `%LOCALAPPDATA%\Firaxis Games\Sid Meier's Civilization VI\dumps`. `header.json` has the error and the call stack as absolute addresses, to be matched with the module list in the same file. The dump folder has no `Lua.log`, and the one in `Logs` is overwritten at the next start: copy the `Logs` folder before restarting the game.
+- **What crashed.** `EXCEPTION_ACCESS_VIOLATION` in the exe itself, with no HavokScript frames, so no Lua was running (unlike the `%` crash above). The stack holds the marker `SerialEvent::LensClear`, the lens layer hash 0xB5DB5D23 and the tile (11,14). Layer hashes are FNV-1a of the layer name, and this one is `Yield_Icons`.
+- **What asked for it.** The game's `PlotInfo.lua` clears and redraws a tile's yield icons when a district or wonder is placed there (`OnDistrictAddedToMap`) or its yields change. The third command of the batch placed Jebel Barkal on (11,14).
+- **The placement is probably not the cause.** The engine keeps the icons in a hash table whose bucket depends on the layer only, so all yield icons of the map are in one linked list. The crash was a bad pointer met while walking it, and the damaged entry can belong to any tile. About 25 districts and wonders had been placed the same way in that game without a crash.
+- **The suspect.** Petra was finished at the start of that turn, which changed the yields around the city and opened the wonder popup. Our popup clean-up then restored the map lens twice (next section). That this damages the list is a guess, and it is not enough by itself: see the replay.
+- **The replay did not crash.** The same day the T93 autosave was replayed on the old code, with the same batch and the two read calls that were in flight. `Lua.log` shows the lens restored twice around the Petra popup, and the wonder was placed on (11,14). The game had just been started for the replay, while it had been running for an hour before the crash. The double restore is fixed all the same, so a second crash of this kind would speak against it.
+
+### Cinematic popups restore the map lens themselves
+
+From the game's files. `WonderBuiltPopup`, `NaturalWonderPopup`, `NaturalDisasterPopup` and `ProjectBuiltPopup` call `UILens.SaveActiveLens()` and set `InterfaceModeTypes.CINEMATIC` when they open. Their `Close()` sets the mode back to `SELECTION` and calls `UILens.RestoreActiveLens()`, once, after the last queued popup.
+
+Until 2026-12-27 `dismiss_popup` did the same in InGame before it called `Close()`, so the lens was restored twice. Now it leaves the mode to the popup. `cinematic_reset.lua` ends it only when no popup is visible in two checks 0.75 s apart, because a popup sets the mode before it shows. It logs a warning when it does.
+
+Live-verified the same day at T93 (America, Petra finished at the turn start), from `Lua.log`: the wonder popup was closed by its own `Close()` alone, every check after it found the cinematic mode off, and the fallback did not run. Not yet seen: the fallback being needed, and the natural wonder, disaster and project popups since this change.
+
 ### `Game.GetWinningTeam()` returns nil when nobody has won
 
 It returns nil, not -1, in both the InGame and GameCore contexts (verified 2026-09-09). Wrapping the call in `pcall` does not protect a later `winTeam < 0` comparison, which fails with "attempt to compare nil with number" and ends the script with no output.
@@ -928,7 +947,7 @@ Findings from a full bisection at T85 of a handoff game (2026-09-09, across seve
 - **Stale `_pending_end_turn` flag.** Cancelling an in-flight `end_turn` call used to leave the flag set, so every later call skipped sending and only polled. It is now cleared on `CancelledError` and healed when the turn is seen to have advanced.
 - **Government change.** `Players[me]:GetCulture():SetGovernmentChangeConsidered(true)` from InGame is what the native GovernmentScreen.lua does, and it cleanly removes the `CONSIDER_GOVERNMENT_CHANGE` notification. An apparent hang after it was correlation: the civic that raised the notification also left queued moves pending.
 - **Units needing orders.** `UnitManager.FinishMoves(u)` from InGame did not clear them. `UnitManager.RequestOperation(u, UNITOPERATION_SKIP_TURN)` from InGame does: it is the unit panel's Skip Turn button, and the skipped unit keeps its remaining moves but no longer needs orders (verified T85 on 2026-12-20, see the `IsReadyToMove` entry above). `skip_remaining_units` uses heal, fortify and this skip, all from InGame; the GameCore `FinishMoves` pass was removed then.
-- **Popups stack.** Only the top exclusive popup is visible, and a popup's own Lua state can lag its reveal by more than a settle plus a round-trip. The `dismiss_popup` drain loop retries, bounded, while its precheck still sees one visible.
+- **Popups stack.** Only the top exclusive popup is visible, and a popup's own Lua state can lag its reveal by more than a settle plus a round-trip. The `dismiss_popup` drain loop retries, bounded, while its precheck still sees one visible. Closing a popup can reveal one whose state was already looked at in the same pass; the next pass closes it. Until 2026-12-27 the clean-up probed the Lua states 50 to 199 for such a popup first, which could not find it and logged an `Invalid Lua State` error for every unused index. It now probes only for a popup whose own state is unknown or does not answer. In a live run at T93 the same popups (`HistoricMoments` above `TechCivicCompletedPopup`) were closed without probing, but there the lower one only became visible after the check, so the new rule itself is covered by the tests alone.
 
 ### A swallowed end-turn request is visible from InGame
 
