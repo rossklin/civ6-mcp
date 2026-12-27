@@ -120,10 +120,16 @@ end
 -- Returns nil when the deal is valid, otherwise a list of readable problems:
 -- each item that fails item:IsValid() (e.g. a resource the giver no longer
 -- has), or the validation result when no single item is to blame.
+-- An empty deal counts as a problem: the engine drops an item it does not
+-- allow without a word, then calls the empty deal VALID, and an AI "accepts"
+-- it (live T89, a joint war that was not on offer).
 local function mcpDealProblems(deal, a, b)
     local ok, result = pcall(function() return deal:Validate() end)
     if not ok then
         return { "the game could not validate the deal: " .. tostring(result) }
+    end
+    if deal:GetItemCount() == 0 then
+        return { "the deal is empty: no items were given, or the game dropped them as not possible now" }
     end
     if result == DealValidationResult.VALID then return nil end
     local problems = {}

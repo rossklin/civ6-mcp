@@ -832,7 +832,7 @@ def format_trade_options(lines: list[str], other_player_id: int) -> str:
     cede_occupied = False
     for line in lines:
         if line.startswith("ERR:"):
-            if line.startswith(("ERR:INVALID_PLAYER", "ERR:NOT_MET")):
+            if line.startswith(("ERR:INVALID_PLAYER", "ERR:NOT_MET", "ERR:NOT_MAJOR")):
                 return f"Error: {line[4:]}"
             log.warning("Trade options: %s", line)
             errors.append(line[4:])
@@ -1018,6 +1018,7 @@ def build_propose_trade(
     """
     precheck = (
         f'if not pDiplo:HasMet(target) then {_bail("ERR:NOT_MET|Have not met player " + str(other_player_id))} end '
+        f'if not Players[target]:IsMajor() then {_bail("ERR:NOT_MAJOR|P" + str(other_player_id) + " is not a major civilization: only major civilizations trade")} end '
         f'if pDiplo:IsAtWarWith(target) then {_bail("ERR:AT_WAR|Cannot trade while at war")} end'
     )
     return _build_propose_deal(

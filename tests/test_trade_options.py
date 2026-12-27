@@ -60,6 +60,15 @@ class TestFormatTradeOptions:
         text = format_trade_options(["CIV|Rome|0", "ERR:OPTIONS|boom"], 2)
         assert "Could not read: OPTIONS|boom" in text
 
+    def test_city_state_is_refused(self):
+        """The engine lists deal items for a city-state, which cannot trade."""
+        line = "NOT_MAJOR|Ayutthaya (P5) is not a major civilization"
+        assert format_trade_options([f"ERR:{line}", "---END---"], 5) == f"Error: {line}"
+        lua = build_trade_options_query(5)
+        check = lua.index("if not Players[target]:IsMajor() then")
+        # After the HasMet check, so an unmet city-state is not named.
+        assert lua.index("HasMet(target)") < check < lua.index('print("CIV|"')
+
 
 def test_query_template_is_filled():
     lua = build_trade_options_query(0)

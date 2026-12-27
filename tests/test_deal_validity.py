@@ -52,6 +52,26 @@ class TestBuildersCheckBeforeSending:
         assert "ERR:INVALID_DEAL|" in lua
 
 
+def test_propose_trade_refuses_a_city_state():
+    lua = build_propose_trade(5, [{"type": "GOLD", "amount": 5, "duration": 0}], [])
+    check = lua.index("if not Players[target]:IsMajor() then")
+    assert "ERR:NOT_MAJOR|P5 is not a major civilization" in lua
+    # After the HasMet check, and before any deal is touched.
+    assert lua.index("HasMet(target)") < check < lua.index("ClearWorkingDeal")
+
+
+def test_empty_deal_is_a_problem():
+    """The engine calls an empty deal VALID, so the count is checked before
+    the result (after Validate, which may add items to a peace deal)."""
+    lua = build_propose_trade(2, [], [])
+    helper = lua[lua.index(HELPER):]
+    assert (
+        helper.index("deal:Validate()")
+        < helper.index("if deal:GetItemCount() == 0 then")
+        < helper.index("DealValidationResult.VALID")
+    )
+
+
 def test_deal_invalid_reason():
     assert deal_invalid_reason(["INJECTED|1 items"]) is None
     assert (

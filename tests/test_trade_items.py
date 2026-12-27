@@ -230,6 +230,43 @@ class TestCheckOtherItems:
         }
         assert 'sub="THIRD_PARTY_WAR", value=0' in scripts[0]
 
+    def test_joint_war_is_checked_and_added_for_both_sides(self):
+        """Against P0: 0 is a player ID, not "no target". The target must land
+        under "value_type", the key the mailbox and the Lua builder read."""
+        (err, items), scripts = _check(
+            {"joint_war_target": 0},
+            [
+                "REF|0|OK|-768271062|0|1941490022|30|JOINT_WAR against Cree (P0) from P1",
+                "REF|1|OK|-768271062|0|1941490022|30|JOINT_WAR against Cree (P0) from P2",
+            ],
+            proposer=1,
+            target=2,
+        )
+        assert err is None
+        for side, giver in (("offer", 1), ("request", 2)):
+            assert items[side] == [
+                {
+                    "type": "AGREEMENT", "subtype": "JOINT_WAR", "value_type": 0,
+                    "war_type": 1941490022, "duration": 30,
+                    "label": f"JOINT_WAR against Cree (P0) from P{giver}",
+                }
+            ]
+        assert 'from=1, to=2, sub="JOINT_WAR", value=0' in scripts[0]
+        assert 'from=2, to=1, sub="JOINT_WAR", value=0' in scripts[0]
+
+    def test_joint_war_not_on_offer_is_refused_once(self):
+        """The engine drops such an item from the deal without a word, and the
+        AI then accepted the empty deal."""
+        reason = "JOINT_WAR is not offered between P1 and P2 now"
+        (err, items), _ = _check(
+            {"joint_war_target": 3},
+            [f"REF|0|NO|{reason}", f"REF|1|NO|{reason}"],
+            proposer=2,
+            target=1,
+        )
+        assert err == reason + "."
+        assert items == {}
+
     def test_research_agreement_is_offered_with_its_tech(self):
         (err, items), scripts = _check(
             {"research_agreement_tech": "TECH_WRITING"},

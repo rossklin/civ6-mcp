@@ -2653,7 +2653,7 @@ async def execute_commands(ctx: Context, commands_json: str) -> str:
                     results.append(f"propose_trade: {result}")
                     continue
                 # Non-managed target — convert flat params and pass to engine.
-                offer_items, request_items = _parse_trade_params(params, resolved)
+                offer_items, request_items = _engine_trade_items(params, resolved)
                 converted = {
                     "other_player_id": target,
                     "offer_items": offer_items,
@@ -2718,7 +2718,7 @@ async def execute_commands(ctx: Context, commands_json: str) -> str:
 
                 # Unmanaged target — the built-in AI answers. The trade items
                 # go with the peace/alliance agreement in the same deal.
-                offer_items, request_items = _parse_trade_params(params, resolved)
+                offer_items, request_items = _engine_trade_items(params, resolved)
                 cmd_params: dict = {
                     "other_player_id": target,
                     "offer_items": offer_items,
@@ -3169,10 +3169,10 @@ async def get_pathing_estimate(
 
 @seat_tool(serialized=True, annotations={"readOnlyHint": True})
 async def get_trade_options(ctx: Context, other_player_id: int) -> str:
-    """List what you and another civ can put into a deal with each other.
+    """List what you and another major civ can put into a deal with each other.
 
     Args:
-        other_player_id: The other civ's player ID.
+        other_player_id: The other civ's player ID. City-states do not trade.
 
     Lists, for each side, what the game would accept in a deal right now:
     gold, favor, resources, agreements (with their options, e.g. war
@@ -3834,7 +3834,7 @@ def _parse_trade_params(
     ``resolved`` holds the items :func:`_check_trade_items` resolved against
     the engine (resources, cities, great works, captives, war and research
     agreements), under ``"offer"`` and ``"request"``; the simple items
-    (gold, favor, open borders, joint war, peace, alliance) are built here.
+    (gold, favor, open borders, peace, alliance) are built here.
     """
     resolved = resolved or {}
     offer_items: list[dict] = list(resolved.get("offer", []))
@@ -3850,7 +3850,6 @@ def _parse_trade_params(
     req_gpt = params.get("request_gold_per_turn", 0)
     req_favor = params.get("request_favor", 0)
     req_ob = params.get("request_open_borders", False)
-    joint_war = params.get("joint_war_target", 0)
 
     if offer_gold > 0:
         offer_items.append({"type": "GOLD", "amount": offer_gold, "duration": 0})
@@ -3882,29 +3881,24 @@ def _parse_trade_params(
         request_items.append({"type": "FAVOR", "amount": req_favor})
     if req_ob:
         request_items.append({"type": "AGREEMENT", "subtype": "OPEN_BORDERS"})
-    if joint_war > 0:
-        # ValueType on a JOINT_WAR agreement item is the TARGET player ID
-        # (native UI: OnSelectAgreementOption does SetValueType(target) —
-        # DiplomacyDealView.lua ~1414). No duration here: like every
-        # agreement, the Lua item builders read it from the engine
-        # (mcpAgreementDuration). Both sides commit to the war, so the item is
-        # added on each side with the same target.  Key MUST be "value_type" —
-        # that is what the mailbox filing and both Lua item builders read.
-        offer_items.append(
-            {
-                "type": "AGREEMENT",
-                "subtype": "JOINT_WAR",
-                "value_type": joint_war,
-            }
-        )
-        request_items.append(
-            {
-                "type": "AGREEMENT",
-                "subtype": "JOINT_WAR",
-                "value_type": joint_war,
-            }
-        )
 
+    return offer_items, request_items
+
+
+def _engine_trade_items(
+    params: dict, resolved: dict[str, list[dict]]
+) -> tuple[list[dict], list[dict]]:
+    """:func:`_parse_trade_params` for a deal the executor sends to a built-in
+    AI civ: the items without their label.
+
+    The label is display text for the mailbox and no deal is built from it.
+    The executor validates these items like any agent input, and would refuse
+    the label for its spaces and brackets.
+    """
+    offer_items, request_items = (
+        [{k: v for k, v in item.items() if k != "label"} for item in items]
+        for items in _parse_trade_params(params, resolved)
+    )
     return offer_items, request_items
 
 
@@ -3933,6 +3927,12 @@ def _trade_item_refs(
         if war_target is not None:
             refs.append(
                 (side, {"kind": "AGREEMENT", **base, "sub": "THIRD_PARTY_WAR", "value": war_target}, {})
+            )
+        # Both sides commit to a joint war, so each side gets the item.
+        joint_war = params.get("joint_war_target", None)
+        if joint_war is not None:
+            refs.append(
+                (side, {"kind": "AGREEMENT", **base, "sub": "JOINT_WAR", "value": joint_war}, {})
             )
     tech = params.get("research_agreement_tech", "")
     if tech:
@@ -4060,7 +4060,8 @@ async def _check_trade_items(
         else:  # NO
             errors.append("|".join(result[1:]) + ".")
     if errors:
-        return " ".join(errors), {}
+        # A joint war is checked for both sides, usually with the same reason.
+        return " ".join(dict.fromkeys(errors)), {}
     return None, items
 
 

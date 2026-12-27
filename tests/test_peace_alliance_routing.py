@@ -17,8 +17,10 @@ import asyncio
 import json
 import types
 
+import pytest
+
 from civ_mcp import server, seats as seats_mod
-from civ_mcp.deal_mailbox import SerializedDealItem
+from civ_mcp.deal_mailbox import DealMailbox, SerializedDealItem
 from civ_mcp.handoff import HandoffConfig
 from civ_mcp.lua.diplomacy import lua_add_deal_item
 from civ_mcp.lua.diplomacy import (
@@ -26,6 +28,7 @@ from civ_mcp.lua.diplomacy import (
     build_check_proposal_eligibility,
     build_form_alliance,
     build_propose_peace,
+    build_propose_trade,
 )
 from civ_mcp.seats import Seat, SeatRegistry
 
@@ -168,23 +171,6 @@ class TestParseTradeParamsPeaceAlliance:
         )
         assert offer == [{"type": "AGREEMENT", "subtype": "OPEN_BORDERS"}]
         assert request == [{"type": "AGREEMENT", "subtype": "OPEN_BORDERS"}]
-
-    def test_joint_war_target_in_value_type_key(self):
-        """Regression: the target MUST land under "value_type" — the mailbox
-        filing and both Lua item builders read that key.  An earlier version
-        emitted "value", the target was silently dropped to -1 at filing,
-        and the presentation injected a joint war against nobody (engine
-        dropped the invalid item → empty deal table, live-observed)."""
-        offer, request = server._parse_trade_params(
-            {"other_player_id": 0, "joint_war_target": 2}
-        )
-        expected = {
-            "type": "AGREEMENT",
-            "subtype": "JOINT_WAR",
-            "value_type": 2,
-        }
-        assert offer == [expected]
-        assert request == [expected]
 
 
 # ---------------------------------------------------------------------------
@@ -452,7 +438,7 @@ def _elig_bad_factory(reason):
     return _bad
 
 
-def _make_ctx(agent_id=1, human_id=0, agent_ids=(1,)):
+def _make_ctx(agent_id=1, human_id=0, agent_ids=(1,), game=None):
     """A minimal MCP Context whose app carries a real HandoffConfig + mailbox.
 
     The agent ``agent_id`` claims its seat so ``_get_seat`` returns it.
@@ -460,7 +446,7 @@ def _make_ctx(agent_id=1, human_id=0, agent_ids=(1,)):
     def factory(pid):
         return Seat(
             player_id=pid,
-            game=types.SimpleNamespace(conn=object()),
+            game=game or types.SimpleNamespace(conn=object()),
             logger=types.SimpleNamespace(),
             spatial=types.SimpleNamespace(),
         )
@@ -700,6 +686,135 @@ class TestExecuteCommandsPeaceAllianceRouting:
         assert mailed == []
         assert executed == []
         assert "peace/alliance items are not allowed in propose_trade" in result
+
+
+class _TradeItemConn:
+    """Answers the trade item check with ``ref_line``; any other read (the
+    change tracker's) fails, and the batch runs without it."""
+
+    def __init__(self, ref_line):
+        self.ref_line = ref_line
+
+    async def execute_write(self, lua, perspective=True):
+        if "local refs = " not in lua:
+            raise RuntimeError("not the trade item check")
+        return [self.ref_line, "---END---"]
+
+
+class _DealGame:
+    """Stand-in for GameState: builds the real deal Lua from what reaches it."""
+
+    def __init__(self, ref_line):
+        self.conn = _TradeItemConn(ref_line)
+        self.sent: list[str] = []
+        self._effect_seq = None
+        self._change_notes: list[str] = []
+        self._congress_due_turn = None
+
+    async def propose_trade(
+        self, other_player_id: int, offer_items: list[dict], request_items: list[dict]
+    ) -> str:
+        self.sent.append(build_propose_trade(other_player_id, offer_items, request_items))
+        return "SENT"
+
+    async def propose_peace(
+        self, other_player_id: int, offer_items: list[dict], request_items: list[dict]
+    ) -> str:
+        self.sent.append(build_propose_peace(other_player_id, offer_items, request_items))
+        return "SENT"
+
+    async def form_alliance(
+        self,
+        other_player_id: int,
+        alliance_type: str,
+        offer_items: list[dict],
+        request_items: list[dict],
+    ) -> str:
+        self.sent.append(
+            build_form_alliance(other_player_id, alliance_type, offer_items, request_items)
+        )
+        return "SENT"
+
+
+_GREAT_WORK_REF = (
+    "REF|0|OK|55|0|-1|0|great work The Art of War [index 0] from P4"
+)
+
+
+class TestResolvedItemsPassTheExecutor:
+    """The items the server resolves go through the executor's validation too.
+    Their label (spaces, brackets) made it refuse every such proposal to a
+    built-in AI civ. Nothing between the tool and the Lua is faked here."""
+
+    @pytest.mark.parametrize(
+        "action, extra",
+        [
+            ("propose_trade", {}),
+            ("propose_peace", {}),
+            ("form_alliance", {"alliance_type": "MILITARY"}),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "item, ref_line, expected",
+        [
+            (
+                {"request_great_works": [0]},
+                _GREAT_WORK_REF,
+                "gw:SetSubType(55) gw:SetValueType(0)",
+            ),
+            (
+                {"offer_great_works": [0]},
+                "REF|0|OK|55|0|-1|0|great work The Art of War [index 0] from P1",
+                "gw:SetSubType(55) gw:SetValueType(0)",
+            ),
+            (
+                {"request_cities": [[4, 393221]]},
+                "REF|0|OK|2|393221|-1|0|city Uxmal [owner P4, id 393221] from P4",
+                "DealItemTypes.CITIES, target, me, 2, 393221)",
+            ),
+            (
+                {"offer_captives": [9]},
+                "REF|0|OK|0|9|-1|0|captured spy Ana [id 9] from P1",
+                "cp:SetValueType(9)",
+            ),
+            (
+                {"request_third_party_war": 0},
+                "REF|0|OK|-1258934878|0|1941490022|30|THIRD_PARTY_WAR against Cree (P0) from P4",
+                'ai:SetParameterValue("WarType", 1941490022)',
+            ),
+            (
+                {"research_agreement_tech": "TECH_WRITING"},
+                "REF|0|OK|1618981909|7|-1|10|RESEARCH_AGREEMENT TECH_WRITING from P1",
+                "ai:SetValueType(7)",
+            ),
+        ],
+    )
+    def test_item_reaches_the_deal(
+        self, monkeypatch, action, extra, item, ref_line, expected
+    ):
+        monkeypatch.setattr(server, "_logged", _passthrough_logged)
+        game = _DealGame(ref_line)
+        ctx, _ = _make_ctx(game=game)
+        cmds = [{"action": action, "params": {"other_player_id": 4, **extra, **item}}]
+
+        result = asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
+
+        assert f"{action}: SENT" in result
+        assert len(game.sent) == 1
+        assert expected in game.sent[0]
+
+    def test_mailbox_items_keep_their_label(self, monkeypatch):
+        monkeypatch.setattr(server, "_logged", _passthrough_logged)
+        ctx, app = _make_ctx(game=_DealGame(_GREAT_WORK_REF))
+        app.mailbox = DealMailbox()
+        cmds = [{"action": "propose_trade",
+                 "params": {"other_player_id": 0, "request_great_works": [0]}}]
+
+        asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
+
+        (proposal,) = app.mailbox.get_pending_for(0)
+        (item,) = proposal.items_from_target
+        assert item.label == "great work The Art of War [index 0] from P4"
 
 
 class TestExecuteCommandsParamValidation:

@@ -120,7 +120,9 @@ local function resolveAgreement(r)
         if e.SubType == subType then top = e end
     end
     if top == nil then
-        return "NO|" .. r.sub .. " is not offered between P" .. r.from .. " and P" .. r.to .. " now"
+        -- Same text from either side: a joint war is checked for both.
+        return "NO|" .. r.sub .. " is not offered between P" .. math.min(r.from, r.to)
+            .. " and P" .. math.max(r.from, r.to) .. " now"
     end
     local value = r.value
     if r.tech ~= nil then

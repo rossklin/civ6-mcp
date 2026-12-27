@@ -32,6 +32,12 @@ if not pDiplo:HasMet(target) then
     return
 end
 local name = Locale.Lookup(PlayerConfigurations[target]:GetCivilizationShortDescription())
+-- The engine lists deal items for a city-state too, but it cannot trade.
+if not Players[target]:IsMajor() then
+    print("ERR:NOT_MAJOR|" .. name .. " (P" .. target .. ") is not a major civilization: only major civilizations trade")
+    print("__MCP_SENTINEL_TAG__")
+    return
+end
 print("CIV|" .. name:gsub("|", "/") .. "|" .. (pDiplo:IsAtWarWith(target) and "1" or "0"))
 
 local function usable(e)
