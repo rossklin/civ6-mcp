@@ -154,7 +154,6 @@ from civ_mcp.lua.models import (  # noqa: F401
     DistrictPlacement,
     EnvoyStatus,
     FogBoundary,
-    GameNotification,
     GameOverStatus,
     GPAdvisorCity,
     GPAdvisorResult,
@@ -195,10 +194,8 @@ from civ_mcp.lua.notifications import (  # noqa: F401
     build_end_turn,
     build_end_turn_blocking_query,
     build_end_turn_probe,
-    build_notifications_query,
     parse_end_turn_blocking,
     parse_end_turn_probe,
-    parse_notifications_response,
 )
 
 # --- Domain module re-exports ---
@@ -257,7 +254,7 @@ from civ_mcp.lua.units import (  # noqa: F401
     parse_units_response,
 )
 from civ_mcp.lua.effects import (  # noqa: F401
-    MARK_ONLY as EFFECT_MARK_ONLY,
+    build_effect_log_install,
     build_effect_log_query,
     format_effect,
     format_effects,

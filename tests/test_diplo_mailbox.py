@@ -1380,7 +1380,7 @@ class TestFullGameStateDiploMailbox:
                 turn=turn, local_player=1, handler_installed=True
             )
 
-        async def no_changes(gs, with_state=False):
+        async def no_changes(gs):
             return Changes()
 
         async def in_sync(conn, player_id):
@@ -1394,10 +1394,8 @@ class TestFullGameStateDiploMailbox:
 
     def test_changes_since_the_last_command_come_first(self, monkeypatch):
         ctx, app, seat = self._ctx(monkeypatch)
-        asked: list[bool] = []
 
-        async def changes(gs, with_state=False):
-            asked.append(with_state)
+        async def changes(gs):
             return Changes(lines=["Research complete: Mining"])
 
         monkeypatch.setattr(server, "collect_changes", changes)
@@ -1405,7 +1403,6 @@ class TestFullGameStateDiploMailbox:
         assert result.startswith(
             "=== CHANGES SINCE YOUR LAST COMMAND ===\nResearch complete: Mining\n\nSTATE"
         )
-        assert asked == [True]  # notifications are left to the state
 
     def test_state_read_while_the_ui_is_behind_starts_with_a_warning(
         self, monkeypatch
@@ -1417,7 +1414,7 @@ class TestFullGameStateDiploMailbox:
             order.append(f"settle P{player_id}")
             return ["gold: 1 in the interface, 2 in the game"]
 
-        async def changes(gs, with_state=False):
+        async def changes(gs):
             order.append("changes")
             return Changes(lines=["Research complete: Mining"])
 

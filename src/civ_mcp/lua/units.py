@@ -963,7 +963,7 @@ class WorldChanges:
     text: list[str] = field(default_factory=list)
 
 
-def build_world_watch_query() -> str:
+def build_world_watch_query(baseline_only: bool = False) -> str:
     """GameCore: what changed since this query last ran, then re-baseline.
 
     Compares the local player's revealed plots, foreign units in view, own
@@ -971,9 +971,14 @@ def build_world_watch_query() -> str:
     that player in the persistent ``__civmcp_changes`` global, and replaces
     the baseline with the current state (world_watch.lua). The baseline
     lasts across turns. Parsed by :func:`parse_world_watch`.
+
+    With ``baseline_only`` it records a baseline for a player that has none
+    and leaves an existing one alone.
     """
-    return load_lua_template("world_watch.lua").replace(
-        "__MCP_SENTINEL_TAG__", SENTINEL
+    return (
+        load_lua_template("world_watch.lua")
+        .replace("__MCP_SENTINEL_TAG__", SENTINEL)
+        .replace("__MCP_BASELINE_ONLY__", "true" if baseline_only else "false")
     )
 
 

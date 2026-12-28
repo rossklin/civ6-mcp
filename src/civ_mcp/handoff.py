@@ -29,10 +29,11 @@ import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
-from civ_mcp.connection import GameConnection
+from civ_mcp.connection import GameConnection, apply_perspective
 from civ_mcp.lua._helpers import (
     SENTINEL,
     FreeText,
+    drop_trace_lines,
     load_lua_template,
     lua_user_notification,
 )
@@ -42,10 +43,12 @@ from civ_mcp.lua.diplomacy import (
     lua_deal_helpers,
     lua_deal_validity_gate,
 )
+from civ_mcp.lua.effects import build_effect_log_install
 from civ_mcp.lua.notification_icons import (
     NOTIFICATION_PANEL_STATE,
     build_notification_icon_hook_lua,
 )
+from civ_mcp.lua.units import build_world_watch_query
 
 log = logging.getLogger(__name__)
 
@@ -521,6 +524,43 @@ async def install_notification_icons(conn: GameConnection) -> str:
     return state
 
 
+async def install_effect_log(conn: GameConnection) -> str:
+    """Install the listeners of the game feedback log in InGame.
+
+    They must be there before an agent's turn starts: that is when the game
+    raises the notifications the agent reads first (change_tracker.py).
+    """
+    lines = await conn.execute_write(build_effect_log_install(), perspective=False)
+    state = next((l[6:] for l in lines if l.startswith("FXLOG|")), None)
+    if state is None:
+        log.warning("Game feedback log: unexpected reply %r", lines)
+    return state or "unknown"
+
+
+async def install_world_baseline(
+    conn: GameConnection, agent_ids: tuple[int, ...]
+) -> str:
+    """Record a world watch baseline for each agent player that has none.
+
+    An agent's first read then reports what changed since the install
+    (change_tracker.py). An existing baseline is left alone.
+    """
+    script = build_world_watch_query(baseline_only=True)
+    status = "present"
+    failed: list[str] = []
+    for pid in agent_ids:
+        lines = await conn.execute_read(
+            apply_perspective(script, pid), perspective=False
+        )
+        lines = drop_trace_lines(lines, "world baseline")
+        if "WATCH_NONE|recorded" in lines:
+            status = "installed"
+        elif "WATCH_NONE|kept" not in lines:
+            log.warning("World baseline for P%d: unexpected reply %r", pid, lines)
+            failed.append(f"P{pid}")
+    return f"failed: {', '.join(failed)}" if failed else status
+
+
 async def unhide_chat_panel(conn: GameConnection) -> str:
     """Show the native chat panel, which single-player hides."""
     lines = await conn.execute_in_named_state(
@@ -565,6 +605,8 @@ async def install_all(
         ("Unit operation bridge", lambda: install_unit_operation_bridge(conn)),
         ("Notification handler", lambda: install_notification_handler(conn)),
         ("Notification icons", lambda: install_notification_icons(conn)),
+        ("Game feedback log", lambda: install_effect_log(conn)),
+        ("World baseline", lambda: install_world_baseline(conn, cfg.agent_ids)),
     ]
     report: dict[str, str] = {}
     for name, step in steps:
@@ -694,13 +736,16 @@ class HandoffKeeper:
     is loaded or the game restarts, which would silently drop every agent out
     of the game.  Rather than chase every load path, this polls for the hook
     and re-arms it whenever it goes missing.
+
+    The poll is short so that everything is in place before the human can
+    load a save and end the turn.
     """
 
     def __init__(
         self,
         conn: GameConnection,
         cfg: HandoffConfig,
-        poll_interval: float = 10.0,
+        poll_interval: float = 2.0,
     ) -> None:
         self._conn = conn
         self._cfg = cfg

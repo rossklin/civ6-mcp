@@ -110,10 +110,9 @@ def narrate_full_state(
         parts.append("\n## World Congress\n")
         parts.append(nr.narrate_world_congress(state.world_congress))
 
-    # ── Notifications ──────────────────────────────────────────────
-    if state.notifications:
-        parts.append("\n## Notifications\n")
-        parts.append(nr.narrate_notifications(state.notifications))
+    # NOTE: no "Notifications" section — change_tracker reports each one once,
+    # among the changes at the top of the state or under the command that
+    # raised it.
 
     # ── Strategic Map ──────────────────────────────────────────────
     if state.strategic_map is not None:

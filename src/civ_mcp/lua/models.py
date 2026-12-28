@@ -243,12 +243,14 @@ class GameEffect:
     seq: int  # monotonic sequence assigned by the listener
     turn: int
     kind: str
-    x: int  # tile of a floating text, -1 otherwise
+    x: int  # tile of an F, or of an N that has a location, -1 otherwise
     y: int
     text: str  # markup already removed
     # N: notification type name. F: the unit, district or city it belongs to.
     detail: str = ""
     summary: str = ""  # N: the notification's longer text
+    # N: CLOSED, NONE, ERR or the end-turn blocking type, see effect_log.lua.
+    blocking: str = ""
 
 
 @dataclass
@@ -397,23 +399,6 @@ class DiplomacySession:
     other_player_id: int
     other_civ_name: str
     other_leader_name: str
-
-
-@dataclass
-class GameNotification:
-    """An active notification from NotificationManager."""
-
-    type_name: str
-    message: str
-    turn: int
-    x: int
-    y: int
-    is_action_required: bool = False
-    resolution_hint: str | None = None
-    summary: str = ""  # the longer text under the title, markup removed
-    # ENDTURN_BLOCKING_... name when the notification blocks the end of the
-    # turn (is_action_required is then True), else None.
-    blocking_type: str | None = None
 
 
 @dataclass
@@ -999,7 +984,6 @@ class FullGameState:
     # Planning
     builder_tasks: Any = None  # tuple[list[BuilderTask], list[BuilderInfo]]
 
-    # World Congress & Notifications
+    # World Congress
     world_congress: WorldCongressStatus | None = None
-    notifications: list[GameNotification] = field(default_factory=list)
 

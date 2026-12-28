@@ -29,7 +29,6 @@ class _FakeGame:
         self.conn = "not a command"
         # The change tracker's state; its reads fail on this conn and the
         # batch runs without them.
-        self._effect_seq = None
         self._change_notes: list[str] = []
         self._congress_due_turn = None
 

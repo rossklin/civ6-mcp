@@ -707,7 +707,6 @@ class _DealGame:
     def __init__(self, ref_line):
         self.conn = _TradeItemConn(ref_line)
         self.sent: list[str] = []
-        self._effect_seq = None
         self._change_notes: list[str] = []
         self._congress_due_turn = None
 

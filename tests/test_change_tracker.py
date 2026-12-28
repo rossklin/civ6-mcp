@@ -70,7 +70,6 @@ class _Game:
     def __init__(self, write_lines=(), read_lines=()):
         self.conn = _StubConnection(write_lines, read_lines)
         self.spatial = None
-        self._effect_seq = None
         self._change_notes: list[str] = []
         self._congress_due_turn = None
 
@@ -95,8 +94,10 @@ def test_query_is_complete_and_renews_the_baseline():
     q = lq.build_world_watch_query()
     assert "__MCP" not in q
     assert "__civmcp_changes[me] = {" in q
-    # one terminator per exit path: no player, no baseline, the diff
-    assert q.count(f'print("{SENTINEL}")') == 3
+    assert "local baselineOnly = false" in q
+    # one terminator per exit path: no player, baseline kept, no baseline, the
+    # diff
+    assert q.count(f'print("{SENTINEL}")') == 4
     for tag in (
         "WATCH_NONE",
         "VIS_NEW|",
@@ -120,7 +121,8 @@ def test_baseline_is_kept_per_player_and_across_turns():
 def test_only_neutral_units_depend_on_the_turn_of_the_baseline():
     """They are news during the seat's own turn, not across the rollover."""
     q = lq.build_world_watch_query()
-    assert "turn = turn, rev = rev" in q
+    # A baseline recorded at install has no turn: it is from another player's.
+    assert "turn = not baselineOnly and turn or nil, rev = rev" in q
     assert q.count("snap.turn") == 1
     assert "if snap.neutral and snap.turn == turn then" in q
 
@@ -431,7 +433,6 @@ def test_changes_put_notes_feedback_and_world_together():
         write_lines=[["FX|5|9|S|-1|-1|Your Warrior attacked!||", "FX_SEQ|5"]],
         read_lines=[_NO_CHANGE + _LOST_WARRIOR],
     )
-    gs._effect_seq = 4
     gs._change_notes = ["World Congress: the session opened for your civ."]
     changes = asyncio.run(collect_changes(gs))
     assert changes.lines == [
@@ -444,20 +445,23 @@ def test_changes_put_notes_feedback_and_world_together():
     assert gs._change_notes == []  # drained
 
 
-def test_with_the_state_notifications_are_left_out():
+def test_notifications_are_part_of_the_changes():
     gs = _Game(
         write_lines=[
             [
-                "FX|5|9|N|-1|-1|Declaration of War|NOTIFICATION_DECLARE_WAR|War.",
+                "FX|5|9|N|-1|-1|Declaration of War|NOTIFICATION_DECLARE_WAR|War."
+                "|CLOSED",
                 "FX|6|9|P|-1|-1|Ur completed production of UNIT_SLINGER||",
                 "FX_SEQ|6",
             ]
         ],
         read_lines=[_NO_CHANGE],
     )
-    gs._effect_seq = 4
-    changes = asyncio.run(collect_changes(gs, with_state=True))
-    assert changes.lines == ["    game: Ur completed production of UNIT_SLINGER"]
+    changes = asyncio.run(collect_changes(gs))
+    assert changes.lines == [
+        "    game: Notification: Declaration of War - War.",
+        "    game: Ur completed production of UNIT_SLINGER",
+    ]
 
 
 def test_a_congress_held_since_the_last_read_is_reported(monkeypatch):
@@ -466,7 +470,6 @@ def test_a_congress_held_since_the_last_read_is_reported(monkeypatch):
 
     monkeypatch.setattr(end_turn, "congress_outcome_notes", outcome)
     gs = _Game(write_lines=[["FX_SEQ|4"]], read_lines=[_NO_CHANGE])
-    gs._effect_seq = 4
     changes = asyncio.run(collect_changes(gs))
     assert changes.lines == ["World Congress: the session was held."]
 

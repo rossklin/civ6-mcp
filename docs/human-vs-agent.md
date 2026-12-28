@@ -295,7 +295,7 @@ through the game's own menus.
 
 The handler lives in the tuner Lua state and is destroyed whenever a save loads
 or the game restarts — which would silently drop every agent out of the game.
-Rather than chase every load path, `HandoffKeeper` polls ownership every 10s and
+Rather than chase every load path, `HandoffKeeper` polls ownership every 2s and
 runs every install again (`handoff.install_all`) whenever the hook goes missing
 or the local player changes. The server window shows the last install report.
 

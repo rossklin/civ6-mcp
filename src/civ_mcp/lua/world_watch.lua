@@ -3,6 +3,10 @@
 --
 -- This file is a TEMPLATE loaded by build_world_watch_query() in units.py.
 --   __MCP_SENTINEL_TAG__  the response sentinel (see _helpers.SENTINEL)
+--   __MCP_BASELINE_ONLY__ true to record a baseline if the player has none and
+--                         do nothing otherwise (handoff.install_world_baseline
+--                         runs this with the server's other installs, so that
+--                         a player's first read has something to compare with)
 --
 -- Compares the local player's view of the world against the baseline kept
 -- for that player in the persistent global __civmcp_changes, then makes the
@@ -14,9 +18,11 @@
 -- assumed. Read by change_tracker.py.
 --
 -- Emits:
---   WATCH_NONE              no baseline for this player yet (first run, or
---                           the Lua state was recycled by a save load);
---                           nothing else is emitted
+--   WATCH_NONE|recorded     no baseline for this player yet (first run, or
+--                           the Lua state was recycled by a save load), so
+--                           one was recorded; nothing else is emitted
+--   WATCH_NONE|kept         baseline only: there is one already
+--   WATCH_NONE|no player    there is no such player; nothing was recorded
 --   VIS_NEW|x,y;x,y;...     plots revealed for the first time
 --   VIS_UNITS|x,y;...       plots holding a hostile unit (at war with us, a
 --                           barbarian or a free city's) that was not in view at
@@ -37,7 +43,7 @@
 -- Any VIS list may be empty ("VIS_NEW|").
 local me = Game.GetLocalPlayer()
 if me == nil or me < 0 or not Players[me] or not PlayersVisibility[me] then
-    print("WATCH_NONE")
+    print("WATCH_NONE|no player")
     print("__MCP_SENTINEL_TAG__")
     return
 end
@@ -45,6 +51,12 @@ local player = Players[me]
 local vis = PlayersVisibility[me]
 if __civmcp_changes == nil then __civmcp_changes = {} end
 local snap = __civmcp_changes[me]
+local baselineOnly = __MCP_BASELINE_ONLY__
+if baselineOnly and snap then
+    print("WATCH_NONE|kept")
+    print("__MCP_SENTINEL_TAG__")
+    return
+end
 local turn = Game.GetCurrentGameTurn()
 
 local function loc(key)
@@ -176,13 +188,16 @@ if not okMet then
     trace("met scan", errMet)
 end
 
+-- A baseline recorded at install is usually from another player's turn, within
+-- the same game turn. Without its turn, the neutral units that move before
+-- this player's own turn are not reported, as after any other read.
 __civmcp_changes[me] = {
-    turn = turn, rev = rev, hostile = hostile, neutral = neutral, units = units,
+    turn = not baselineOnly and turn or nil, rev = rev, hostile = hostile, neutral = neutral, units = units,
     cities = cities, done = done, met = met,
 }
 
 if not snap then
-    print("WATCH_NONE")
+    print("WATCH_NONE|recorded")
     print("__MCP_SENTINEL_TAG__")
     return
 end

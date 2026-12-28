@@ -2352,8 +2352,9 @@ async def get_full_game_state(ctx: Context) -> str:
     Returns all game information needed to plan your turn: overview, units,
     cities, diplomacy, research, trade routes, resources, victory progress,
     religion, governors, policies, city-states, builder tasks, great people,
-    world congress, notifications, active disasters, strategic map, and your
-    diary (long-term plans and the next-turn plan you wrote last turn).
+    world congress, active disasters, strategic map, and your diary (long-term
+    plans and the next-turn plan you wrote last turn). It starts with what
+    changed since your last command, including the game's new notifications.
 
     This replaces all individual get_* query tools. Call this once at the
     start of your turn to orient yourself, then issue commands via
@@ -2374,7 +2375,7 @@ async def get_full_game_state(ctx: Context) -> str:
         # What changed since this seat's last read, read before the state so
         # that the state is not older than the changes. On the first call of
         # a turn this covers the other players' turns and the rollover.
-        changes = await collect_changes(gs, with_state=True)
+        changes = await collect_changes(gs)
         text = await gs.get_full_game_state(app.handoff_config.managed_ids)
         if changes.lines:
             text = (

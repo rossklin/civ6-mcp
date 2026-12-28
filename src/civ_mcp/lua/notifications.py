@@ -1,14 +1,12 @@
-"""Notifications domain — Lua builders and parsers."""
+"""End-turn queries, and which command resolves which notification.
+
+The notifications themselves are reported by the game feedback log
+(``effects.py``).
+"""
 
 from __future__ import annotations
 
-import logging
-
 from civ_mcp.lua._helpers import SENTINEL, load_lua_template
-from civ_mcp.game_text import clean_game_text
-from civ_mcp.lua.models import GameNotification
-
-log = logging.getLogger(__name__)
 
 
 def build_end_turn_blocking_query() -> str:
@@ -98,74 +96,6 @@ def parse_end_turn_probe(lines: list[str]) -> tuple[str, int | None]:
             except ValueError:
                 turn = None
     return state, turn
-
-
-def build_notifications_query() -> str:
-    """Query NotificationManager for active notifications (InGame context).
-
-    See notifications_query.lua for the lines it prints.
-    """
-    return load_lua_template("notifications_query.lua").replace(
-        "__MCP_SENTINEL_TAG__", SENTINEL
-    )
-
-
-def parse_notifications_response(lines: list[str]) -> list[GameNotification]:
-    """Parse NOTIF| lines from build_notifications_query.
-
-    A notification needs action when the engine gives it an end-turn blocking
-    type. That is the rule of the native UI: those notifications go on the
-    main action button and the others in the list on the right.
-    """
-    notifs = []
-    for line in lines:
-        if line.startswith("NOTIF_ERR|"):
-            log.warning("Notification could not be read: %s", line)
-            continue
-        if not line.startswith("NOTIF|"):
-            continue
-        parts = line.split("|")
-        if len(parts) < 5:
-            log.warning("Skipping malformed notification line: %s", line)
-            continue
-        x_str, y_str = parts[4].split(",")
-        type_name = parts[1]
-        blocking = parts[6] if len(parts) > 6 else ""
-        if blocking in ("", "ERR"):
-            log.warning(
-                "No end-turn blocking type for %s (%r); listing it as not "
-                "needing action",
-                type_name,
-                blocking,
-            )
-            blocking_type = None
-        elif blocking == "NONE":
-            blocking_type = None
-        else:
-            if blocking.startswith("UNKNOWN_"):
-                log.warning(
-                    "%s has an end-turn blocking type with no name: %s",
-                    type_name,
-                    blocking,
-                )
-            blocking_type = blocking
-        hint = NOTIFICATION_TOOL_MAP.get(type_name)
-        if hint is None and blocking_type is not None:
-            hint = BLOCKING_TOOL_MAP.get(blocking_type)
-        notifs.append(
-            GameNotification(
-                type_name=type_name,
-                message=parts[2],
-                turn=int(parts[3]),
-                x=int(x_str),
-                y=int(y_str),
-                is_action_required=blocking_type is not None,
-                resolution_hint=hint,
-                summary=clean_game_text(parts[5]) if len(parts) > 5 else "",
-                blocking_type=blocking_type,
-            )
-        )
-    return notifs
 
 
 def parse_end_turn_blocking(lines: list[str]) -> list[tuple[str, str]]:

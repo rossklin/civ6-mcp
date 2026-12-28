@@ -129,10 +129,6 @@ class GameState:
         # produce (World Congress votes cast for it), drained by the change
         # tracker on its next read (change_tracker.py).
         self._change_notes: list[str] = []
-        # Last sequence number of the game feedback log (effect_log.lua)
-        # already reported to this seat; None until it first asks. See
-        # change_tracker.py.
-        self._effect_seq: int | None = None
         # World Congress (see end_turn.py).  The turn at whose end a session
         # is due, set by end_turn on that turn and cleared once the outcome
         # has gone into a change report.
@@ -158,12 +154,10 @@ class GameState:
         self._pending_end_turn_from = None
         self._last_game_over = None
         self._agent_turn = None
-        # Notes from the abandoned game. (The world watch's baseline lives
-        # in the game and is gone with the load.)
+        # Notes from the abandoned game. (The world watch's baseline and the
+        # seat's place in the feedback log live in the game and are gone with
+        # the load.)
         self._change_notes = []
-        # The feedback log lives in the game and starts again from zero, so
-        # the old place in it would skip what the new log holds.
-        self._effect_seq = None
         # World Congress.
         self._congress_due_turn = None
         self._wc_auto_turn = None

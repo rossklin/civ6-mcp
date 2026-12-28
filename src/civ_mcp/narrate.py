@@ -948,36 +948,3 @@ def narrate_world_congress(status: lq.WorldCongressStatus) -> str:
             lines.append(f"  {p.sender_name} -> {p.target_name}: {p.description}")
 
     return "\n".join(lines)
-
-
-def narrate_notifications(notifs: list[lq.GameNotification]) -> str:
-    if not notifs:
-        return "No active notifications."
-
-    action_required = [n for n in notifs if n.is_action_required]
-    info_notifs = [n for n in notifs if not n.is_action_required]
-
-    lines = []
-    if action_required:
-        lines.append(f"== Action Required ({len(action_required)}) ==")
-        for n in action_required:
-            hint = f"  -> {n.resolution_hint}" if n.resolution_hint else ""
-            loc = f" at ({n.x},{n.y})" if n.x >= 0 else ""
-            lines.append(f"  * {n.message}{loc}{hint}")
-
-    if info_notifs:
-        if lines:
-            lines.append("")
-        lines.append(f"== Notifications ({len(info_notifs)}) ==")
-        for n in info_notifs:
-            hint = f"  -> {n.resolution_hint}" if n.resolution_hint else ""
-            loc = f" at ({n.x},{n.y})" if n.x >= 0 else ""
-            # The title alone often says too little ("Wonder Completed");
-            # the summary says what happened. A notification with a hint is
-            # a to-do item whose summary only repeats the title.
-            detail = ""
-            if n.summary and n.summary != n.message and not n.resolution_hint:
-                detail = f": {n.summary}"
-            lines.append(f"  - {n.message}{detail}{loc}{hint}")
-
-    return "\n".join(lines)

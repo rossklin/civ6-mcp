@@ -80,7 +80,6 @@ class TestResetAfterSaveLoad:
         gs._last_game_over = object()
         gs._agent_turn = 33
         gs._change_notes = ["World Congress: a note"]
-        gs._effect_seq = 512
         gs._congress_due_turn = 33
         gs._wc_auto_turn = 33
         gs._wc_auto_submits = 2

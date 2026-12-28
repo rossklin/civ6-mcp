@@ -17,11 +17,13 @@ It has three sources:
   healed, our cities founded, lost, grown or shrunk, techs and civics
   completed. Neutral units are only reported against a baseline from the
   same turn: across the rollover there are too many of them on the move. A
-  save load wipes the baseline, so the first read after one only records a
-  new one.
+  save load wipes the baseline; a new one is recorded for each agent player
+  with the server's other installs (``handoff.install_world_baseline``).
 - **The game feedback log** (``lua/effect_log.lua``): the notifications,
-  popups and floating text the game showed. ``GameState._effect_seq`` is the
-  last entry reported to this seat, so a line is shown once.
+  popups and floating text the game showed. The game also keeps how far each
+  player has read, so a line is shown once. The listeners are installed with
+  the server's other hooks (``handoff.install_all``), so a seat's first read
+  lists what was logged since then.
 - **Notes** that only server code can produce, kept on
   ``GameState._change_notes`` until the next read: the default World
   Congress votes cast for the seat, and the outcome of a session held after
@@ -85,17 +87,13 @@ class Changes:
     world_ok: bool = True
 
 
-async def collect_changes(gs: Any, with_state: bool = False) -> Changes:
-    """Everything that changed since this seat's previous read.
-
-    ``with_state`` is for a report shown with the full game state, which
-    lists the open notifications itself: they are left out here.
-    """
+async def collect_changes(gs: Any) -> Changes:
+    """Everything that changed since this seat's previous read."""
     from civ_mcp.end_turn import congress_outcome_notes
 
     gs._change_notes.extend(await congress_outcome_notes(gs))
     notes, gs._change_notes = gs._change_notes, []
-    feedback = await collect_feedback(gs, with_state=with_state)
+    feedback = await collect_feedback(gs)
     world = await collect_world_changes(gs)
     return Changes(
         lines=notes + feedback_lines(feedback or []) + (world or []),
@@ -112,49 +110,21 @@ def feedback_lines(lines: list[str]) -> list[str]:
 # --- game feedback log ------------------------------------------------------
 
 
-async def mark_effects(gs: Any) -> bool:
-    """Install the listeners and skip everything logged so far.
-
-    Returns False when the log cannot be reached.
-    """
-    try:
-        lines = await gs.conn.execute_write(
-            lq.build_effect_log_query(lq.EFFECT_MARK_ONLY)
-        )
-        seq, _ = lq.parse_effect_log(lines)
-    except Exception:
-        log.warning("Could not mark the game feedback log", exc_info=True)
-        return False
-    if seq is None:
-        log.warning("Game feedback log returned no sequence: %r", lines)
-        return False
-    gs._effect_seq = seq
-    return True
-
-
-async def collect_feedback(gs: Any, with_state: bool = False) -> list[str] | None:
+async def collect_feedback(gs: Any) -> list[str] | None:
     """Text lines for what the feedback log holds since this seat last asked.
 
-    A seat that has never asked only marks its place: what is in the log
-    from before it started watching is not its news. See
-    ``effects.format_effects`` for ``with_state``.
-
-    Returns None when the log cannot be reached.
+    Returns None when the log cannot be read or its listeners are missing.
     """
-    since = gs._effect_seq
-    if since is None:
-        return [] if await mark_effects(gs) else None
     try:
-        lines = await gs.conn.execute_write(lq.build_effect_log_query(since))
+        lines = await gs.conn.execute_write(lq.build_effect_log_query())
         seq, effects = lq.parse_effect_log(lines)
     except Exception:
         log.warning("Could not read the game feedback log", exc_info=True)
         return None
     if seq is None:
-        log.warning("Game feedback log returned no sequence: %r", lines)
+        log.warning("Game feedback log could not be read to its end: %r", lines)
         return None
-    gs._effect_seq = seq
-    return lq.format_effects(effects, with_state=with_state)
+    return lq.format_effects(effects)
 
 
 # --- world watch ------------------------------------------------------------

@@ -462,6 +462,8 @@ class TestInstallAll:
             "install_unit_operation_bridge",
             "install_notification_handler",
             "install_notification_icons",
+            "install_effect_log",
+            "install_world_baseline",
         ):
             monkeypatch.setattr(handoff, name, ok)
         monkeypatch.setattr(handoff, "install_deal_shim", boom)
@@ -469,7 +471,52 @@ class TestInstallAll:
         assert report["Deal shim"] == "failed: state gone"
         assert report["Notification handler"] == "installed"
         assert report["Notification icons"] == "installed"
-        assert len(report) == 11
+        assert report["Game feedback log"] == "installed"
+        assert report["World baseline"] == "installed"
+        assert len(report) == 13
+
+    def test_world_baseline_is_recorded_per_agent_player(self):
+        class Conn:
+            def __init__(self, replies):
+                self.replies = replies
+                self.sent: list[str] = []
+
+            async def execute_read(self, lua, perspective=True):
+                assert perspective is False
+                self.sent.append(lua)
+                return [self.replies[len(self.sent) - 1]]
+
+        def install(*replies):
+            conn = Conn(replies)
+            ids = tuple(range(1, len(replies) + 1))
+            return conn, asyncio.run(handoff.install_world_baseline(conn, ids))
+
+        conn, status = install("WATCH_NONE|kept", "WATCH_NONE|recorded")
+        assert status == "installed"
+        assert "local me = 1\n" in conn.sent[0] and "local me = 2\n" in conn.sent[1]
+        assert "local baselineOnly = true" in conn.sent[0]
+        assert install("WATCH_NONE|kept")[1] == "present"
+        assert install("WATCH_NONE|recorded", "WATCH_NONE|no player")[1] == (
+            "failed: P2"
+        )
+        assert install()[1] == "present"  # no agent players
+
+    def test_effect_log_status_comes_from_the_script(self):
+        class Conn:
+            def __init__(self, reply):
+                self.reply = reply
+
+            async def execute_write(self, lua, perspective=True):
+                assert perspective is False
+                assert "handlers.NotificationAdded" in lua
+                return self.reply
+
+        def install(reply):
+            return asyncio.run(handoff.install_effect_log(Conn(reply)))
+
+        assert install(["FXLOG|installed"]) == "installed"
+        assert install(["FXLOG|present"]) == "present"
+        assert install([]) == "unknown"
 
 
 # ---------------------------------------------------------------------------
