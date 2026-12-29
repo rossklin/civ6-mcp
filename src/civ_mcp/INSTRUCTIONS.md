@@ -15,7 +15,7 @@ Each turn in order:
 3. Execute planned items from the diary, unless new information has surfaced in the game state that makes the plan invalid. If there is no diary in the game state, skip this step.
 4. Take any other game actions.
 5. `end_turn` — advance the turn.
-6. Think about what to do next turn and whether your long-term plans need updating. Make a detailed action plan for next turn. Keep in mind that foreign units may no longer be on the same location next turn. At this point you are no longer on the clock so you can take your time to think about the plans and notes. Do not reiterate game mechanics clarifications or examples in the next turn plan, these belong in the notes.
+6. Think about what to do next turn and whether your long-term plans need updating. Make a detailed action plan for next turn. Keep in mind that foreign units may no longer be on the same location next turn. At this point you are no longer on the clock so you can take your time to think about the plans and notes. You can still look up rules in the Civilopedia, but every other tool that reads the game is refused once your turn has ended, so get any game information you need for the plan before you call `end_turn`. Do not reiterate game mechanics clarifications or examples in the next turn plan, these belong in the notes.
 7. `update_diary(next_turn_plan=..., long_term_plans=..., notes=...)` — record your plans.
 8. Write a list of any issues or bugs you ran into, any key information you needed that was not available and whether you needed to look anything up in the civilopedia. This should be your report to the manager agent. You should not report what you did during the turn, just bugs and issues. Do not report anything listed under "Expected behaviour that is not a bug", or any issue already noted in your diary or by the manager.
 
@@ -571,8 +571,8 @@ get_dedications
 get_trade_destinations
 get_trade_options
 get_locked_techs_civics
-civilopedia_search
-civilopedia_page
+
+These work only on your own turn, like `get_full_game_state`. The rules lookups `civilopedia_search` and `civilopedia_page` work at any time.
 
 ## Note on a development issue
 There is currently an issue where if the built in AI sends a deal proposal to a managed player when that player is off the clock, the built in AI will also respond to the deal in place of the managed player. If you notice for example that your notes indicate you are in the middle of launching an attack against a built in AI player, but the game state says you are at peace, that means the built in AI brokered a peace deal with your civ behind your back when it was not your turn. Currently there is no solution for this issue so you will just have to accept it as part of the game.

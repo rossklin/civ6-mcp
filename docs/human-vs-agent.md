@@ -166,7 +166,8 @@ parameter is not declared tool by tool: the tools are registered with the
 `seat_token` to the tool's schema, records it for the call so `_get_seat`
 resolves the right seat, and refuses the call when no seat owns the token. So
 an agent cannot play an unassigned civ by accident. Only `get_seats`,
-`claim_seat` and `get_agent_reference` work without a token.
+`claim_seat`, `get_manager_reference`, `get_turn_agent_reference` and
+`run_lua` work without a token.
 
 Each seat owns its own `GameState`, `GameLogger`, `SpatialTracker` and
 telemetry emitter over the one shared `GameConnection`. This matters because
@@ -176,9 +177,15 @@ another's baseline. Per-seat emitters also give each agent its own log files
 (`..._p1.jsonl`, `..._p2.jsonl`) instead of interleaved rows in one.
 
 A claimed seat cannot be claimed again, and a lost token cannot be recovered:
-the holder either calls `release_seat` or the server is restarted. Tokens do
-not survive a restart (or the teardown when the last session disconnects), so
-afterwards every seat is free and the agents claim again.
+the holder calls `release_seat`, or the operator releases the seat in the
+server window. Tokens do not survive a server restart, so afterwards every seat
+is free and the agents claim again.
+
+A seat cannot be taken from its holder while a serialized tool call is acting on
+it (`SeatBusyError` in `seats.py`). That goes for `release_seat`, the Release
+button and returning the civ to the built-in AI. The running call looks its
+seat up by token as it goes, so it would otherwise carry on as the human's seat,
+and a new holder could play the civ at the same time.
 
 ### Read perspective
 
@@ -206,26 +213,37 @@ actually holds the slot. Consistent with the rule ("reads answer as your civ")
 and correct for gameplay queries, but useless for introspecting the handoff.
 `get_turn_status` and the server window report the truth.
 
-Caveat: a few InGame APIs are local-player-only (`UI.*`,
-`NotificationManager`), so tools depending on them are degraded while off the
-clock. The empire-level reads an agent actually needs for planning —
-`get_units`, `get_cities`, `get_map_area`, `get_diplomacy`, `get_tech_civics` —
-go through `Players[id]:…` and work for any player.
+Caveat: some InGame APIs are local-player-only (`UI.*`,
+`NotificationManager`), so the rewrite does not make every read right while off
+the clock. This is one reason why reads are turn-gated (next section).
 
 ### Turn-ownership gating
 
-Every tool call passes through `_check_turn_gate` in `server.py`:
+`seat_tool` decides whether a call may run, before the tool's own code starts.
+Its two switches are both on by default, so a new tool is covered without
+anyone remembering it:
 
-| Tool class | Off the clock | On the clock |
+- `gated`: refuse the call unless it is the seat's turn (`_check_turn_gate`).
+- `serialized`: run the call under the seat's lock, so calls made with one token
+  run one after the other.
+
+| Tool | Gated | Serialized |
 |---|---|---|
-| Read (`readOnlyHint`) | allowed, answers for your civ | allowed |
-| `get_full_game_state` | refused with the current turn owner | allowed |
-| Write (everything else) | refused with the current turn owner | allowed |
-| Seat / turn tools | always allowed | always allowed |
-| `run_lua` (only while switched on in the server window) | allowed, even without a seat | allowed |
+| `wait_for_turn`, `get_turn_status`, `release_seat` | no | no |
+| `update_diary`, `civilopedia_search`, `civilopedia_page` | no | yes |
+| All other seat tools, reads included | yes | yes |
 
-The write set is derived from the absence of `readOnlyHint`, so a newly added
-write tool is gated by default rather than by remembering to list it.
+The checks run in this order: connected to the game, seat token, seat lock, the
+first two again, turn gate. The gate comes after the lock so that a call sent in
+one message with `end_turn` sees that the turn is over. When the game does not
+say whose turn it is, the call is refused with the error.
+
+`wait_for_turn` takes the lock itself once the turn has started, for closing
+leftover screens. It first checks again that the seat still has its holder and
+that the turn has not ended meanwhile.
+
+The tools without a seat token have no gate. `run_lua` is one of them: it works
+at any time, but only while it is switched on in the server window.
 
 Game-reloading tools are refused outright: in a shared game they would throw
 away the human's session and every other agent's progress. The server also
@@ -233,19 +251,18 @@ never restarts or reloads the game on its own: the automatic recovery from
 end-turn hangs and from repeated connection errors was removed. A hang or a
 connection error is reported to the agent to relay to the human instead.
 
-The small read tools (pathing, governors, beliefs, dedications, trade
-destinations, Civilopedia, turn status and timer) stay open off the clock. The
-human and the agents can see each other's state in this design; enforcing fog
-of war would mean visibility checks throughout the query layer, and the engine
-will not do it.
+Reads are gated because they run in InGame. Off the clock some of their answers
+are wrong or out of date, as parts of InGame are the interface of whoever is
+playing. They can also land while built-in AI civs process their turns, which
+is reported to have stalled the AI (see "Concurrent tool calls" in the
+[engine notes](engine-and-project-notes.md) for how good that evidence is), and
+they delay the commands of the seat that is playing, since all commands share
+one connection. An agent therefore plans its next turn from what it read on its
+own turn.
 
-`get_full_game_state` is the exception (`_TURN_GATED_READS` in `server.py`): it
-is refused off the clock although it is a read. It runs about 15 seconds of
-InGame queries. Off the clock those can land while built-in AI civs process
-their turns, which has stalled the AI before, and they delay the commands of
-the seat that is playing, since all commands share one connection. The state
-would also be out of date by the time the caller's turn starts. An agent
-therefore plans its next turn from the state it fetched on its own turn.
+The Civilopedia tools stay open: they return rules text, which does not depend
+on the player, and read it from the `CivilopediaScreen` state, not from InGame.
+`update_diary` is called after `end_turn`, so it only queries GameCore.
 
 ### Ending a turn, and waiting for the next one
 
@@ -1070,5 +1087,5 @@ save to clear it.
 | `src/civ_mcp/connection.py` | `apply_perspective` — the `Game.GetLocalPlayer()` rewrite; `state_index_for` / `execute_in_named_state` for reaching a UI context's own Lua state |
 | `scripts/diplo_probe.py`, `scripts/lua/` | Standalone tuner driver used for the diplomacy investigation — talks to the game directly so the MCP server need not hold the single-client port |
 | `src/civ_mcp/end_turn.py` | `_poll_advanced` (seat-aware advancement), `build_post_turn_report` (deferred report) |
-| `src/civ_mcp/server.py` | Shared lifespan, seat resolution, `_check_turn_gate`, seat/turn tools, transport selection |
+| `src/civ_mcp/server.py` | Shared lifespan, seat resolution, `seat_tool` with the seat lock and `_check_turn_gate`, seat/turn tools, transport selection |
 | `tests/test_handoff.py`, `tests/test_seats.py` | Config, generated Lua, parsing, registry, gating, `wait_for_turn` |

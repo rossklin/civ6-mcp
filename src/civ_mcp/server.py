@@ -53,7 +53,7 @@ from civ_mcp.command_executor import (
     parse_resource_list,
     sanitize_params as _sanitize_params,
 )
-from civ_mcp.seats import Seat, SeatRegistry
+from civ_mcp.seats import Seat, SeatBusyError, SeatRegistry
 from civ_mcp.spatial import SpatialTracker
 from civ_mcp.spectator import PopupWatcher
 from civ_mcp.telemetry import TelemetryEmitter
@@ -83,7 +83,8 @@ class AppContext:
     popup_watcher: PopupWatcher
     spatial: SpatialTracker
     # The agent seats. Its default seat (the human, the fields above) is what
-    # a call without a valid seat token resolves to; the turn gate refuses it.
+    # a call without a valid seat token resolves to (run_lua; seat_tool
+    # refuses such a call to a seat tool).
     seats: SeatRegistry
     handoff_config: HandoffConfig
     keeper: HandoffKeeper
@@ -334,8 +335,9 @@ async def set_player_managed(app: AppContext, player_id: int, managed: bool) -> 
         civ, leader, _alive = app.roster[player_id]
         seat.label = f"{civ} ({leader})"
     else:
-        cfg.remove_agent(player_id)
+        # First, as it raises while a tool call is acting on the seat.
         app.seats.remove(player_id)
+        cfg.remove_agent(player_id)
         # Its proposals cannot be answered by anyone now.
         for mb in (app.mailbox, app.diplo_mailbox):
             for p in mb.all_pending():
@@ -360,7 +362,8 @@ async def set_player_managed(app: AppContext, player_id: int, managed: bool) -> 
 
 def release_seat_by_operator(app: AppContext, player_id: int) -> bool:
     """Release a claimed seat without its token (the server window's
-    button). True if the seat was claimed."""
+    button). True if the seat was claimed. Raises SeatBusyError while a tool
+    call is acting on the seat."""
     seat = app.seats.release_player(player_id)
     if seat is None:
         return False
@@ -581,8 +584,24 @@ _NOT_CONNECTED = (
 )
 
 
+def _seat_refusal(app: AppContext, token: str | None, tool_name: str) -> str | None:
+    """Why a call made with this seat token cannot run, or None if it can."""
+    if not app.connected:
+        log.info("%s refused: not connected to the game", tool_name)
+        return f"{tool_name} refused: {_NOT_CONNECTED}"
+    if app.seats.for_token(token) is None:
+        log.warning("%s refused: unknown seat token", tool_name)
+        return (
+            f"{tool_name} refused: no seat is held with this seat_token. Pass "
+            "the token exactly as claim_seat returned it. If the server was "
+            "restarted or the seat was released, the token is no longer "
+            "valid: call get_seats() and claim_seat(player_id=N) again."
+        )
+    return None
+
+
 def seat_tool(
-    *, serialized: bool = False, **tool_kwargs: Any
+    *, gated: bool = True, serialized: bool = True, **tool_kwargs: Any
 ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """Register a tool that acts for a seat.  Use in place of ``mcp.tool``.
 
@@ -591,20 +610,31 @@ def seat_tool(
     records it for the call, so ``_get_seat`` resolves the caller's seat, and
     refuses the call when no seat owns the token.  The decorated function never
     sees the token, and it is returned unwrapped, so it can still be called
-    directly (tests do, after seats_mod.set_seat_token).
+    directly (tests do, after seats_mod.set_seat_token), without any of the
+    checks below.
 
-    ``serialized=True`` runs the tool under the seat's lock, so calls made
-    with the same token never overlap.  Set it on every tool that changes the
-    game or the seat's own state.  An agent can send several tool calls at
-    once, and each tool is a sequence of Lua commands that another call could
-    otherwise interleave with: a command batch still running when the same
-    seat's end_turn hands the turn on, or two accepts of one deal.  The turn
-    gate is checked inside the tool, so it is evaluated only once the lock is
-    held.  Leave it off for tools that only read and for wait_for_turn, which
-    blocks for minutes.
+    ``serialized`` runs the tool under the seat's lock, so calls made with
+    the same token never overlap.  An agent can send several tool calls at
+    once, and most tools are a sequence of Lua commands that another call
+    could otherwise interleave with: a state read in the middle of a command
+    batch, or a batch still running when the same seat's end_turn hands the
+    turn on.  Reads gain nothing from running in parallel, since all commands
+    share one connection.  Turn it off only for a tool that blocks for long
+    or must answer while another call runs.
+
+    ``gated`` refuses the tool unless it is the seat's turn (see
+    ``_check_turn_gate``).  That covers reads too: they run in InGame, where
+    off the clock some answers are wrong or out of date, because parts of it
+    are the user interface of whoever is playing, and where queries are to be
+    avoided while the built-in AI civs move.  Turn it off only for a tool
+    that sends no InGame command, or none before it knows it is the seat's
+    turn.  A gated tool must be serialized: the gate is checked once the lock
+    is held, so an end_turn sent before it has finished by then.
 
     Other keyword arguments are passed on to ``mcp.tool``.
     """
+    if gated and not serialized:
+        raise TypeError("a gated seat tool must be serialized")
 
     def decorator(fn: Callable[..., Any]) -> Callable[..., Any]:
         sig = inspect.signature(fn, eval_str=True)
@@ -620,20 +650,32 @@ def seat_tool(
             token = kwargs.pop(_SEAT_TOKEN_PARAM)
             seats_mod.set_seat_token(token)
             app = _app(kwargs["ctx"])
-            if not app.connected:
-                return f"{fn.__name__} refused: {_NOT_CONNECTED}"
-            registry = app.seats
-            if registry.for_token(token) is None:
-                log.warning("%s refused: unknown seat token", fn.__name__)
-                return (
-                    f"{fn.__name__} refused: no seat is held with this "
-                    "seat_token. Pass the token exactly as claim_seat returned "
-                    "it. If the server was restarted, all tokens are gone: "
-                    "call get_seats() and claim_seat(player_id=N) again."
-                )
+            refusal = _seat_refusal(app, token, fn.__name__)
+            if refusal is not None:
+                return refusal
             if not serialized:
                 return await fn(*args, **kwargs)
-            async with registry.resolve(token).lock:
+            seat = app.seats.resolve(token)
+            async with seat.lock:
+                # Again: while this call waited for the lock the server may
+                # have been disconnected. The seat may also have been
+                # released, as the lock is free for a moment when it passes
+                # from one call to the next.
+                refusal = _seat_refusal(app, token, fn.__name__)
+                if refusal is not None:
+                    return refusal
+                if gated:
+                    refusal = await _check_turn_gate(app, seat, fn.__name__)
+                    if refusal is not None:
+                        params = {k: v for k, v in kwargs.items() if k != "ctx"}
+                        log.info(
+                            "[T%s] %s(%s) GATED",
+                            seat.logger._turn or "?",
+                            fn.__name__,
+                            _param_summary(params),
+                        )
+                        await seat.logger.log_error(fn.__name__, refusal)
+                        return refusal
                 return await fn(*args, **kwargs)
 
         # FastMCP builds the tool's input schema from the signature, so this
@@ -653,7 +695,8 @@ def seat_tool(
         wrapper.__signature__ = sig.replace(
             parameters=[*sig.parameters.values(), token_param]
         )
-        # Read by the tests, which check that every write tool is serialized.
+        # Read by the tests, which list the tools that opt out.
+        wrapper.gated = gated
         wrapper.serialized = serialized
         mcp.tool(**tool_kwargs)(wrapper)
         return fn
@@ -695,74 +738,34 @@ def _load_manager_instructions() -> str:
 # Turn-ownership gating
 # ---------------------------------------------------------------------------
 
-# Tools that stay open regardless of whose turn it is: seat management, turn
-# status, and the diary (a read of local files).
-_GATE_EXEMPT: frozenset[str] = frozenset(
-    {
-        "claim_seat",
-        "release_seat",
-        "get_seats",
-        "get_turn_status",
-        "wait_for_turn",
-        "update_diary",
-        # Debug escape hatch: only usable while the operator has switched it
-        # on in the server window, and then at any time, with or without a
-        # seat, so engine calls can be probed mid-round.
-        "run_lua",
-    }
-)
-
-# Read tools that are turn-gated like a write.  get_full_game_state runs
-# about 15 seconds of InGame queries: off the clock that can land while
-# built-in AI civs process their turns (InGame queries in that window have
-# stalled the AI), it delays the commands of the seat that is playing, and the
-# state it returns is out of date before the caller's turn starts.
-_TURN_GATED_READS: frozenset[str] = frozenset({"get_full_game_state"})
-
-
-def _write_tool_names() -> frozenset[str]:
-    """Tools that change game state — everything not flagged read-only."""
-    names = set()
-    for tool in mcp._tool_manager.list_tools():
-        ann = tool.annotations
-        if ann is not None and ann.readOnlyHint:
-            continue
-        names.add(tool.name)
-    return frozenset(names - _GATE_EXEMPT)
+# Every seat tool is gated unless it is registered with gated=False (see
+# seat_tool). The tools registered with mcp.tool take no seat token and have no
+# gate: the references, get_seats, claim_seat and run_lua, a debug tool that
+# only works while the operator has switched it on, and then at any time so
+# that engine calls can be probed mid-round.
 
 
 async def _check_turn_gate(
-    ctx: Context, tool_name: str, params: dict[str, Any]
+    app: AppContext, seat: Seat, tool_name: str
 ) -> str | None:
-    """Refuse turn-gated tools from a seat that is not on the clock.
+    """Refuse a tool call from a seat that is not on the clock.
 
     Returns an error message to hand back to the agent, or None to proceed.
-    Gated are the write tools and the reads in _TURN_GATED_READS.  The other
-    read tools are always allowed, so an agent can look things up while it
-    waits.
+    When the game does not say whose turn it is the call is refused as well:
+    an unverified call must not act on the game.
     """
-    app = _app(ctx)
-    seat = app.seats.resolve(seats_mod.get_seat_token())
-    if tool_name in _GATE_EXEMPT:
-        return None
-    if seat is app.seats.default:
-        available = ", ".join(f"P{p}" for p in app.handoff_config.agent_ids) or (
-            "(none yet: the operator assigns them in the server window)"
-        )
-        return (
-            "You do not hold a seat. This game is shared between a "
-            f"human player and the agent seats {available}. "
-            "Call get_seats() to see which civ is yours, then "
-            "claim_seat(player_id=N) and pass the seat token it returns."
-        )
-    if tool_name not in _WRITE_TOOLS and tool_name not in _TURN_GATED_READS:
-        return None
-
-    own = await handoff.try_ownership(_get_game(ctx).conn)
+    error = "the game did not report it"
+    try:
+        own = await handoff.get_ownership(seat.game.conn)
+    except Exception as e:
+        log.warning("Turn-gate check failed for %s", tool_name, exc_info=True)
+        own = TurnOwnership(turn=None, local_player=None)
+        error = str(e) or type(e).__name__
     if own.local_player is None:
-        # Game unreachable — let the call through so the agent sees the real
-        # connection error rather than a misleading "not your turn".
-        return None
+        return (
+            f"{tool_name} refused: could not read whose turn it is ({error}). "
+            "Try again; if it keeps failing, tell the human or the operator."
+        )
     if own.on_turn(seat.player_id):
         return None
     whose = handoff.describe_ownership(own, app.handoff_config, seat.player_id)
@@ -778,17 +781,12 @@ async def _check_turn_gate(
             f"{tool_name} again. A \"Your turn\" answer that arrives "
             "together with this refusal is the later of the two."
         )
-    if tool_name in _TURN_GATED_READS:
-        return (
-            f"Not your turn — {tool_name} refused. {whose}\n"
-            "The game state is only served on your own turn: fetched earlier "
-            "it would be out of date by the time you play. Call "
-            f"wait_for_turn() and call {tool_name} again once it reports "
-            "that it is your turn."
-        )
     return (
         f"Not your turn — {tool_name} refused. {whose}\n"
-        "Call wait_for_turn() to block until you are on the clock."
+        "The game can only be read and played on your own turn. Until then "
+        "only the Civilopedia and your diary are available. Call "
+        f"wait_for_turn() and call {tool_name} again once it reports that it "
+        "is your turn."
     )
 
 
@@ -2181,23 +2179,14 @@ async def _logged(
     *,
     tiles: set[tuple[int, int]] | None = None,
 ) -> str:
-    """Run a tool function with timing, error handling, and logging."""
-    logger = _get_logger(ctx)
+    """Run a tool function with timing, error handling, and logging.
+
+    Whether the call may run at all is decided before, by seat_tool.
+    """
+    # Looked up once: wait_for_turn's seat can be released while it waits.
+    seat = _get_seat(ctx)
+    logger = seat.logger
     turn = logger._turn or "?"
-    try:
-        refusal = await _check_turn_gate(ctx, tool_name, params)
-    except Exception:
-        # Fail closed: an unverified call must not act on the game.
-        log.error("Turn-gate check failed, refusing %s", tool_name, exc_info=True)
-        refusal = (
-            f"{tool_name} refused: the turn-ownership check failed, so the "
-            "server could not confirm it is your turn. Try again; if it "
-            "keeps failing, tell the operator to check the server log."
-        )
-    if refusal is not None:
-        log.info("[T%s] %s(%s) GATED", turn, tool_name, _param_summary(params))
-        await logger.log_error(tool_name, refusal)
-        return refusal
     start = time.monotonic()
     try:
         result = await fn()
@@ -2257,9 +2246,9 @@ async def _logged(
     )
     await logger.log_tool_call(tool_name, params, result, ms)
     try:
-        await _get_spatial(ctx).record(tool_name, params, result, ms, tiles=tiles)
+        await seat.spatial.record(tool_name, params, result, ms, tiles=tiles)
     except Exception:
-        pass
+        log.warning("Spatial record of %s failed", tool_name, exc_info=True)
     return result
 
 @mcp.tool(
@@ -2304,9 +2293,8 @@ def _start_turn_timer(seat: Seat, own: TurnOwnership) -> None:
     """Start the seat's turn timer, unless it already runs for this turn.
 
     Only the *first* get_full_game_state completion of a turn starts the
-    clock — later calls that same turn leave it running.  Reads made while
-    another player is on the clock never start it, so scouting during
-    someone else's turn does not eat the budget.
+    clock — later calls that same turn leave it running.  It does not start
+    if the turn was taken from the seat while the state was read.
     """
     if own.local_player != seat.player_id:
         return
@@ -2338,11 +2326,7 @@ async def _turn_timer_warning(seat: Seat, conn: GameConnection) -> str | None:
     )
 
 
-# Serialized although it only reads the game: it renews the seat's change
-# tracker baselines (change_tracker.py).  It is also turn-gated, see
-# _TURN_GATED_READS, so the tracker only reads on the seat's own turn.
 @seat_tool(
-    serialized=True,
     annotations={"readOnlyHint": True},
     meta={"anthropic/maxResultSizeChars": 500000},
 )
@@ -2504,7 +2488,7 @@ async def get_full_game_state(ctx: Context) -> str:
     return await _logged(ctx, "get_full_game_state", {}, _run)
 
 
-@seat_tool(serialized=True)
+@seat_tool()
 async def execute_commands(ctx: Context, commands_json: str) -> str:
     """Execute a batch of game commands sequentially. This is your main interface for taking actions in the game.
     See the agent_reference for the full specification of each command.
@@ -3004,8 +2988,9 @@ async def claim_seat(ctx: Context, player_id: int) -> str:
     agent claims the seat and gives the token to the turn agent playing it. You
     can claim several seats; each has its own token.
 
-    get_full_game_state and the write tools work only during the seat's own
-    turn. The smaller read tools answer for that civ at any time.
+    The tools that read or play the game work only during the seat's own turn.
+    The Civilopedia, update_diary, get_turn_status and wait_for_turn work at
+    any time.
     """
     app = _app(ctx)
     if not app.connected:
@@ -3034,36 +3019,40 @@ async def claim_seat(ctx: Context, player_id: int) -> str:
         "plays this seat. It is valid until the seat is released or the "
         "server restarts; a lost token cannot be recovered.\n"
         f"{handoff.describe_ownership(own, app.handoff_config, player_id)}\n"
-        "get_full_game_state and the write tools (moving units, production, "
-        "research, diplomacy, end_turn) work only on its turn. Use "
+        "The tools that read or play the game work only on its turn. Use "
         "wait_for_turn() to block until it is on the clock."
     )
 
 
-@seat_tool()
+# Not serialized: the seat cannot be released while its lock is held, and a
+# release that queued for the lock would hold it itself.
+@seat_tool(gated=False, serialized=False)
 async def release_seat(ctx: Context) -> str:
-    """Give up the seat this token owns so it can be claimed again."""
-    seat = _app(ctx).seats.release(seats_mod.get_seat_token())
+    """Give up the seat this token owns so it can be claimed again.
+
+    Refused while another call made with the token is still running, except
+    wait_for_turn.
+    """
+    try:
+        seat = _app(ctx).seats.release(seats_mod.get_seat_token())
+    except SeatBusyError as e:
+        log.info("release_seat refused: %s", e)
+        return f"release_seat refused: {e}"
     if seat is None:
         return "You did not hold a seat."
     log.info("Seat P%s released", seat.player_id)
     return f"Released P{seat.player_id}. Its seat token is no longer valid."
 
 
-@seat_tool(annotations={"readOnlyHint": True})
+@seat_tool(gated=False, serialized=False, annotations={"readOnlyHint": True})
 async def get_turn_status(ctx: Context) -> str:
     """Check whether it is your turn, without blocking.
 
     Use this to decide between acting now and waiting.
     """
     app = _app(ctx)
-    seat = app.seats.resolve(seats_mod.get_seat_token())
+    seat = _get_seat(ctx)
     own = await handoff.try_ownership(app.game.conn)
-    if seat is app.seats.default:
-        return (
-            f"Turn {own.turn}, on the clock: P{own.local_player}. "
-            "You hold no seat — call get_seats() then claim_seat(player_id=N)."
-        )
     text = handoff.describe_ownership(own, app.handoff_config, seat.player_id)
     if own.local_player is None:
         return (
@@ -3073,12 +3062,14 @@ async def get_turn_status(ctx: Context) -> str:
     if own.on_turn(seat.player_id):
         return f"{text} Give your orders, then call end_turn()."
     return (
-        f"{text} get_full_game_state and the write tools are refused. Call "
+        f"{text} The tools that read or play the game are refused. Call "
         "wait_for_turn() to block until your turn starts."
     )
 
 
-@seat_tool(annotations={"readOnlyHint": True})
+# Not serialized: it blocks for minutes. It takes the seat's lock itself for
+# what it does once the turn has started.
+@seat_tool(gated=False, serialized=False, annotations={"readOnlyHint": True})
 async def wait_for_turn(ctx: Context, timeout_seconds: float = 90.0) -> str:
     """Block until it is your turn.
 
@@ -3096,33 +3087,21 @@ async def wait_for_turn(ctx: Context, timeout_seconds: float = 90.0) -> str:
     refused, because it is answered while this call is still waiting.
     """
     app = _app(ctx)
-    seat = app.seats.resolve(seats_mod.get_seat_token())
-    if seat is app.seats.default:
-        return (
-            "You hold no seat — call get_seats() then claim_seat(player_id=N) "
-            "before waiting for a turn."
-        )
+    seat = _get_seat(ctx)
+    token = seats_mod.get_seat_token()
     timeout = max(1.0, min(float(timeout_seconds), 600.0))
 
-    async def _wait_and_drain() -> str:
-        seat.waiting_for_turn += 1
-        try:
-            started, report = await handoff.wait_for_turn(
-                seat.game, seat, app.handoff_config, timeout
-            )
-            if not started:
-                return report
-            # The seat's built-in AI may have opened a leader screen as the
-            # turn started. settle_ui leaves those alone, and an open one can
-            # hold the events it waits for, so this comes first.
-            await clear_diplomacy(seat.game)
-            # The turn has started in GameCore. Close the popups of the
-            # rollover and let InGame catch up before the agent is told. What
-            # still differs is logged and does not hold the agent back:
-            # get_full_game_state checks again and warns.
-            await settle_ui(seat.game.conn, seat.player_id)
-        finally:
-            seat.waiting_for_turn -= 1
+    async def _on_turn_started(report: str) -> str:
+        """Ready the UI for the seat and report what was answered meanwhile."""
+        # The seat's built-in AI may have opened a leader screen as the
+        # turn started. settle_ui leaves those alone, and an open one can
+        # hold the events it waits for, so this comes first.
+        await clear_diplomacy(seat.game)
+        # The turn has started in GameCore. Close the popups of the
+        # rollover and let InGame catch up before the agent is told. What
+        # still differs is logged and does not hold the agent back:
+        # get_full_game_state checks again and warns.
+        await settle_ui(seat.game.conn, seat.player_id)
         # Proposals this seat sent that have been answered. Report-only: the
         # accepted ones were executed when they were accepted. Each answer is
         # reported once, so only a turn that has started may use it up.
@@ -3134,11 +3113,41 @@ async def wait_for_turn(ctx: Context, timeout_seconds: float = 90.0) -> str:
             report += "\n\n=== TRADE PROPOSALS ANSWERED ===\n" + "\n".join(deals)
         return report
 
+    async def _wait() -> str:
+        deadline = time.monotonic() + timeout
+        seat.waiting_for_turn += 1
+        try:
+            while True:
+                started, report = await handoff.wait_for_turn(
+                    seat.game,
+                    seat,
+                    app.handoff_config,
+                    max(0.0, deadline - time.monotonic()),
+                )
+                if not started:
+                    return report
+                async with seat.lock:
+                    # The seat may have been released during the wait: its
+                    # screens and answers are the next holder's then.
+                    refusal = _seat_refusal(app, token, "wait_for_turn")
+                    if refusal is not None:
+                        return refusal
+                    # Another call may have held the lock and ended the turn,
+                    # e.g. an end_turn sent in the same message. Then this
+                    # call waits for the next turn.
+                    own = await handoff.try_ownership(seat.game.conn)
+                    if own.on_turn(seat.player_id):
+                        return await _on_turn_started(report)
+                log.info(
+                    "wait_for_turn: P%d's turn ended before the call could "
+                    "report it; waiting for the next one",
+                    seat.player_id,
+                )
+        finally:
+            seat.waiting_for_turn -= 1
+
     return await _logged(
-        ctx,
-        "wait_for_turn",
-        {"timeout_seconds": timeout},
-        _wait_and_drain,
+        ctx, "wait_for_turn", {"timeout_seconds": timeout}, _wait
     )
 
 @seat_tool(annotations={"readOnlyHint": True})
@@ -3168,7 +3177,7 @@ async def get_pathing_estimate(
         _run,
     )
 
-@seat_tool(serialized=True, annotations={"readOnlyHint": True})
+@seat_tool(annotations={"readOnlyHint": True})
 async def get_trade_options(ctx: Context, other_player_id: int) -> str:
     """List what you and another major civ can put into a deal with each other.
 
@@ -3192,7 +3201,7 @@ async def get_trade_options(ctx: Context, other_player_id: int) -> str:
         ctx, "get_trade_options", {"other_player_id": other_player_id}, _run
     )
 
-@seat_tool(serialized=True, annotations={"readOnlyHint": True})
+@seat_tool(annotations={"readOnlyHint": True})
 async def get_locked_techs_civics(ctx: Context) -> str:
     """List the techs and civics you cannot research yet.
 
@@ -3314,7 +3323,9 @@ async def get_dedications(ctx: Context) -> str:
     return await _logged(ctx, "get_dedications", {}, gs.get_dedications)
 
 
-@seat_tool(annotations={"readOnlyHint": True})
+# The Civilopedia tools are not gated: they read rules text, which is the same
+# for every civ, from the CivilopediaScreen state and not from InGame.
+@seat_tool(gated=False, annotations={"readOnlyHint": True})
 async def civilopedia_search(ctx: Context, query: str = "", section: str = "") -> str:
     """Find pages in the game's Civilopedia, its built-in rules encyclopedia.
 
@@ -3344,7 +3355,7 @@ async def civilopedia_search(ctx: Context, query: str = "", section: str = "") -
     )
 
 
-@seat_tool(annotations={"readOnlyHint": True})
+@seat_tool(gated=False, annotations={"readOnlyHint": True})
 async def civilopedia_page(ctx: Context, page_id: str, section: str = "") -> str:
     """Read one page of the game's Civilopedia.
 
@@ -3378,7 +3389,7 @@ def _hang_message(result: str) -> str:
     )
 
 
-@seat_tool(serialized=True, annotations={"destructiveHint": True})
+@seat_tool(annotations={"destructiveHint": True})
 async def end_turn(ctx: Context, force: bool = False) -> str:
     """End the current turn.
 
@@ -3396,11 +3407,6 @@ async def end_turn(ctx: Context, force: bool = False) -> str:
     """
     gs = _get_game(ctx)
 
-    # Check turn ownership up front.
-    refusal = await _check_turn_gate(ctx, "end_turn", {"force": force})
-    if refusal is not None:
-        return refusal
-
     try:
         status: TurnOwnership = await handoff.get_ownership(gs.conn)
         # Diary updates from now until wait_for_turn hands over the next
@@ -3413,8 +3419,6 @@ async def end_turn(ctx: Context, force: bool = False) -> str:
     except Exception:
         log.warning("Failed to capture overview before end_turn", exc_info=True)
 
-    # Advance the turn. The turn gate above refused a call without a seat,
-    # so this is an agent seat.
     seat = _get_seat(ctx)
     result = await _logged(
         ctx,
@@ -3494,7 +3498,9 @@ async def end_turn(ctx: Context, force: bool = False) -> str:
 # ---------------------------------------------------------------------------
 
 
-@seat_tool(serialized=True)
+# Not gated: it is written after end_turn, while the other players move, so
+# what it asks the game (the game id and the seat's civ) is read in GameCore.
+@seat_tool(gated=False)
 async def update_diary(
     ctx: Context,
     next_turn_plan: str = "",
@@ -3640,10 +3646,6 @@ async def _narrate(
     """Helper: call a query function then narrate the result."""
     data = await query_fn()
     return narrate_fn(data)
-
-
-# Computed once, after every @mcp.tool has been registered above.
-_WRITE_TOOLS: frozenset[str] = _write_tool_names()
 
 
 def build_http_server():

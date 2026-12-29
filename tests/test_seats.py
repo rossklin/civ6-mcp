@@ -9,10 +9,12 @@ import asyncio
 import inspect
 import types
 
+import pytest
+
 from civ_mcp import handoff, server
 from civ_mcp import seats as seats_mod
 from civ_mcp.handoff import HandoffConfig, TurnOwnership
-from civ_mcp.seats import Seat, SeatRegistry
+from civ_mcp.seats import Seat, SeatBusyError, SeatRegistry
 
 
 def _stub_seat(player_id: int, label: str = "") -> Seat:
@@ -256,8 +258,22 @@ def _ctx(registry: SeatRegistry, cfg: HandoffConfig, claims: int | None = None):
     return ctx
 
 
-def _gate(ctx, tool, params=None):
-    return asyncio.run(server._check_turn_gate(ctx, tool, params or {}))
+def _gate(ctx, tool):
+    """The turn gate's answer for the seat whose token is the current one."""
+    app = ctx.request_context.lifespan_context
+    seat = app.seats.for_token(seats_mod.get_seat_token())
+    return asyncio.run(server._check_turn_gate(app, seat, tool))
+
+
+# Seat tools that work off the clock. Everything else is gated by default.
+_UNGATED_SEAT_TOOLS = {
+    "release_seat",
+    "get_turn_status",
+    "wait_for_turn",
+    "update_diary",
+    "civilopedia_search",
+    "civilopedia_page",
+}
 
 
 class TestTurnGate:
@@ -271,32 +287,76 @@ class TestTurnGate:
 
         monkeypatch.setattr(handoff, "get_ownership", fake)
 
-    def test_unseated_session_must_claim_first(self):
-        reg = _registry()
-        ctx = _ctx(reg, self.cfg)
-        msg = _gate(ctx, "get_units")
-        assert msg is not None
-        assert "claim_seat" in msg
-        assert "P1" in msg and "P2" in msg
+    def test_every_seat_tool_is_gated_unless_listed(self):
+        """Derived from the registered tools, so a tool that opts out of the
+        gate shows up here."""
+        for tool in server.mcp._tool_manager.list_tools():
+            if tool.name in _TOKENLESS_TOOLS:
+                continue
+            assert tool.fn.gated == (tool.name not in _UNGATED_SEAT_TOOLS), tool.name
 
-    def test_seat_management_tools_stay_open_when_unseated(self):
-        reg = _registry()
-        ctx = _ctx(reg, self.cfg)
-        for tool in ("get_seats", "claim_seat", "get_turn_status", "wait_for_turn"):
-            assert _gate(ctx, tool) is None
+    def test_a_gated_tool_must_be_serialized(self):
+        """The gate is only worth something once the seat's other calls are
+        done, so it is checked under the lock."""
+        with pytest.raises(TypeError, match="serialized"):
+            server.seat_tool(serialized=False)
 
-    def test_reads_allowed_off_the_clock(self, monkeypatch):
-        """The design accepts shared visibility, so read tools other than
-        get_full_game_state are open while waiting."""
+    def _call_off_the_clock(self, monkeypatch, name, **arguments):
+        """Call a tool through its registered entry while the human plays.
+        Returns the answer and the errors the seat's logger was given."""
         self._armed(monkeypatch, local_player=0)
         reg = _registry()
         ctx = _ctx(reg, self.cfg, claims=1)
-        for tool in ("get_units", "get_cities", "get_map_area", "get_diplomacy"):
-            assert _gate(ctx, tool) is None
+        logged: list[tuple[str, str]] = []
+
+        async def log_error(tool, message):
+            logged.append((tool, message))
+
+        async def log_tool_call(*args):
+            pass
+
+        reg.get(1).logger = types.SimpleNamespace(
+            _turn=12, log_error=log_error, log_tool_call=log_tool_call
+        )
+        reg.get(1).game = types.SimpleNamespace(
+            conn=object(), civilopedia_page=self._page
+        )
+        msg = _call_tool(name, ctx, seat_token=reg.get(1).token, **arguments)
+        return msg, logged
+
+    @staticmethod
+    async def _page(page_id, section):
+        return f"page {page_id}"
+
+    def test_reads_are_refused_off_the_clock(self, monkeypatch):
+        """The wrapper refuses, so the tool body never touches the game (the
+        stub game would raise)."""
+        for name, arguments in (
+            ("get_combat_estimate", {"unit_id": 1, "target_x": 2, "target_y": 3}),
+            ("get_dedications", {}),
+            ("get_full_game_state", {}),
+        ):
+            msg, logged = self._call_off_the_clock(monkeypatch, name, **arguments)
+            assert msg.startswith(f"Not your turn — {name} refused.")
+            assert logged == [(name, msg)]
+
+    def test_a_refused_batch_does_nothing_else(self, monkeypatch):
+        """It used to schedule a popup dismissal and could append a yellow
+        card. The stub app has no popup watcher, so either would raise."""
+        msg, _ = self._call_off_the_clock(
+            monkeypatch, "execute_commands", commands_json="[]"
+        )
+        assert msg.startswith("Not your turn — execute_commands refused.")
+        assert "YELLOW CARD" not in msg
+
+    def test_the_civilopedia_is_open_off_the_clock(self, monkeypatch):
+        msg, logged = self._call_off_the_clock(
+            monkeypatch, "civilopedia_page", page_id="UNIT_ARCHER"
+        )
+        assert msg == "page UNIT_ARCHER"
+        assert logged == []
 
     def test_full_game_state_refused_off_the_clock(self, monkeypatch):
-        """It is a read, but a long one in the InGame context: off the clock
-        it can stall the built-in AI and delays the seat that is playing."""
         self._armed(monkeypatch, local_player=0)
         reg = _registry()
         ctx = _ctx(reg, self.cfg, claims=1)
@@ -349,18 +409,6 @@ class TestTurnGate:
         reg.get(1).waiting_for_turn = 0
         assert "still waiting" not in _gate(ctx, "get_full_game_state")
 
-    def test_small_reads_stay_open_off_the_clock(self, monkeypatch):
-        self._armed(monkeypatch, local_player=0)
-        reg = _registry()
-        ctx = _ctx(reg, self.cfg, claims=1)
-        for tool in (
-            "civilopedia_page",
-            "get_pathing_estimate",
-            "get_combat_estimate",
-            "get_turn_timer",
-        ):
-            assert _gate(ctx, tool) is None
-
     def test_writes_refused_off_the_clock(self, monkeypatch):
         self._armed(monkeypatch, local_player=0)
         reg = _registry()
@@ -385,38 +433,50 @@ class TestTurnGate:
         for tool in ("execute_commands", "end_turn"):
             assert _gate(ctx, tool) is None
 
-    def test_run_lua_is_exempt_from_the_gate(self, monkeypatch):
-        """run_lua is a debug tool that only exists when the operator sets
-        CIV_MCP_ENABLE_LUA; once enabled it works off the clock, in every
-        context, and without a seat."""
+    def test_run_lua_works_off_the_clock_and_without_a_seat(self, monkeypatch):
+        """run_lua is a debug tool, usable at any time once the operator has
+        switched it on."""
         self._armed(monkeypatch, local_player=0)
         reg = _registry()
-        seated = _ctx(reg, self.cfg, claims=1)
-        unseated = _ctx(_registry(), self.cfg)
-        for context in ("gamecore", "ingame", "InGame", "7", "ChatPanel"):
-            assert _gate(seated, "run_lua", {"context": context}) is None
-            assert _gate(unseated, "run_lua", {"context": context}) is None
+        ctx = _ctx(reg, self.cfg)
+        ctx.request_context.lifespan_context.lua_enabled = True
 
-    def test_gate_allows_when_the_game_is_unreachable(self, monkeypatch):
-        """A connection failure must surface as a connection error from the real
-        call, not as a misleading 'not your turn'."""
+        async def log_tool_call(*args):
+            pass
+
+        async def execute_lua(code, context):
+            return f"{context}: {code}"
+
+        reg.default.logger = types.SimpleNamespace(
+            _turn=12, log_tool_call=log_tool_call
+        )
+        reg.default.game = types.SimpleNamespace(execute_lua=execute_lua)
+        msg = _call_tool("run_lua", ctx, code="print(1)", context="ingame")
+        assert msg == "ingame: print(1)"
+
+    def test_refused_with_the_error_when_the_game_is_unreachable(
+        self, monkeypatch, caplog
+    ):
+        """An unverified call must not act on the game, and the agent must see
+        the connection error, not a misleading 'not your turn'."""
 
         async def unreachable(conn):
-            return TurnOwnership(turn=None, local_player=None)
+            raise ConnectionError("Cannot connect to Civ 6")
 
-        monkeypatch.setattr(handoff, "try_ownership", unreachable)
+        monkeypatch.setattr(handoff, "get_ownership", unreachable)
         reg = _registry()
         ctx = _ctx(reg, self.cfg, claims=1)
-        assert _gate(ctx, "unit_action") is None
+        msg = _gate(ctx, "end_turn")
+        assert "end_turn refused" in msg
+        assert "Cannot connect to Civ 6" in msg
+        assert "Not your turn" not in msg
+        assert "Turn-gate check failed" in caplog.text
 
-    def test_every_state_changing_tool_is_covered(self):
-        """The gated set is derived from readOnlyHint, so a new write tool is
-        gated by default rather than by remembering to list it."""
-        for tool in ("execute_commands", "end_turn"):
-            assert tool in server._WRITE_TOOLS
-        assert "get_full_game_state" not in server._WRITE_TOOLS
-        # Seat/turn/diary tools are exempt rather than gated.
-        assert server._WRITE_TOOLS.isdisjoint(server._GATE_EXEMPT)
+    def test_refused_when_the_game_does_not_say_whose_turn_it_is(self, monkeypatch):
+        self._armed(monkeypatch, local_player=None)
+        ctx = _ctx(_registry(), self.cfg, claims=1)
+        msg = _gate(ctx, "end_turn")
+        assert "could not read whose turn it is" in msg
 
 
 # ---------------------------------------------------------------------------
@@ -577,6 +637,65 @@ class TestOperatorSeats:
         assert reg.resolve(token) is reg.default
         assert reg.release_player(1) is None  # not claimed any more
         assert reg.release_player(5) is None  # not a seat
+
+
+class TestBusySeat:
+    """A seat keeps its holder while a tool call holds its lock: the call
+    looks the seat up by token as it goes."""
+
+    @staticmethod
+    def _while_busy(seat, action):
+        async def scenario():
+            async with seat.lock:
+                return action()
+
+        return asyncio.run(scenario())
+
+    def test_nothing_takes_the_seat(self):
+        reg = _registry((1, 2))
+        seat, _ = reg.claim(1)
+        token = seat.token
+        for action in (
+            lambda: reg.release(token),
+            lambda: reg.release_player(1),
+            lambda: reg.remove(1),
+        ):
+            with pytest.raises(SeatBusyError, match="P1 is still running"):
+                self._while_busy(seat, action)
+            assert reg.for_token(token) is seat
+            assert reg.agent_ids == (1, 2)
+
+        assert reg.release(token) is seat  # once the call has finished
+
+    def test_release_seat_answers_at_once(self):
+        """It does not queue for the lock behind the running call."""
+        reg = _registry()
+        seat, _ = reg.claim(1)
+        ctx = _ctx(reg, HandoffConfig(human_id=0, agent_ids=(1, 2)))
+        tool = server.mcp._tool_manager.get_tool("release_seat")
+
+        async def scenario():
+            async with seat.lock:
+                return await tool.run({"seat_token": seat.token}, context=ctx)
+
+        msg = asyncio.run(scenario())
+        assert "release_seat refused" in msg and "still running" in msg
+        assert seat.claimed
+
+    def test_unmanaging_a_busy_seat_changes_nothing(self):
+        reg = _registry((1, 2))
+        seat, _ = reg.claim(1)
+        cfg = HandoffConfig(human_id=0, agent_ids=(1, 2))
+        app = types.SimpleNamespace(connected=True, handoff_config=cfg, seats=reg)
+
+        async def scenario():
+            async with seat.lock:
+                await server.set_player_managed(app, 1, False)
+
+        with pytest.raises(SeatBusyError):
+            asyncio.run(scenario())
+        assert cfg.agent_ids == (1, 2) and reg.agent_ids == (1, 2)
+        assert seat.claimed
 
 
 class TestNotConnected:

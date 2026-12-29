@@ -1670,9 +1670,9 @@ async def execute_end_turn(
     return (
         f"Turn {turn_before} ended for P{seat.player_id}. "
         "Play has passed to the next civ.\n"
-        "You are off the clock: get_full_game_state and the write tools are "
+        "You are off the clock: the tools that read or play the game are "
         "refused until your next turn. Plan from the state you already "
-        "have.\n"
+        "have; the Civilopedia is still available.\n"
         "Call wait_for_turn() to block until you are back on the clock. "
         "get_turn_status() checks without blocking."
     )

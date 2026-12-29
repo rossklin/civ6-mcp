@@ -92,6 +92,10 @@ def set_seat_token(token: str | None) -> None:
     _seat_token.set(token)
 
 
+class SeatBusyError(ValueError):
+    """The seat cannot be taken from its holder: a tool call is acting on it."""
+
+
 @dataclass
 class Seat:
     """One player, and the per-player machinery of whoever is driving it."""
@@ -114,9 +118,9 @@ class Seat:
     # A turn-gated call refused meanwhile was sent alongside the wait
     # instead of after it, and the refusal says so.
     waiting_for_turn: int = 0
-    # Held for the whole of a tool call that changes this seat's game or its
-    # per-seat state (see seat_tool(serialized=True) in server.py), so two
-    # calls made with the same token run one after the other.
+    # Held for the whole of a serialized tool call (see seat_tool in
+    # server.py), so two calls made with the same token run one after the
+    # other. The seat cannot be released meanwhile (SeatRegistry).
     lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)
 
     @property
@@ -146,11 +150,18 @@ class SeatRegistry:
     """The agent seats plus the default seat.
 
     The default seat is the human's player. A tool call made without a valid
-    seat token resolves to it, and the turn gate refuses it.
+    seat token resolves to it: only run_lua, since seat_tool in server.py
+    refuses such a call to any other game tool.
 
     The operator adds and removes agent seats while the server runs (see
     ``set_player_managed`` in server.py, which also updates the
     HandoffConfig).
+
+    Everything that takes a seat from its holder (``release``,
+    ``release_player``, ``remove``) raises :class:`SeatBusyError` while a
+    tool call holds the seat's lock.  The running call looks its seat up by
+    token as it goes and would otherwise continue as the default seat, and a
+    new holder could play the civ while the old call still acts on it.
     """
 
     def __init__(
@@ -201,8 +212,7 @@ class SeatRegistry:
         seat = self.get(player_id)
         if seat is None:
             return None
-        seat.token = None
-        seat.client_name = ""
+        self._free(seat)
         self.agent_ids = tuple(p for p in self.agent_ids if p != player_id)
         return seat
 
@@ -255,11 +265,23 @@ class SeatRegistry:
         return seat, f"Claimed {seat.describe()}"
 
     def release(self, token: str | None) -> Seat | None:
+        """Release the seat this token owns. Returns it, or None if the token
+        owns none."""
         seat = self.for_token(token)
         if seat is not None:
-            seat.token = None
-            seat.client_name = ""
+            self._free(seat)
         return seat
+
+    @staticmethod
+    def _free(seat: Seat) -> None:
+        """Take the seat from its holder; see the class docstring."""
+        if seat.lock.locked():
+            raise SeatBusyError(
+                f"a tool call for seat P{seat.player_id} is still running. "
+                "Try again when it has finished."
+            )
+        seat.token = None
+        seat.client_name = ""
 
 
 def client_name(ctx) -> str:

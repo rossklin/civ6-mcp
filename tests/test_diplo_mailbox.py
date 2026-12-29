@@ -250,7 +250,7 @@ class TestDiploMailboxQueries:
 
 
 async def _passthrough_logged(ctx, name, params, fn, **kw):
-    """Bypass turn-gating/logging so the inner _run is exercised directly."""
+    """Bypass logging so the inner _run is exercised directly."""
     return await fn()
 
 
@@ -272,6 +272,7 @@ def _make_ctx(agent_id=1, human_id=0, agent_ids=(1,)):
         human_id=human_id, factory=factory,
     )
     app = types.SimpleNamespace(
+        connected=True,
         seats=reg,
         handoff_config=cfg,
         mailbox=object(),
@@ -292,7 +293,7 @@ def _make_ctx(agent_id=1, human_id=0, agent_ids=(1,)):
 
 
 def _patch_engine(monkeypatch, validity=(True, ""), diplo_result=(True, "effect verified as applied")):
-    """Patch _logged (turn-gating), the engine executor, the agent→human
+    """Patch _logged, the engine executor, the agent→human
     validity pre-check, and the accept-time recipe executor.  Returns a
     record namespace: ``engine`` holds forwarded command batches, ``diplo``
     holds ``(from_player, to_player, action_name)`` tuples for recipe
@@ -1288,8 +1289,19 @@ class TestAgentToHumanValidityGate:
 class TestWaitForTurnOnTurnStart:
     """P1 has sent one diplomatic and one trade proposal, both declined."""
 
-    def _run(self, monkeypatch, started, differences=()):
+    def _run(
+        self,
+        monkeypatch,
+        started,
+        differences=(),
+        during_wait=lambda app, seat: None,
+        local_players=(1,),
+    ):
+        """``local_players`` is who holds the slot each time wait_for_turn
+        looks again once it has the seat's lock. The wait itself reports the
+        turn as started once for each of them."""
         ctx, app = _make_ctx()
+        holders = list(local_players)
         app.mailbox = server.DealMailbox()
         app.mailbox.reject(
             app.mailbox.propose(server.PendingProposal(from_player=1, to_player=0))
@@ -1301,10 +1313,17 @@ class TestWaitForTurnOnTurnStart:
         ui_steps: list[str] = []
 
         async def fake_wait(gs, seat, cfg, timeout):
+            during_wait(app, seat)
             return started, "STATUS"
+
+        async def fake_ownership(conn):
+            return handoff.TurnOwnership(
+                turn=32, local_player=holders.pop(0), handler_installed=True
+            )
 
         async def fake_clear(gs):
             assert gs is seat.game
+            assert seat.lock.locked()
             ui_steps.append("clear diplomacy")
 
         async def fake_settle(conn, player_id):
@@ -1313,11 +1332,40 @@ class TestWaitForTurnOnTurnStart:
 
         monkeypatch.setattr(server, "_logged", _passthrough_logged)
         monkeypatch.setattr(handoff, "wait_for_turn", fake_wait)
+        monkeypatch.setattr(handoff, "get_ownership", fake_ownership)
         monkeypatch.setattr(server, "clear_diplomacy", fake_clear)
         monkeypatch.setattr(server, "settle_ui", fake_settle)
         result = asyncio.run(server.wait_for_turn(ctx))
         assert seat.waiting_for_turn == 0
+        assert not seat.lock.locked()
         return result, app, ui_steps
+
+    def test_a_seat_released_during_the_wait_is_left_alone(self, monkeypatch):
+        """The screens and the answers are the next holder's."""
+        result, app, ui_steps = self._run(
+            monkeypatch,
+            started=True,
+            during_wait=lambda app, seat: app.seats.release_player(1),
+        )
+        assert "wait_for_turn refused: no seat is held" in result
+        assert ui_steps == []
+        assert len(app.diplo_mailbox.get_drainable_by(1)) == 1
+        assert len(app.mailbox.drain_answered(1)) == 1
+
+    def test_a_turn_that_has_ended_meanwhile_is_not_reported(self, monkeypatch):
+        """An end_turn sent in the same message holds the lock first; the
+        call then waits for the next turn instead of clearing the screens
+        while the other players move."""
+        waits: list[int] = []
+        result, _, ui_steps = self._run(
+            monkeypatch,
+            started=True,
+            during_wait=lambda app, seat: waits.append(1),
+            local_players=(0, 1),
+        )
+        assert len(waits) == 2
+        assert ui_steps == ["clear diplomacy", "settle P1"]
+        assert result.startswith("STATUS")
 
     def test_started_clears_the_ui_and_reports_the_answers(self, monkeypatch):
         result, app, ui_steps = self._run(monkeypatch, started=True)
@@ -1490,19 +1538,14 @@ class TestFullGameStateDiploMailbox:
 
 
 class TestLoggedUnexpectedError:
-    def test_unexpected_error_is_logged_and_reraised(self, monkeypatch, caplog):
+    def test_unexpected_error_is_logged_and_reraised(self, caplog):
         """FastMCP turns an unexpected exception into a tool error without a
         log line, so _logged must record the traceback itself."""
         ctx, app = _make_ctx()
         app.seats.resolve(seats_mod.get_seat_token()).logger._turn = 32
 
-        async def no_gate(ctx, tool_name, params):
-            return None
-
         async def boom():
             raise AttributeError("'str' object has no attribute 'local_player'")
-
-        monkeypatch.setattr(server, "_check_turn_gate", no_gate)
 
         with caplog.at_level(logging.ERROR, logger=server.log.name):
             with pytest.raises(AttributeError):

@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import types
 
 import pytest
 
 from civ_mcp import diary, game_store
+from civ_mcp.connection import LOCAL_PLAYER_EXPR
+from civ_mcp.game_state import GameState
 from civ_mcp.game_store import GameStore, load_store, save_store
 from civ_mcp.lua.game_key import (
     build_game_key_query,
     new_game_id,
+    parse_civ_name,
     parse_game_key,
 )
 
@@ -220,3 +225,24 @@ class TestGameKey:
     def test_parse_no_result(self):
         with pytest.raises(RuntimeError, match="no result"):
             parse_game_key(["---END---"])
+
+
+class TestCivName:
+    def test_is_read_for_the_seat_in_gamecore(self):
+        """update_diary asks for it while the other players move, when InGame
+        queries are to be avoided. The stub has no execute_write."""
+        sent: list[str] = []
+
+        async def execute_read(lua):
+            sent.append(lua)
+            return ["CIVTYPE|CIVILIZATION_MAYA"]
+
+        gs = GameState(types.SimpleNamespace(execute_read=execute_read))
+        assert asyncio.run(gs.get_civ_name()) == "maya"
+        # The text the connection replaces with the seat's player id.
+        assert LOCAL_PLAYER_EXPR in sent[0]
+        assert "__MCP_" not in sent[0]
+
+    def test_parse_no_result(self):
+        with pytest.raises(RuntimeError, match="no result"):
+            parse_civ_name(["---END---"])

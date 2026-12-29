@@ -15,10 +15,10 @@ import types
 from mcp.server.fastmcp import Context
 
 from civ_mcp import seats as seats_mod
-from civ_mcp import server
+from civ_mcp import handoff, server
 from civ_mcp.connection import GameConnection
 from civ_mcp.deal_mailbox import DealMailbox, PendingProposal
-from civ_mcp.handoff import HandoffConfig
+from civ_mcp.handoff import HandoffConfig, TurnOwnership
 from civ_mcp.seats import Seat, SeatRegistry
 
 
@@ -56,7 +56,7 @@ class TestSeatLock:
         """Register a throwaway seat tool that records when calls overlap."""
         state = types.SimpleNamespace(running=0, max_running=0)
 
-        @server.seat_tool(serialized=serialized)
+        @server.seat_tool(gated=False, serialized=serialized)
         async def concurrency_probe(ctx: Context) -> str:
             state.running += 1
             state.max_running = max(state.max_running, state.running)
@@ -94,26 +94,96 @@ class TestSeatLock:
         assert self._run_two(serialized=True, same_seat=False) == 2
 
     def test_unserialized_tools_may_overlap(self):
-        """Reads and wait_for_turn must not queue behind a long call."""
+        """wait_for_turn and the status tools must not queue behind a long
+        call."""
         assert self._run_two(serialized=False, same_seat=True) == 2
 
-    def test_every_write_tool_is_serialized(self):
-        """Derived from the registered tools, so a new write tool that forgets
-        serialized=True fails here."""
-        for tool in server.mcp._tool_manager.list_tools():
-            if "seat_token" not in tool.parameters.get("properties", {}):
-                continue
-            if tool.name in server._WRITE_TOOLS:
-                assert tool.fn.serialized, tool.name
+    def test_every_seat_tool_is_serialized_unless_listed(self):
+        """Derived from the registered tools, so a tool that opts out shows up
+        here. wait_for_turn blocks for minutes, get_turn_status must answer
+        meanwhile, and release_seat checks the lock itself."""
+        unserialized = {
+            tool.name
+            for tool in server.mcp._tool_manager.list_tools()
+            if "seat_token" in tool.parameters.get("properties", {})
+            and not tool.fn.serialized
+        }
+        assert unserialized == {"wait_for_turn", "get_turn_status", "release_seat"}
 
-    def test_stateful_exempt_tools_are_serialized(self):
-        """Not write-gated, but they change the seat's own state."""
-        for name in ("get_full_game_state", "update_diary"):
-            assert server.mcp._tool_manager.get_tool(name).fn.serialized, name
 
-    def test_wait_for_turn_is_not_serialized(self):
-        """It blocks for minutes; holding the seat lock would stall the seat."""
-        assert not server.mcp._tool_manager.get_tool("wait_for_turn").fn.serialized
+class TestQueuedCall:
+    """A call that waited for the seat's lock is judged by how things are when
+    it gets it."""
+
+    def _run_queued(self, monkeypatch, meanwhile, on_turn=lambda: True):
+        """Hold P1's lock, queue a gated call, run ``meanwhile(app, seat)``
+        and free the lock. Returns the call's answer and whether its body
+        ran."""
+        ran: list[bool] = []
+
+        @server.seat_tool()
+        async def queue_probe(ctx: Context) -> str:
+            ran.append(True)
+            return "done"
+
+        async def ownership(conn):
+            return TurnOwnership(turn=5, local_player=1 if on_turn() else 0)
+
+        monkeypatch.setattr(handoff, "get_ownership", ownership)
+        try:
+            reg, ctx = _registry_and_ctx()
+            seat, _ = reg.claim(1)
+
+            async def log_error(tool, message):
+                pass
+
+            seat.logger = types.SimpleNamespace(_turn=5, log_error=log_error)
+            tool = server.mcp._tool_manager.get_tool("queue_probe")
+
+            async def scenario():
+                async with seat.lock:
+                    task = asyncio.create_task(
+                        tool.run({"seat_token": seat.token}, context=ctx)
+                    )
+                    for _ in range(5):
+                        await asyncio.sleep(0)
+                    assert not ran
+                    meanwhile(ctx.request_context.lifespan_context, seat)
+                return await task
+
+            return asyncio.run(scenario()), bool(ran)
+        finally:
+            server.mcp._tool_manager.remove_tool("queue_probe")
+
+    def test_runs_when_nothing_changed(self, monkeypatch):
+        answer = self._run_queued(monkeypatch, lambda app, seat: None)
+        assert answer == ("done", True)
+
+    def test_refused_when_the_turn_was_ended(self, monkeypatch):
+        """A read sent in one message with end_turn must not run while the
+        other players move."""
+        on_turn = [True]
+        answer, ran = self._run_queued(
+            monkeypatch,
+            lambda app, seat: on_turn.__setitem__(0, False),
+            on_turn=lambda: on_turn[0],
+        )
+        assert "Not your turn" in answer and not ran
+
+    def test_refused_when_the_seat_was_released(self, monkeypatch):
+        """The registry refuses that while the lock is held, but the lock is
+        free for a moment between two calls. The body would act for the
+        human's seat."""
+        answer, ran = self._run_queued(
+            monkeypatch, lambda app, seat: setattr(seat, "token", None)
+        )
+        assert "no seat is held" in answer and not ran
+
+    def test_refused_when_the_server_was_disconnected(self, monkeypatch):
+        answer, ran = self._run_queued(
+            monkeypatch, lambda app, seat: setattr(app, "connected", False)
+        )
+        assert "not connected" in answer and not ran
 
 
 # ---------------------------------------------------------------------------

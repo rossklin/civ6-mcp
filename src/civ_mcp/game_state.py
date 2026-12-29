@@ -20,7 +20,13 @@ from civ_mcp.connection import GameConnection
 from pathlib import Path
 
 from civ_mcp import diary, game_store
-from civ_mcp.lua.game_key import build_game_key_query, new_game_id, parse_game_key
+from civ_mcp.lua.game_key import (
+    build_civ_name_query,
+    build_game_key_query,
+    new_game_id,
+    parse_civ_name,
+    parse_game_key,
+)
 from civ_mcp.lua.diplomacy import (
     RESPONSEABLE_DIPLO_ACTIONS,
     build_diplo_adoption_check,
@@ -206,10 +212,7 @@ class GameState:
 
     async def get_civ_name(self) -> str:
         """This seat's civ, as the key of its diary (e.g. ``maya``)."""
-        civ_type, _seed = await self.get_game_identity()
-        if civ_type == "unknown":
-            raise RuntimeError("could not read the game identity")
-        return civ_type
+        return parse_civ_name(await self.conn.execute_read(build_civ_name_query()))
 
     # ------------------------------------------------------------------
     # Query methods

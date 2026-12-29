@@ -1,7 +1,10 @@
-"""Game id: a random id stored in the game, so it travels with saves.
+"""What locates a seat's entries in the game store (civ_mcp/game_store.py).
 
-It names the game's store file (civ_mcp/game_store.py). See game_key.lua
-(GameCore context).
+- The game id: a random id stored in the game, so it travels with saves. It
+  names the game's store file. See game_key.lua.
+- The seat's civ: the key of its diary in that file. See civ_name.lua.
+
+Both are read in the GameCore context.
 """
 
 from __future__ import annotations
@@ -50,3 +53,16 @@ def parse_game_key(lines: list[str]) -> GameKey:
                 raise RuntimeError(f"game key query: unexpected game id {game_id!r}")
             return GameKey(game_id=game_id, created=parts[2] == "1", turn=int(parts[3]))
     raise RuntimeError(f"game key query: no result in {lines!r}")
+
+
+def build_civ_name_query() -> str:
+    """Read the seat's civilization type."""
+    return load_lua_template("civ_name.lua").replace("__MCP_SENTINEL_TAG__", SENTINEL)
+
+
+def parse_civ_name(lines: list[str]) -> str:
+    """The civ as the store's key, e.g. ``maya``. Raises if there is none."""
+    for line in lines:
+        if line.startswith("CIVTYPE|"):
+            return line.split("|", 1)[1].strip().replace("CIVILIZATION_", "").lower()
+    raise RuntimeError(f"civ name query: no result in {lines!r}")
