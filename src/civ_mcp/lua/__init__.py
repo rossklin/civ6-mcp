@@ -45,6 +45,8 @@ from civ_mcp.lua.diplomacy import (  # noqa: F401
     build_diplomacy_respond,
     build_diplomacy_session_query,
     build_form_alliance,
+    build_gossip_query,
+    gossip_text,
     build_own_abilities_query,
     build_diplomacy_overview_query,
     build_pending_deals_query,

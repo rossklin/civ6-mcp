@@ -2181,6 +2181,15 @@ class GameState:
         )
         text = text + "\n\n## Known Civilizations\n" + "\n".join(lines)
 
+        # Append the previous turn's gossip, rendered by gossip.lua
+        lines = await self.conn.execute_write(lq.build_gossip_query())
+        text = (
+            text
+            + "\n\n## Gossip\nWhat you heard about other civilizations from the previous turn. "
+            "Gossip about the current turn is only available next turn.\n"
+            + lq.gossip_text(lines)
+        )
+
         # Append the tech/civics query output
         lines: list[str] = await self.conn.execute_write(
             lq.build_tech_civics_query(locked_only=False)

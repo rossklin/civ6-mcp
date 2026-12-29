@@ -19,6 +19,13 @@ This bites on nullable `GameInfo` columns. `Units`, `Buildings`, `Districts` and
 
 Always guard before the lookup. The shared `mcpLocText(key)` in `lua/game_text.lua` does this (see "Game text carries markup" below).
 
+### Lists from the engine can start at index 0
+
+Verified in InGame on 2026-12-29. `GetRecentVisibleGossipStrings` and `GetGrievanceLogEntries` return plain tables whose first entry is at index 0.
+
+- **The game's `ipairs` includes index 0**, unlike standard Lua's. `ipairs({[0]="a", "b", "c"})` visits 0, 1, 2, and a table without a 0 entry starts at 1 as usual. `pairs` visits 0 last.
+- **`#list` does not count the entry at 0.** A list with one entry has length 0, so do not test for an empty list with `#`; loop over it or use `next(list)`.
+
 ### Game text carries markup
 
 Localized text holds the UI's markup: `[ICON_x]` icons, `[COLOR_x]` / `[COLOR:x]` ... `[ENDCOLOR]` colours (also `[/COLOR]`) and `[NEWLINE]`. The game spells icon tags both `[ICON_Science]` and `[Icon_Science]` (Nalanda's trait text uses the second), so markup must be matched case-insensitively. Some text also holds real line breaks.
@@ -930,6 +937,7 @@ Open question: whether `GetPlayerDeals` keeps returning deals after they expire.
 Read from the game's `DiplomacyActionView_WorldCongressTab.lua` (the grievances tab of the leader screen) and probed in InGame at T125 on 2026-12-17 (Maya P1 and Cree P0). Used by the "Grievances" and "Grievance log" lines in `diplomacy.lua`.
 
 - `Game.GetGameDiplomacy():GetGrievanceLogEntries(other, me)` returns the log as a list of `{Turn, Description, Amount, Initiator, Target}`. `Description` is finished text ("War Declared between us", "City Occupied: Uxmal").
+- **The list starts at index 0** (see "Lists from the engine can start at index 0"). Until 2026-12-29 `diplomacy.lua` tested it with `#entries > 0`, so a log with a single entry was not shown. Live-verified after the fix at T87: Maya's log with Cree showed its one entry, "T86 +150 War Declared between us [perpetrator: Cree]".
 - **Both sides of a pair get the same entries**, and `Amount` is always positive. `Initiator` is the perpetrator: the native tab paints the amount red when `Initiator` is the local player. Maya and Cree both saw "War Declared between us" T89 with `Initiator` 0 (Cree), and "Denounced" T125 with `Initiator` 1 (Maya).
 - **`Players[me]:GetDiplomacy():GetGrievancesAgainst(other)` has a sign**: +268 from Maya's side (Maya holds them against Cree), -268 from Cree's.
 - **`GetGrievanceChangePerTurn(other, me)` does not follow that sign.** It was -7 for both sides, so it is the change of the total's size (decay toward 0). `diplomacy.lua` multiplies it by the sign of the total. `GetGrievanceChangeTooltip(other, me)` lists the reasons ("-8 from per turn decay in the Medieval Era", "1 for occupying one of the opponent's cities"); not shown for now.
@@ -938,6 +946,17 @@ Read from the game's `DiplomacyActionView_WorldCongressTab.lua` (the grievances 
 The state shows the total and the log from our side: + held by us against them, - by them against us; a log item is + when they were the perpetrator and - when we were. It is shown for managed civs too.
 
 Live-verified at T127 on 2026-12-17 through `get_full_game_state` (Maya P1): the Cree block read "Grievances: +261 held by us against them, -7/turn" with the four log entries signed as above, and Rome and Brazil (no grievances, empty log) had no grievance lines. Not yet seen through the tool: the view from the side with a negative total.
+
+### Gossip about other civs
+
+Read from the game's `ReportScreen.lua` and `DiplomacyActionView.lua`, and probed in InGame at T85 to T86 on 2026-12-29 (Cree P0 human, Maya P1). Used by `gossip.lua`, the Gossip section of `get_full_game_state`.
+
+- `Game.GetGossipManager():GetRecentVisibleGossipStrings(earliestTurn, viewer, about)` returns a list of `{text, turn, GameInfo.Gossips index, player it is about}`, starting at index 0 (see "Lists from the engine can start at index 0"). The text is already localized. The report asks for every major civ we have met, also defeated ones. It is the manager's only method, and GameCore has no `GetGossipManager`.
+- **The turn argument is the earliest turn wanted, and that turn is included.**
+- **A turn's gossip is only given out once the turn is over.** Cree declared war on Rome on T85, before Maya's turn. Maya's state on T85 showed the war but no gossip of it; on T86 it was there. On T86 Cree declared war on Maya, and no viewer had an entry newer than T85 for any turn argument. The human saw the same in the native screen.
+- **It does not depend on who is the local player.** Maya, Rome and Brazil all had the T85 declaration, which was made while Cree was local.
+- So on turn T everything from T-1 is new, and `gossip.lua` asks for `current - 1`. An event earlier in the same round reaches an agent one turn late, and an agent that does not read the state on a turn misses that turn's gossip.
+- Live-verified at T87 the same day (Maya P1), through `get_full_game_state`: the section listed Cree's T86 declaration of war on Maya and nothing from T84 or T85. Not yet seen: the line for a turn without gossip.
 
 ## Ending the turn
 

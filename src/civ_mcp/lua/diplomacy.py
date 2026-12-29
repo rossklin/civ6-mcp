@@ -11,6 +11,7 @@ from civ_mcp.lua._helpers import (
     _bail,
     _bail_lua,
     _lua_close_diplo_session,
+    drop_trace_lines,
     load_lua_template,
     lua_game_text,
     lua_quote,
@@ -411,6 +412,25 @@ def build_diplomacy_overview_query(
         .replace("__MCP_ONLY_IDS_TAG__", only)
         .replace("__MCP_SENTINEL_TAG__", SENTINEL)
     )
+
+
+def build_gossip_query() -> str:
+    """Gossip about the other civs from the previous turn (InGame context).
+
+    The template (gossip.lua) prints the Gossip section of
+    get_full_game_state as finished text. Its ``MCP_TRACE|`` lines are
+    removed by :func:`gossip_text`.
+    """
+    return (
+        load_lua_template("gossip.lua")
+        .replace("__LUA_GAME_TEXT__", lua_game_text())
+        .replace("__MCP_SENTINEL_TAG__", SENTINEL)
+    )
+
+
+def gossip_text(lines: list[str]) -> str:
+    """Log the query's ``MCP_TRACE|`` lines and return the rest as text."""
+    return "\n".join(drop_trace_lines(lines, "gossip query"))
 
 
 def build_diplomacy_choices_query(other_player_id: int) -> str:
