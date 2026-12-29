@@ -238,35 +238,6 @@ for i = 0, 62 do
         end
     end
 end
-if found == 0 then
-    local pTrade = Players[me]:GetTrade()
-    local nOut = pTrade:GetNumOutgoingRoutes()
-    local capVal = pTrade:GetOutgoingRouteCapacity()
-    if nOut >= capVal then
-        print("WARN:CAPACITY_FULL|Routes at capacity (" .. nOut .. "/" .. capVal .. "). Trader already on an active route or build Markets/Lighthouses for more slots.")
-    else
-        print("WARN:CANNOT_START|CanStartOperation blocked all destinations.")
-    end
-    for i = 0, 62 do
-        if Players[i]:IsAlive() and i ~= 63 then
-            local atWar = false
-            if i ~= me then
-                pcall(function()
-                    local pDiplo = Players[me]:GetDiplomacy()
-                    if pDiplo then atWar = pDiplo:IsAtWarWith(i) end
-                end)
-            end
-            if not atWar then
-                for _, city in Players[i]:GetCities():Members() do
-                    local cx, cy = city:GetX(), city:GetY()
-                    if cx ~= ux or cy ~= uy then
-                        enrichDest(i, city, cx, cy, i == me)
-                    end
-                end
-            end
-        end
-    end
-end
 print("{SENTINEL}")
 """
 

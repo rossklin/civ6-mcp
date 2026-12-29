@@ -831,7 +831,7 @@ def narrate_trade_routes(status: lq.TradeRouteStatus) -> str:
 
 def narrate_trade_destinations(dests: list[lq.TradeDestination]) -> str:
     if not dests:
-        return "No valid trade route destinations. Check that your trader is in a city and has moves."
+        return "No valid trade route destinations. Your trader may already be on a route or out of moves."
     domestic = [d for d in dests if d.is_domestic]
     foreign = [d for d in dests if not d.is_domestic]
     lines = [f"{len(dests)} trade route destinations:"]
@@ -862,7 +862,7 @@ def narrate_trade_destinations(dests: list[lq.TradeDestination]) -> str:
         return "".join(parts)
 
     if domestic:
-        lines.append("\nDomestic (food + production to destination):")
+        lines.append("\nDomestic (food + production to origin):")
         for d in domestic:
             lines.append(_fmt_dest(d))
     if foreign:
