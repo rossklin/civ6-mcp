@@ -502,7 +502,9 @@ for i = 0, 62 do
                     line("    WARN: reading grievance log failed: " .. tostring(entries))
                     entries = nil
                 end
-                local hasEntries = entries ~= nil and #entries > 0
+                -- Not #entries: the list starts at index 0, which # does not
+                -- count, so a log with one entry would look empty.
+                local hasEntries = entries ~= nil and next(entries) ~= nil
                 if grievances ~= 0 or hasEntries then
                     local totalStr
                     if grievances > 0 then

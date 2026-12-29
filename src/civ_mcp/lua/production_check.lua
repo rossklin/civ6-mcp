@@ -234,7 +234,7 @@ local function mcpProductionStartCheck(pCity, kind, row)
                     disabled = true
                     extra = "no tile this city owns or can buy can hold this district"
                 end
-            elseif disabled and #rawReasons > 0 then
+            elseif disabled and next(rawReasons) ~= nil then
                 local onlyLocation = true
                 for _, v in ipairs(rawReasons) do
                     if v ~= "LOC_DISTRICT_ZONE_NO_SUITABLE_LOCATION" then onlyLocation = false; break end
