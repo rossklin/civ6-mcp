@@ -330,11 +330,12 @@ def test_finished_lines_follow_the_described_ones():
 
 
 def test_a_long_report_is_cut_on_a_line_break():
-    tiles = ";".join(f"{i},22" for i in range(100))
-    described = [f"TILE|{i},22|  ({i},22): " + "x" * 180 for i in range(100)]
+    n = 400
+    tiles = ";".join(f"{i},22" for i in range(n))
+    described = [f"TILE|{i},22|  ({i},22): " + "x" * 180 for i in range(n)]
     gs = _Game(write_lines=[described], read_lines=[[f"VIS_NEW|{tiles}", "VIS_UNITS|"]])
     lines = _collect(gs)
-    assert lines[0] == "Revealed 100 new tile(s):"
+    assert lines[0] == f"Revealed {n} new tile(s):"
     assert lines[-1].endswith("more line(s) not shown)")
     assert len("\n".join(lines[:-1])) <= change_tracker.MAX_WORLD_CHARS
 

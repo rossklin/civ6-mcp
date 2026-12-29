@@ -51,10 +51,12 @@ log = logging.getLogger(__name__)
 _DETAIL_ATTEMPTS = 2
 _DETAIL_RETRY_SECONDS = 0.25
 
-# Longest world-change report one read may carry. A batch of several scout
-# moves can reveal fifty tiles at about 200 characters each, and the first
+# Longest world-change report one read may carry. An alliance or suzerainty can 
+# reveal many tiles at about 200 characters each, and the first
 # read of a turn covers a whole round. Module-level so tests can lower it.
-MAX_WORLD_CHARS = 12000
+# If the limit is hit this will probably just cause the agent to call 
+# get_full_game_state, so it should be high enough to avoid that in normal play.
+MAX_WORLD_CHARS = 40000
 
 
 def cap_text(text: str, limit: int) -> str:

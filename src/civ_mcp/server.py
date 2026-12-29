@@ -2488,7 +2488,7 @@ async def get_full_game_state(ctx: Context) -> str:
     return await _logged(ctx, "get_full_game_state", {}, _run)
 
 
-@seat_tool()
+@seat_tool(meta={"anthropic/maxResultSizeChars": 500000})
 async def execute_commands(ctx: Context, commands_json: str) -> str:
     """Execute a batch of game commands sequentially. This is your main interface for taking actions in the game.
     See the agent_reference for the full specification of each command.

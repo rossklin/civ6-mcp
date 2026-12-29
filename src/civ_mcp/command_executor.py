@@ -59,10 +59,11 @@ _PARAM_ALIASES: dict[str, str] = {
 
 
 # Longest result a single command may contribute to the batch output. Sized
-# for legitimate multi-line results (a scout move listing a dozen revealed
-# tiles, a city's production list, a district placement error with its valid
-# tiles) while still bounding a runaway one.
-_MAX_RESULT_CHARS = 4000
+# for legitimate multi-line results (a city's production list, a district placement error with its valid
+# tiles) while still bounding a runaway one. Commands that trigger world changes like revealed tiles
+# are not related to this cap since they are reported separately in the feedback and world change sections 
+# of the batch output.
+_MAX_RESULT_CHARS = 12000
 
 # How long to wait after the last command before the final read of the game
 # feedback log. Module-level so tests can zero it.

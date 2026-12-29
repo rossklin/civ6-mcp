@@ -17,13 +17,14 @@ def test_a_move_listing_a_dozen_tiles_is_not_cut():
 
 
 def test_long_results_are_cut_on_a_line_break_and_say_so():
-    lines = [f"line {i} " + "x" * 90 for i in range(100)]
+    n = 200
+    lines = [f"line {i} " + "x" * 90 for i in range(n)]
     out = _cap_result("\n".join(lines))
     body, note = out.rsplit("\n", 1)
     assert len(body) <= _MAX_RESULT_CHARS
     kept = body.split("\n")
     assert kept == lines[: len(kept)]  # whole lines only, in order
-    assert note == f"... ({100 - len(kept)} more line(s) not shown)"
+    assert note == f"... ({n - len(kept)} more line(s) not shown)"
 
 
 def test_policy_report_modes():
