@@ -5,6 +5,7 @@ This is an mcp server that allows agents to connect to a live game of Civ 6 thro
 To run the full test suite, target the tests directory, otherwise it will run other files with test in name that are not intended to be tests.
 Powershell: uv run python -m pytest .\tests -q 2>&1
 Or bash equivalent.
+Do not run the tests again after changes that only touch documentation, they are not tested.
 ## Live testing
 After implementing the solution and running the test suite, we should also live test the code. We always do this by restarting the server and testing the actual tools as written, rather than printing lua snippets into run_lua. The human is responsible for starting the game and mcp server, ask them if the mcp tools are not connected in your session. When live testing you can ignore the turn timer, it won't actually do anything. You do not need to follow the manager + turn agent structure, you can claim a seat and call tools yourself. However when calling get_full_game_state you should always use a sub agent to avoid filling up your context, unless explicitly asked to do otherwise. Also you can safely assume that the game state is disposable when asked to live test, unless explicitly told otherwise.
 ## User interaction
