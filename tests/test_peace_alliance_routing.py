@@ -20,8 +20,9 @@ import types
 import pytest
 
 from civ_mcp import server, seats as seats_mod
+from civ_mcp.connection import _parse_mcpdeal_line
 from civ_mcp.deal_mailbox import DealMailbox, SerializedDealItem
-from civ_mcp.handoff import HandoffConfig
+from civ_mcp.handoff import HandoffConfig, build_execute_deal_lua
 from civ_mcp.lua.diplomacy import lua_add_deal_item
 from civ_mcp.lua.diplomacy import (
     _eligibility_guard_lua,
@@ -267,13 +268,41 @@ class TestLuaAddDealItemAgreement:
 
     def test_human_agreement_value_is_set_as_is(self):
         """Human agreement items carry the engine's value (alliance type
-        index, war target); it is set as it came, with no GameInfo lookup."""
+        hash, war target); it is set as it came, with no GameInfo lookup."""
         lua = _lua_add_deal_item(
-            "me", _item(subtype=1764885355, value_type=2)
+            "me", _item(subtype=1764885355, value_type=1591607776)
         )
         assert "SetSubType(1764885355)" in lua
-        assert "ai:SetValueType(2)" in lua
+        assert "ai:SetValueType(1591607776)" in lua
         assert "GameInfo.Alliances" not in lua
+
+    @pytest.mark.parametrize("alliance_hash", [-945164097, -686676514, -768844443])
+    def test_human_alliance_with_a_negative_hash_keeps_its_type(self, alliance_hash):
+        """Regression (live T104): the Military, Religious and Research hashes
+        are negative. They were taken for "no value", the engine dropped the
+        untyped alliance and the accepted deal was empty. From the shim's
+        lines to the Lua that executes the deal."""
+        event = None
+        for line in (
+            "MCPDEAL|PROPOSED|from=0|to=3",
+            f"MCPDEAL_ITEM|AGREEMENT|from=0|amount=0|duration=0|sub=1764885355|value={alliance_hash}",
+            f"MCPDEAL_ITEM|AGREEMENT|from=3|amount=0|duration=0|sub=1764885355|value={alliance_hash}",
+            "MCPDEAL_END",
+        ):
+            event = _parse_mcpdeal_line(line)
+        mailbox = DealMailbox()
+        server._handle_human_deal_proposed(
+            mailbox, event, HandoffConfig(human_id=0, agent_ids=(3,))
+        )
+        (proposal,) = mailbox.get_pending_for(3)
+        lua = build_execute_deal_lua(proposal, 3)
+        assert lua.count(f"ai:SetValueType({alliance_hash})") == 2
+
+    def test_human_agreement_without_a_value(self):
+        """The shim leaves value= out for open borders and peace."""
+        lua = _lua_add_deal_item("me", _item(subtype=-242352742, value_type=None))
+        assert "SetSubType(-242352742)" in lua
+        assert "SetValueType" not in lua
 
     def test_war_type_from_the_engine_option(self):
         """A third-party war carries the WarType the engine's option gave."""

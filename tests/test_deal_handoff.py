@@ -140,6 +140,18 @@ class TestDealShimInstallLua:
         assert 'typeName = "CITY"' in lua
         assert 'typeName = "GREAT_WORK"' in lua
 
+    def test_agreement_value_only_sent_when_set(self):
+        """An agreement's value is tested by its name, as the native screen
+        does; the number cannot tell (alliance hashes can be negative)."""
+        lua = handoff.build_deal_shim_install_lua((1,))
+        helper = lua.index("local function mcpDealItemValue(item)")
+        assert "item:GetValueTypeNameID() == nil" in lua[helper:]
+        # The helper is a local: it must be defined before the wrapper uses it.
+        assert helper < lua.index("local value = mcpDealItemValue(item)")
+        assert "if value ~= nil then line = line" in lua
+        assert "GetValueType() or -1" not in lua
+        assert "value >= 0" not in lua
+
     def test_composing_labels(self):
         """A deal the human composes gets Propose / Never mind; a reviewed
         mailbox proposal keeps Accept / Refuse."""
@@ -618,3 +630,17 @@ class TestLuaAddDealItem:
         lua = handoff.build_inject_deal_lua(0, 1, proposal)
         assert "AddItemOfType(DealItemTypes.GREATWORK, fromP)" in lua
         assert "SetValueType(7)" in lua
+
+    @pytest.mark.parametrize("item_type", ["CITY", "GREAT_WORK", "CAPTIVE"])
+    def test_item_that_needs_a_value_is_left_out_without_one(self, item_type):
+        proposal = PendingProposal(
+            proposal_id="nv1",
+            from_player=1, to_player=0,
+            items_from_proposer=[
+                SerializedDealItem(
+                    item_type=item_type, from_player_id=1, amount=0, duration=0
+                ),
+            ],
+        )
+        lua = handoff.build_inject_deal_lua(0, 1, proposal)
+        assert "AddItemOfType" not in lua

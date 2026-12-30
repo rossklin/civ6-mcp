@@ -7,6 +7,8 @@
 --                                   one readable line for a deal item, from
 --                                   its fields: used for deal items and for
 --                                   the entries of DealManager.GetPossibleDealItems
+--   mcpDealItemValue(item)          a deal item's value, nil for an agreement
+--                                   without one
 --   mcpDealItemText(item, a, b)     mcpItemText for a deal item of a deal
 --                                   between players a and b
 --   mcpDealSignature(deal)          a deal's terms as one string, for
@@ -62,7 +64,7 @@ local function mcpItemText(giver, receiver, itemType, subType, value, amount, du
         return amount .. " diplomatic favor" .. from
     elseif itemType == DealItemTypes.AGREEMENTS then
         local text = mcpEnumName(DealAgreementTypes, subType)
-        if value ~= nil and value >= 0 then
+        if value ~= nil then
             if subType == DealAgreementTypes.ALLIANCE then
                 local row = GameInfo.Alliances[value]
                 text = text .. " " .. (row and row.AllianceType or tostring(value))
@@ -88,11 +90,21 @@ local function mcpItemText(giver, receiver, itemType, subType, value, amount, du
     return "item of type " .. mcpEnumName(DealItemTypes, itemType) .. from
 end
 
+-- The item's value, or nil for an agreement that has none. The number does not
+-- tell (alliance types are signed hashes), so test the value's name, as the
+-- native trade screen does (DiplomacyDealView.lua, SetValueText).
+local function mcpDealItemValue(item)
+    if item:GetType() == DealItemTypes.AGREEMENTS and item:GetValueTypeNameID() == nil then
+        return nil
+    end
+    return item:GetValueType()
+end
+
 local function mcpDealItemText(item, a, b)
     local giver = item:GetFromPlayerID()
     local receiver = (giver == a) and b or a
     return mcpItemText(giver, receiver, item:GetType(), item:GetSubType(),
-        item:GetValueType(), item:GetAmount(), item:GetDuration())
+        mcpDealItemValue(item), item:GetAmount(), item:GetDuration())
 end
 
 -- The terms of a deal as one string, the same for the same items in any

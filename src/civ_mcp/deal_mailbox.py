@@ -31,7 +31,10 @@ class SerializedDealItem:
     from_player_id: int  # who provides this item
     amount: int
     duration: int  # 0 = lump sum, >0 = per-turn
-    value_type: int = -1  # resource index, great work type, etc.
+    # The engine's value for the item: resource index, city ID, great work
+    # index, war target, alliance type hash. None when the item has none. Do
+    # not test its sign: most alliance hashes are negative.
+    value_type: int | None = None
     # Agreement subtype. Two encodings coexist:
     #  - agent-constructed items carry the DealAgreementTypes enum NAME
     #    (e.g. "OPEN_BORDERS", "MAKE_PEACE", "ALLIANCE"); rendered in Lua as
@@ -59,7 +62,7 @@ class SerializedDealItem:
             from_player_id=from_player_id,
             amount=item.get("amount", 0),
             duration=item.get("duration", 0),
-            value_type=item.get("value_type", -1),
+            value_type=item.get("value_type"),
             subtype=item.get("subtype", -1),
             name=item.get("name", ""),
             alliance_type=item.get("alliance_type", ""),

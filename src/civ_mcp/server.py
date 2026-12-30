@@ -833,7 +833,7 @@ def _handle_human_deal_proposed(
             from_player_id=it.get("from", -1),
             amount=it.get("amount", 0),
             duration=it.get("duration", 0),
-            value_type=it.get("value", -1),
+            value_type=it.get("value"),
             subtype=it.get("sub", -1),
             label=it.get("label", ""),
         )

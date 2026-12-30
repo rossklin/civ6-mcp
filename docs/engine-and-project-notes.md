@@ -921,6 +921,19 @@ Probed live at T125 on 2026-12-21 (Maya P1 at war with Cree P0, which holds Uxma
 - `GetPossibleDealItems` also lists items for a city-state (same session, Ayutthaya), which cannot trade, so `trade_options.lua` and `build_propose_trade` check `IsMajor()`. These refusals and the joint war and empty deal ones were live-verified at T90. A joint war that is on offer has not been tested live.
 - Not yet verified live: captives and research agreements (none existed or were offered), and whether a research agreement is mirrored to the other side by `Validate()` as peace is.
 
+### Whether a deal item has a value
+
+Probed live at T104 on 2026-12-30 (Sweden P0, human, and America P3) with `run_lua` in InGame, and read from `DLC/Expansion2/UI/Replacements/DiplomacyDealView.lua`.
+
+- **An alliance's value is the signed hash of its type** (`DB.MakeHash("ALLIANCE_...")`, as `DiplomacyActionView_Expansion1.lua` sets it): Research -768844443, Military -945164097, Religious -686676514, Cultural 1086560305, Economic 1591607776. `GameInfo.Alliances[...]` finds the row by hash or by index, and `SetValueType` takes either.
+- **Do not test the sign of a value.** `lua_add_deal_item` used `value >= 0` until 2026-12-30, so a Military alliance the human proposed was rebuilt without its type when the agent accepted it. `Validate()` then dropped both items and still returned VALID, and the agent was told that the deal is empty.
+- **The native screen tests the name**: `pDealItem:GetValueTypeNameID() ~= nil` (`SetValueText`, and the alliance tooltip). It was right for every agreement tried: alliances, both wars and a research agreement with and without a value, open borders and peace. Gold and favor have a name although they have no value, so the test is for agreements only. `mcpDealItemValue` (`deal_helpers.lua`) does it for us and returns nil when there is none. The deal shim then leaves `value=` out, and Python stores None.
+- **Live-verified after the fix** at T104 on 2026-12-30: the human (Sweden) proposed a Military alliance on the native screen, the shim sent `value=-945164097` for both sides, the mailbox showed `ALLIANCE_MILITARY`, and `respond_to_trade` executed 2 items. The state then read "military alliance (25 turns left)". The other alliance types were not tried this way.
+- **Accepting an alliance prints two `WARN:DEAL_DURATION|` lines**: `GetPossibleDealItems` lists no top-level `ALLIANCE` entry, so the duration is left unset, as on the native screen. The engine sets it: the alliance had a turn count all the same.
+- For a war target, a player ID, the native screen tests `GetValueType() >= 0`.
+- There is no function on the deal item for "has a value". `HasPossibleValues()` tells whether the kind of item takes one. `GetValueType()` returned -1 for every unset item tried, but the game's deal screen never tests for that.
+- **Probable crash**: the game crashed (access violation) in a probe that, by the last line in `Lua.log`, was about to add a `GREATWORK` item without a subtype and value and read its name. Not confirmed. The native screen always sets both first; do the same.
+
 ### Reading enacted deals and agreement expiry
 
 Verified from InGame at T85 on 2026-11-30. Used by the "Agreements" and "Deals" lines in `diplomacy.lua`.

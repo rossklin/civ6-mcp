@@ -195,8 +195,11 @@ DealManager.SendWorkingDeal = function(action, fromP, toP)
                         .. "|from=" .. tostring(item:GetFromPlayerID())
                         .. "|amount=" .. tostring(item:GetAmount())
                         .. "|duration=" .. tostring(item:GetDuration())
-                        .. "|value=" .. tostring(item:GetValueType() or -1)
                         .. "|sub=" .. tostring(item:GetSubType() or -1)
+                    -- Left out for an agreement without a value (open
+                    -- borders, peace).
+                    local value = mcpDealItemValue(item)
+                    if value ~= nil then line = line .. "|value=" .. tostring(value) end
                     local label = mcp_item_label(item, fromP, toP)
                     if label ~= "" then line = line .. "|label=" .. label end
                     print(line)

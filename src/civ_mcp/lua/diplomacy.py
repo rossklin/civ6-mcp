@@ -82,8 +82,8 @@ def deal_invalid_reason(lines: list[str]) -> str | None:
 
 def lua_deal_helpers() -> str:
     """Lua defining the shared deal helpers (deal_helpers.lua):
-    ``mcpEnumName``, ``mcpItemText``, ``mcpDealItemText``,
-    ``mcpDealSignature`` and ``mcpDealProblems``. Put this at the top of any
+    ``mcpEnumName``, ``mcpItemText``, ``mcpDealItemValue``,
+    ``mcpDealItemText``, ``mcpDealSignature`` and ``mcpDealProblems``. Put this at the top of any
     script that builds, checks, answers or lists deals."""
     return load_lua_template("deal_helpers.lua")
 
@@ -117,14 +117,17 @@ def lua_add_deal_item(item: SerializedDealItem, from_var: str, to_var: str) -> s
     Agreement ``subtype`` has two encodings (see :class:`SerializedDealItem`):
     agent-built items carry the enum *name* (``DealAgreementTypes.<name>``);
     human-built items the enum's integer value. Alliance items need
-    ``SetValueType`` with the ``GameInfo.Alliances`` index: agent items carry
-    the type name, human items the int ``value_type``.
+    ``SetValueType`` with the alliance type, or the engine drops them: agent
+    items carry the type name, human items the type's hash as ``value_type``.
     """
     t = item.item_type.upper()
     amount = int(item.amount)
     duration = int(item.duration)
     value = item.value_type
-    has_value = value is not None and value >= 0
+    has_value = value is not None
+    if not has_value and t in ("CITY", "GREAT_WORK", "CAPTIVE"):
+        log.error("%s deal item without a value left out of the deal: %s", t, item)
+        return f"-- {t} item without a value\n"
 
     if t == "GOLD":
         return (
