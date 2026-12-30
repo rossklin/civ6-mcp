@@ -248,7 +248,7 @@ You can use the move_unit command to initiate movement to a target that is furth
 
 Since two units of the same class (military, civilian, religious or support) can't occupy the same tile, beware that moving one unit onto a tile occupied by another you own of the same class will cause them to switch places, if movement allows. So for example when moving units in the same direction in a line, you must move the units in front first to create space for the units behind them. 
 
-Traders can not be moved manually, they only move when you make a trade route.
+Traders can not be moved manually, they only move when you make a trade route, and they can not be given new orders until the trade route is complete.
 
 Common reasons unit movement does not go as expected:
 - failure to account for map features like crossing a river
@@ -333,7 +333,7 @@ Your tacks are listed in the Map Tacks section of `get_full_game_state` and stay
 |----------|------------------|
 | Campus | +1 per mountain, +1 per 2 jungles, +2 per geothermal/reef |
 | Holy Site | +1 per mountain, +1 per 2 forests, +2 per natural wonder |
-| Industrial Zone | +1 per mine/quarry, +2 per aqueduct/dam/canal |
+| Industrial Zone | +1 per quarry, +1 per two mines or lumber mills, +2 per aqueduct/dam/canal |
 | Commercial Hub | +2 per river, +2 per harbor |
 | Theater Square | +2 per wonder, +2 per Entertainment Complex/water park |
 | Harbor | +1 per sea resource, +2 per city center |
