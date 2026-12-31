@@ -129,7 +129,7 @@ Messaging (managed-player chat; see MESSAGES in state):
 - Optional `"animation"` for a message to the human: how your leader acts on the leader screen. A mood (`HAPPY`, `NEUTRAL`, `UNHAPPY`) joined to `IDLE` (just the pose), `POSITIVE` (an approving gesture) or `NEGATIVE` (a disapproving gesture), for example `{"action": "send_message", "params": {"other_player_id": 0, "text": "Stay out of my jungle.", "animation": "UNHAPPY_NEGATIVE"}}`. Left out, the leader stands in the pose that matches the game's own relationship mood.
 
 Governance:
-- `{"action": "set_policies", "params": {"assignments": {"<slot_index>": "POLICY_TYPE"}}}` — assignments maps EVERY slot of your current government to the policy to place in it (slot indices and types are in the Policies section of game state). A government is only valid with all slots filled, so the assignment must be complete: all slots are refilled in one atomic change and there is no partial update.
+- `{"action": "set_policies", "params": {"assignments": {"<slot_index>": "POLICY_TYPE"}}}` — assignments maps EVERY slot of your current government to the policy to place in it (slot indices and types are in the Policies section of game state). A government is only valid with all slots filled, so the assignment must be complete: all slots are refilled in one atomic change and there is no partial update. Setting policies is free immediately after completing a civic or changing government.
 - `{"action": "change_government", "params": {"government_type": "GOVERNMENT_OLIGARCHY"}}` — unlocked governments with their slot layouts and bonuses are listed in the Policies section. The result reports the new government's slots (cards carried over from the old government and which slots are EMPTY); follow up with `set_policies` to fill every slot.
 - `{"action": "appoint_governor", "params": {"governor_type": "GOVERNOR_THE_CARDINAL"}}`
 - `{"action": "assign_governor", "params": {"governor_type": "GOVERNOR_THE_CARDINAL", "city_id": 3}}` — assign a governor to one of your cities. A governor already in the city is replaced. Some governors can also go abroad; the Governors section says which. Give exactly one target:
@@ -256,6 +256,19 @@ Common reasons unit movement does not go as expected:
 - zone of control (ZOC): when your unit moves adjacent to an object which exerts ZOC, it can't move further that turn except to attack the ZOC object. Melee units (land and naval), cities, encampments and units with a ZOC promotion exert ZOC. However cavalry units ignore ZOC.
 - When you purchase a unit it will have zero movement points so you can't use it until next turn.
 
+### Borders
+You can enter a foreign civ or city-state's borders in the following conditions:
+- Start of the game, before borders are enforced
+- You are at war
+- You have an open borders agreement
+- You are allies
+- You are the Suzerain of the city-state
+
+Some units can always enter unless specifically blocked:
+- Traders
+- Religious units
+- Spies
+
 ### Great People
 - Great Prophets are the exception: they found religions via `found_religion` on a completed Holy Site (one command does the whole flow)
 - The unit's "not yet possible" line shows the activation requirement (e.g. matching district) before the GP is in position
@@ -287,6 +300,9 @@ To found a religion: build a Holy Site → earn a Great Prophet → `get_religio
 Religious units bought from a city carry that city's majority religion — buy them from cities where your own religion is majority, not a converted city.
 
 Trade routes spread the origin city's religion to the destination — worth factoring into routing decisions if conversion pressure is a concern.
+
+### Production switching and strategic resources
+If you switch production while in the middle of producing a unit, the partially complete unit will be saved so that you can switch back and continue producing it later. If that unit required strategic resources, they will be saved with it so that you can continue production without paying a second time.
 
 ## Strategic Patterns
 
@@ -451,7 +467,7 @@ Do not use `WebFetch` or web search to look up rules. It would cause a blocking 
 - Healing: any unit that passes its turn will heal unless in enemy territory, higher healing in owned or allied territory. Exception: naval     units will not heal outside owned or allied territory.
 - Combat estimates include promotion CS bonuses, flanking (+2 per adjacent friendly to defender), support (+2 per defender's adjacent friendly), and forest/jungle defense (+3)
 - Combat estimates come directly from the game engine, but combat has some randomness, so the actual damage can differ from the estimate by 10-20%. An attack estimated to just barely kill may leave the target alive.
-- The Units section only lists targets a unit can attack right now. `get_combat_estimate(unit_id, target_x, target_y)` gives the same estimate for any unit or defensible district on a tile you can see, also one that is out of range or belongs to a player you are at peace with. It is made from the unit's current position, so modifiers that depend on position can change once the unit has moved.
+- The Units section only lists targets a unit can attack right now, checking line of sight for ranged units. `get_combat_estimate(unit_id, target_x, target_y)` gives the same estimate for any unit or defensible district on a tile you can see, also one that is out of range or belongs to a player you are at peace with. It is made from the unit's current position, so modifiers that depend on position can change once the unit has moved.
 - The "City and District Strikes" section lists each city center and encampment that can fire its ranged strike this turn, with the military units it can hit and the same engine estimate. It is absent when nothing can fire. A strike takes no damage back and never hits districts, civilians or religious units.
 
 ## Unit Actions Reference
@@ -489,7 +505,7 @@ Different unit actions require different numbers of movement points, so an actio
 To avoid the extra round trip, finish your last command batch with `skip_remaining_units` if you have units you do not intend to move.
 
 The blockers and how to resolve them:
-- **Units**: unmoved units need orders (move / skip / fortify). The blocker lists the units that need orders. Queued moves and auto-explore are carried out when you call `end_turn`, so a unit can need orders again after the call: for instance one that reached its destination with moves left, or whose auto-explore was interrupted. The blocker then says so; `skip_remaining_units` handles these units too.
+- **Units**: unmoved units need orders (move / skip / fortify). The blocker lists the units that need orders. Queued moves and pre-existing auto-explore are carried out when you call `end_turn`, so a unit can need orders again after the call: for instance one that reached its destination with moves left, or whose auto-explore was interrupted. The blocker then says so; `skip_remaining_units` handles these units too.
 - **Production**: city queue empty — set new production
 - **Research/Civic**: completed — choose next
 - **Governor**: point available — `{"action": "appoint_governor", "params": {"governor_type": "GOVERNOR_THE_CARDINAL"}}` / `{"action": "assign_governor", "params": {"governor_type": "GOVERNOR_THE_CARDINAL", "city_id": 3}}` / `{"action": "promote_governor", "params": {"governor_type": "GOVERNOR_THE_CARDINAL", "promotion_type": "PROMOTION_..."}}`
