@@ -128,6 +128,7 @@ NOTIFICATION_TOOL_MAP: dict[str, str] = {
     "NOTIFICATION_DIPLOMACY_SESSION": "no action needed — resolved automatically at end_turn",
     "NOTIFICATION_UNIT_PROMOTION_AVAILABLE": "Use unit_action(unit_id, UNITCOMMAND_PROMOTE, promotion_type=...)",
     "NOTIFICATION_CLAIM_GREAT_PERSON": "Use recruit_great_person(individual_id=...) or patronize_great_person(individual_id=..., yield_type=...) or reject_great_person(individual_id=...)",
+    "NOTIFICATION_CHOOSE_ARTIFACT_PLAYER": "Use choose_artifact(civ_player_id=...) — the choices are in the Great Works section",
     "NOTIFICATION_GIVE_INFLUENCE_TOKEN": "Use send_envoy(city_state_player_id=...) — ids are in the City-States section",
     "NOTIFICATION_GOVERNOR_APPOINTMENT_AVAILABLE": "Use get_available_governors() then appoint_governor()",
     "NOTIFICATION_GOVERNOR_PROMOTION_AVAILABLE": "Use get_available_governors() then promote_governor(governor_type, promotion_type)",
@@ -159,6 +160,7 @@ BLOCKING_TOOL_MAP: dict[str, str] = {
     "ENDTURN_BLOCKING_WORLD_CONGRESS_SPECIAL_SESSION": "World Congress special session (auto-resolved)",
     "ENDTURN_BLOCKING_CONSIDER_RAZE_CITY": "Use resolve_city_capture(action='keep') or 'raze'/'liberate_founder'/'liberate_previous'",
     "ENDTURN_BLOCKING_CONSIDER_DISLOYAL_CITY": "Use resolve_city_capture(action='keep') or 'reject'",
+    "ENDTURN_BLOCKING_ARTIFACT": "Use choose_artifact(civ_player_id=...) — the choices are in the Great Works section of get_full_game_state",
     "ENDTURN_BLOCKING_GIVE_INFLUENCE_TOKEN": "Use send_envoy(city_state_player_id=...) — ids are in the City-States section of get_full_game_state",
     "ENDTURN_BLOCKING_SPY_CHOOSE_ESCAPE_ROUTE": "Auto-resolved: spy chooses fastest escape route",
 }

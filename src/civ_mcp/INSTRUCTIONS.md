@@ -147,6 +147,10 @@ Religion & Great People:
 - `{"action": "reject_great_person", "params": {"individual_id": 0}}`
 - Other Great People activate via `{"action": "unit_action", "params": {"unit_id": 0, "unit_action": "UNITCOMMAND_ACTIVATE_GREAT_PERSON"}}` when standing on their matching district. Religious unit actions (spread religion, remove heresy, launch inquisition, ...) also go through unit_action with the ids shown in the unit's ">> unit_action:" list, e.g. `{"action": "unit_action", "params": {"unit_id": 0, "unit_action": "UNITOPERATION_SPREAD_RELIGION"}}`.
 
+Great works (see the Great Works section of the state, and "Great Works" below):
+- `{"action": "move_great_work", "params": {"great_work_id": 12, "city_id": 65536, "building_type": "BUILDING_MUSEUM_ART", "slot": 0}}` — move a great work to a slot of one of your buildings. `great_work_id` is the `[id:N]` of the work; slots are numbered from 0. If the slot is taken, the two works swap places. The result says whether both buildings are themed afterwards.
+- `{"action": "choose_artifact", "params": {"civ_player_id": 1}}` — after an Archaeologist's dig, choose which civilization's artifact it uncovers. The Great Works section lists the choices.
+
 Trade routes & spies:
 - `{"action": "make_trade_route", "params": {"unit_id": 0, "target_x": 10, "target_y": 20}}`
 - `{"action": "unit_action", "params": {"unit_id": 0, "unit_action": "UNITOPERATION_SPY_TRAVEL_NEW_CITY", "target_x": 10, "target_y": 20}}` — reposition a spy
@@ -273,6 +277,13 @@ Some units can always enter unless specifically blocked:
 - Great Prophets are the exception: they found religions via `found_religion` on a completed Holy Site (one command does the whole flow)
 - The unit's "not yet possible" line shows the activation requirement (e.g. matching district) before the GP is in position
 - Don't delete GPs — they show 0 builder charges but that's a different system; they're not consumed until activated
+
+### Great Works
+The Great Works section lists every great work slot you have, the work in it and whether that work can be moved, and what each building still needs for a theming bonus.
+- **Creating works**: a Great Writer, Artist or Musician creates a work with `UNITCOMMAND_ACTIVATE_GREAT_PERSON` on a district or wonder with a free slot that takes it. An Archaeologist digs with `UNITOPERATION_EXCAVATE` on an antiquity site or shipwreck, then you choose the civilization with `choose_artifact`. "Units that can create works" lists these units with the free slots for them. If no slot is free, move a work elsewhere or build a building with slots.
+- **Moving works**: sculptures, portraits, landscapes and religious art are locked for some turns. An artifact can only be swapped with another artifact, and only while both museums are full. Other works are always free to move.
+- **Theming** doubles what a building's works give. An Art Museum needs three works of the same type by three different artists, an Archaeological Museum three artifacts of the same era from three different civilizations. The first work in the building sets the type or era. Some civilizations theme a building just by filling it; the section then says so.
+- Before you choose an artifact's civilization, check which ones the museum already has.
 
 ### Loyalty
 Citizens exert "loyalty pressure" by 1 - 10% per tile distance. When foreign loyalty pressure becomes greater than your own presure in a city, that city will loose loyalty. If it reaches zero loyalty it becomes a free city. Population, happiness, governors, garrisoned units and policy cards are some things that can increase your loyalty. Assigning a governor to the city adds +8 loyalty immediately. Check the civilopedia for full details.
@@ -512,6 +523,7 @@ The blockers and how to resolve them:
 - **Policy Slot**: empty — `set_policies`
 - **Pantheon/Religion**: faith threshold reached — `get_pantheon_beliefs` → `choose_pantheon`; for founding: `get_religion_beliefs` → `found_religion`
 - **Envoys**: tokens available — `send_envoy`
+- **Artifact**: a dig waits for your choice of civilization — `choose_artifact`
 - **City Capture**: conquered or disloyal city — `{"action": "resolve_city_capture", "params": {"action": "keep"}}` (the `"action"` param is one of "keep"/"reject"/"raze"/"liberate_founder"/"liberate_previous")
 
 Note that if any production, research or similar has 1 turn left, that is not a blocker. It will simply complete next turn.

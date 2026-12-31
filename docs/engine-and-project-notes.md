@@ -435,6 +435,27 @@ Read from the game's `GreatPeoplePopup.lua` (`GetData`, `ViewCurrent`) on 2026-1
 
 Live-verified at T122 on 2026-12-14 (Maya), through `get_full_game_state`: all eight people in the timeline, none recruited, had their action texts. Hildegard of Bingen read "Gain 100 Faith. This Holy Site district's Faith adjacency bonus provides Science as well." with "Requires: Activate at a Holy Site district." Sun Tzu and Artemisia had their passive text, and Artemisia the earn condition for a Great Admiral (a coastal city center or a Harbor); she had no patronize cost. No trace line was printed. The action names are generic ("Activated Effect", "Retire") and the passive name is always "Passive Effect". The template therefore leaves out a name equal to the text of `LOC_GREATPERSON_ACTION_NAME_DEFAULT` or `LOC_GREATPERSON_PASSIVE_NAME_DEFAULT` (`GreatPeople_Text.xml`) and keeps "Retire" (`LOC_GREATPERSON_ACTION_NAME_RETIRE`), which says the unit is used up. Seen live on the same turn: "Active, 1 charge:" for Hildegard, "Active (Retire):" for Sun Tzu and "Passive:" for both Great General and Admiral; "Create Great Work" also stays.
 
+### Great works: slots, moves, themes and the artifact choice
+
+Added 2026-12-31, read from the game's files (`GreatWorksOverview.lua`, `GreatWorksOverview_Expansion2.lua`, `ChooseArtifact.lua`). What was verified live is listed at the end of the section. Used by the Great Works section, `move_great_work` and `choose_artifact`; the shared rules are in `lua/great_works_common.lua`.
+
+- **The engine has no check for a move.** The rules exist only in the screen's Lua (`CanMoveWorkAtAll`, `CanMoveGreatWork`), so we mirror them. The request is `PlayerOperations.MOVE_GREAT_WORK`; a taken slot means a swap, and both works must fit and be movable.
+- **Locks.** Sculptures, landscapes, portraits and religious art are locked for `GREATWORK_ART_LOCK_TIME` (10) turns, counted from `GetTurnFromIndex`. The tooltip says "Moved into this slot recently", the variable is called `iTurnCreated`: whether a move restarts the lock is not known. Artifacts can only be swapped, between full museums.
+- **Themes.** `IsBuildingThemedCorrectly` is the verdict. Only the two museums have `Theming*` flags in `Building_GreatWorks`. The screen hardcodes the two building names; we read the flags.
+- **Themed by being full.** Kristina: `GetCulture():IsAutoThemedEligible(buildingHash)`, for buildings with 3 or more slots and wonders with 2 or more. England: `GetAutoThemedBuilding()`, but Gathering Storm deletes that trait (`Expansion2_RemoveData.xml`). Whether `IsAutoThemedEligible` is false for a building with too few slots is not known.
+- **No store for works without a slot was found.** Activating a great person and receiving a work in a deal both need a free slot. What happens to a relic earned without one is not known.
+- **An Archaeologist does not carry artifacts around, as far as the project owner has seen**: the artifact appears in a slot after the choice. `unit:GetGreatWorkIndex()` and the AI behavior tree text "moves to his home and donates any carried artifact" (`BehaviorTrees.xml`) look like remains of an earlier design. The section therefore lists Archaeologists under "Units that can create works".
+- **The artifact choice** blocks the end of the turn (`ENDTURN_BLOCKING_ARTIFACT`) through a notification. The popup opens only when that notification is activated, and only its buttons send `PlayerOperations.CHOOSE_ARTIFACT_PLAYER`. Hiding it should therefore leave the choice open. `dismiss_popup` does not touch it (`ChooseArtifact` is not in its lists), and our request does not need it.
+
+Live-verified at T107 on 2026-12-31 (Cree P2, writings only), through `get_full_game_state`, `execute_commands` and `get_trade_options`:
+
+- **The section** listed 9 slots in 5 buildings (Palace, two Amphitheaters, an empty Art Museum, a Temple) with their 4 writings, without a trace line. A Great Admiral and a Great Scientist, who create no works, were left out.
+- **A move** to an empty slot and **a swap** with the work in the Palace were confirmed by the reads after the request. The same writing was moved three times in the turn, so writings have no lock.
+- **Refusals**: `WRONG_SLOT_TYPE`, `SLOT_NOT_FOUND`, `ALREADY_THERE`, `WORK_NOT_FOUND`, `NO_SLOTS`, `CITY_NOT_FOUND`, and `NO_ARTIFACT_CHOICE` from `choose_artifact`.
+- **The ids** are the ones `get_trade_options` lists.
+
+Not yet seen: a locked work, artifacts, a themed or partly themed building, Kristina's rule, the "Units that can create works" list, and a dig with its choice (also with the popup open).
+
 ## Which context has fresh state
 
 The two Lua contexts update at different times for different subsystems, and the direction is opposite for combat and diplomacy.

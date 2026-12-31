@@ -2543,6 +2543,8 @@ async def execute_commands(ctx: Context, commands_json: str) -> str:
             # Religion & Great People
             "choose_pantheon", "found_religion", "recruit_great_person",
             "patronize_great_person", "reject_great_person",
+            # Great works
+            "move_great_work", "choose_artifact",
             # Trade routes
             "make_trade_route",
             # No World Congress commands: agents do not vote (end_turn.py).

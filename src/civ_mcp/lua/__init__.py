@@ -94,6 +94,14 @@ from civ_mcp.lua.great_people import (  # noqa: F401
     build_reject_great_person,
     great_people_text,
 )
+from civ_mcp.lua.great_works import (  # noqa: F401
+    build_artifact_status,
+    build_choose_artifact,
+    build_great_work_move_status,
+    build_great_works_query,
+    build_move_great_work,
+    great_works_text,
+)
 from civ_mcp.lua.governance import (  # noqa: F401
     build_appoint_governor,
     build_assign_governor,

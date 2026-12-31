@@ -1970,6 +1970,112 @@ class GameState:
         return lines[0] if lines else "No response"
 
     # ------------------------------------------------------------------
+    # Great works (InGame context)
+    # ------------------------------------------------------------------
+
+    async def move_great_work(
+        self, great_work_id: int, city_id: int, building_type: str, slot: int
+    ) -> str:
+        """Move a great work to a slot of one of our buildings, swapping it
+        with the work that is there."""
+        result = _action_result(
+            await self.conn.execute_write(
+                lq.build_move_great_work(great_work_id, city_id, building_type, slot)
+            )
+        )
+        if not result.startswith("MOVE_REQUESTED|"):
+            log.warning("move_great_work %s: %s", great_work_id, result)
+            return result
+        (_, work, src_city, src_building, src_slot, src_label, dst_label,
+         swapped_id, swapped) = result.split("|")
+
+        # The request lands on a later frame, so confirm it with new reads.
+        status = lq.build_great_work_move_status(
+            (int(src_city), src_building, int(src_slot)),
+            (city_id, building_type, slot),
+        )
+        wanted = f"SLOTS|{swapped_id}|{great_work_id}"
+        lines: list[str] = []
+        for _ in range(8):
+            await asyncio.sleep(0.25)
+            try:
+                lines = await self.conn.execute_write(status)
+            except Exception:
+                log.warning("great work move read failed", exc_info=True)
+                continue
+            if wanted in lines:
+                text = f"MOVED|{work} is now in {dst_label}"
+                if swapped:
+                    text += f", and {swapped} is in {src_label}"
+                themes = [l.split("|", 1)[1] for l in lines if l.startswith("THEME|")]
+                return "\n".join([text + ".", *themes])
+        log.warning(
+            "move_great_work %s to %s not confirmed, wanted %r: %r",
+            great_work_id, dst_label, wanted, lines,
+        )
+        return (
+            f"Error: MOVE_UNCONFIRMED|{work} was ordered to {dst_label}, but the game "
+            "does not show it there. Check the Great Works section of "
+            "get_full_game_state."
+        )
+
+    async def choose_artifact(self, civ_player_id: int) -> str:
+        """Choose whose artifact a finished dig uncovers."""
+        result = _action_result(
+            await self.conn.execute_write(lq.build_choose_artifact(civ_player_id))
+        )
+        if not result.startswith("ARTIFACT_REQUESTED|"):
+            log.warning("choose_artifact %s: %s", civ_player_id, result)
+            return result
+        _, unit_id, artifact_index, civ, before = result.split("|")
+        known = set(before.split(","))
+
+        # The request lands on a later frame, so confirm it with new reads.
+        status = lq.build_artifact_status()
+        this_dig = f"PENDING|{unit_id}|{artifact_index}|"
+        lines: list[str] = []
+        chosen = False
+        for _ in range(8):
+            await asyncio.sleep(0.25)
+            try:
+                lines = await self.conn.execute_write(status)
+            except Exception:
+                log.warning("artifact status read failed", exc_info=True)
+                continue
+            pending = next((l for l in lines if l.startswith("PENDING|")), None)
+            if pending is None and "NONE" not in lines:
+                log.warning("artifact status query: %r", lines)
+                continue
+            if pending is not None and pending.startswith(this_dig):
+                continue
+            chosen = True
+            new = [
+                l.split("|", 2)[2]
+                for l in lines
+                if l.startswith("ARTIFACT|") and l.split("|")[1] not in known
+            ]
+            if new:
+                text = f"ARTIFACT_CHOSEN|{'; '.join(new)}."
+                if pending is not None:
+                    text += (
+                        " Another dig waits for a choice, civ_player_id one of: "
+                        + pending.split("|", 3)[3]
+                    )
+                return text
+        if chosen:
+            log.warning("choose_artifact %s: no new artifact in a slot: %r", civ, lines)
+            return (
+                f"ARTIFACT_CHOSEN|The game took the choice of {civ}, but shows no new "
+                "artifact in your slots yet. Check the Great Works section of "
+                "get_full_game_state."
+            )
+        log.warning("choose_artifact %s not confirmed: %r", civ, lines)
+        return (
+            f"Error: CHOICE_UNCONFIRMED|{civ} was chosen, but the game still waits for "
+            "the choice."
+        )
+
+    # ------------------------------------------------------------------
     # Trade route methods (InGame context)
     # ------------------------------------------------------------------
 
@@ -2171,6 +2277,10 @@ class GameState:
         # Append the Great People timeline, rendered by great_people.lua
         lines = await self.conn.execute_write(lq.build_great_people_query())
         text = text + "\n\n## Great People\n" + lq.great_people_text(lines)
+
+        # Append the great work slots, rendered by great_works.lua
+        lines = await self.conn.execute_write(lq.build_great_works_query())
+        text = text + "\n\n## Great Works\n" + lq.great_works_text(lines)
 
         # Append the victory progress, rendered by victory_progress.lua
         lines = await self.conn.execute_write(lq.build_victory_progress_query())

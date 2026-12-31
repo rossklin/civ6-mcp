@@ -91,9 +91,11 @@ def narrate_full_state(
         parts.append(nr.narrate_city_states(state.city_states))
 
     # ── Great People ───────────────────────────────────────────────
+    # ── Great Works ────────────────────────────────────────────────
     # ── Victory Progress ───────────────────────────────────────────
-    # Both rendered directly by great_people.lua / victory_progress.lua and
-    # appended in GameState.get_full_game_state (no parser/narrator roundtrip).
+    # All rendered directly by great_people.lua / great_works.lua /
+    # victory_progress.lua and appended in GameState.get_full_game_state (no
+    # parser/narrator roundtrip).
 
     # ── Religion ───────────────────────────────────────────────────
     if state.religion_status is not None:
