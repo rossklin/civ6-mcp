@@ -281,7 +281,7 @@ class GameState:
                                 dx = now_x - from_x
                                 dy = (
                                     now_y - from_y
-                                )  # positive dy = south (higher Y = south in Civ 6)
+                                )
                                 result += f"|(moved dx:{dx:+d} dy:{dy:+d})"
                                 tgt_match = re.search(
                                     r"(?:MOVING_TO|CAPTURE_MOVE|DISPLACE_MOVE|SWAPPING)\|(\d+),(\d+)",
