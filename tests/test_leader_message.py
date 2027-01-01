@@ -216,7 +216,9 @@ class TestChatShimRespondListener:
 
     def test_prefills_and_focuses(self):
         lua = handoff.build_chat_shim_install_lua()
-        assert 'Controls.ChatEntry:SetText(name .. ": ")' in lua
+        assert (
+            'Controls.ChatEntry:SetText("P" .. tostring(agentPid) .. ": ")' in lua
+        )
         assert "Controls.ChatEntry:TakeFocus()" in lua
 
 

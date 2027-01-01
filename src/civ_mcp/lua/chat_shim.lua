@@ -57,10 +57,11 @@ end
 -- "Respond" on a leader message ----------------------------------------------
 -- leader_message.lua (DiplomacyActionView state) fires
 -- LuaEvents.MCP_ChatRespond(agentPid) after it has closed the leader screen.
--- Put the leader's name in the chat box and focus it, so the human can type
--- the reply at once; the server routes a message that starts with a leader
--- name to that civ and strips the name.  Verified live: the box takes focus
--- in the same frame as the leader screen closes.
+-- Put "P<id>: " in the chat box and focus it, so the human can type the reply
+-- at once; the server routes a message with that prefix to that civ and strips
+-- the prefix.  The ID is used because two civs can have the same leader.
+-- Verified live: the box takes focus in the same frame as the leader screen
+-- closes.
 --
 -- The previous listener is removed first, so a re-arm never leaves two.
 if __MCP_chat_respond_listener ~= nil then
@@ -70,9 +71,7 @@ if __MCP_chat_respond_listener ~= nil then
 end
 __MCP_chat_respond_listener = function(agentPid)
     local ok, err = pcall(function()
-        local cfg = PlayerConfigurations[agentPid]
-        local name = Locale.Lookup(cfg:GetLeaderName())
-        Controls.ChatEntry:SetText(name .. ": ")
+        Controls.ChatEntry:SetText("P" .. tostring(agentPid) .. ": ")
         Controls.ChatEntry:TakeFocus()
     end)
     if not ok then

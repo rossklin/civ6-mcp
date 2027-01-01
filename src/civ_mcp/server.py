@@ -2050,7 +2050,7 @@ async def _handle_chat_notification_click(
             mb.reset_notified(msgs)
             return
         mb.mark_presented(msgs)
-        # A reply typed without a leader name goes to this civ.
+        # A message that starts with "Reply:" goes to this civ.
         mb.set_last_inbound_sender(human_pid, from_pid)
         log.info(
             "Showed %d message(s) from P%d on the leader screen",
@@ -2071,7 +2071,7 @@ async def _handle_human_chat(
     """Human typed a message in the native chat panel — route to the mailbox.
 
     The recipient is resolved by :func:`_resolve_chat_recipient` (which may
-    strip a leader-name prefix from ``data["text"]``). If no recipient can be
+    strip the address prefix from ``data["text"]``). If no recipient can be
     resolved, a hint is echoed back to the human's chat log.
     """
     async def _hint(hint: str) -> None:
@@ -2108,8 +2108,10 @@ async def _handle_human_chat(
             human_pid, text, target,
         )
         if target is None:
-            await _hint("(No recipient resolved. Address a leader by "
-                        "name or reply after they message you.)")
+            await _hint("(Message not delivered: no single recipient found. "
+                        "Start with a player ID like P2:, a name like Trajan: "
+                        "or Trajan of Rome:, or Reply: to answer the last "
+                        "message.)")
             return
         final_text = data.get("text", text)
         mb.post(Message(
@@ -2132,43 +2134,60 @@ async def _resolve_chat_recipient(
     """Decide which managed civ a human's chat message is addressed to.
 
     The native chat pulldown cannot target managed civs (they are AI to the
-    engine during another player's turn), so routing is decided here, in
-    priority order:
+    engine during another player's turn), so the human addresses a civ with a
+    prefix, which is stripped from the stored text:
 
-    1. Explicit whisper ``targetID`` that is a managed civ.
-    2. A leader/civ name prefix in the text (stripped from the stored text).
-    3. Reply to last sender (most recent managed civ that messaged this human).
-    4. ``None`` — caller echoes a hint.
+    1. ``P<id>:`` — that player.
+    2. ``Reply:`` — the last managed civ that messaged this human.
+    3. ``<leader> of <civ>:`` — or a shorter start of it, at least the
+       leader's whole first word, that matches only one agent civ.
+
+    There is no default recipient: without a valid prefix the result is
+    ``None`` and the caller echoes a hint.
     """
     human_pid = cfg.human_id
-
-    # 1. Explicit whisper target that is a managed civ.
-    target_id = data.get("to", -1)
-    if isinstance(target_id, int) and target_id in cfg.managed_ids:
-        return target_id
-
     text = data.get("text", "")
 
-    # 2. Name-in-text prefix. Resolve via the roster: {pid: (civ, leader, alive)}.
-    roster = await handoff.get_roster(conn, cfg.managed_ids)
-    if roster:
-        # Longest leader-name-first so longer names win prefix matches.
-        candidates = sorted(roster.items(), key=lambda kv: -len(kv[1][1]))
-        for pid, (civ, leader, _alive) in candidates:
-            if pid == human_pid:
-                continue
-            for name in (leader, civ):
-                if name and name != "?" and text.lower().startswith(name.lower()):
-                    # Strip the matched prefix from the stored text.
-                    data["text"] = text[len(name):].lstrip(" :,-")
-                    return pid
+    # 1. Player ID format: "P<id>:" at the start of the text.
+    id_prefix = re.match(r"\s*p([0-9]+)\s*:\s*", text, re.IGNORECASE)
+    if id_prefix:
+        pid = int(id_prefix.group(1))
+        if pid not in cfg.agent_ids:
+            log.warning("Human chat addressed to P%d, not an agent player", pid)
+            return None
+        data["text"] = text[id_prefix.end():]
+        return pid
 
-    # 3. Reply to last sender.
-    last = mb.last_inbound_sender(human_pid)
-    if last is not None and last in cfg.managed_ids:
-        return last
+    # 2. "Reply:" prefix: the last inbound sender is the target.
+    if (text.lower().startswith("reply:")):
+        last = mb.last_inbound_sender(human_pid)
+        if last is not None and last in cfg.agent_ids:
+            data["text"] = text[len("reply:"):].lstrip()
+            return last
 
-    return None
+    # 3. Name prefix: the start of "<leader> of <civ>", at least the whole
+    # first word, if only one civ matches.
+    name, colon, message = text.partition(":")
+    name = name.strip().lower()
+    if not colon or not name:
+        return None
+    roster = await handoff.get_roster(conn, cfg.agent_ids)
+    candidates = {
+        pid: f"{leader} of {civ}" for pid, (civ, leader, _alive) in roster.items()
+    }
+    matches = [
+        pid for pid, full in candidates.items()
+        if full.lower().startswith(name) and len(name) >= len(full.split()[0])
+    ]
+    if len(matches) > 1:
+        log.warning(
+            "Human chat: %r matches several civs: %s",
+            name, {pid: candidates[pid] for pid in matches},
+        )
+    if len(matches) != 1:
+        return None
+    data["text"] = message.lstrip()
+    return matches[0]
 
 
 async def _logged(

@@ -94,10 +94,8 @@ class MessageMailbox:
         self._by_id: dict[str, Message] = {}
         # The store file the messages are kept in, None until bound.
         self._path: Path | None = None
-        # Last managed civ that messaged each human player, for reply routing.
-        # The native chat pulldown cannot target managed civs (they are AI to
-        # the engine), so the human's reply routes to whoever last messaged
-        # them unless they address a leader by name.
+        # Last managed civ that messaged each human player: the recipient of a
+        # chat message that the human starts with "Reply:".
         self._last_inbound_sender: dict[int, int] = {}
 
     # ------------------------------------------------------------------

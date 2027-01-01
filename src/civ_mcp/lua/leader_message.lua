@@ -20,7 +20,7 @@
 --   4. The bubble text is set afterwards.
 -- Both buttons close the view through its own Close(); "Respond" then
 -- fires LuaEvents.MCP_ChatRespond, which the chat shim (ChatPanel state)
--- answers by putting the leader's name in the chat box and focusing it.
+-- answers by putting "P<id>: " in the chat box and focusing it.
 --
 -- The view is still hidden when this script returns; it appears once the
 -- leader has loaded.

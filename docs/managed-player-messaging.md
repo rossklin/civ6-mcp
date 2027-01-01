@@ -256,11 +256,9 @@ wrapper adds no echo of its own).
 player's turn (see memory: "other managed civs are AI to the engine"), so the
 human **cannot** select a managed civ from the native whisper pulldown, and `/w
 <name>` name-matching also filters to humans. This is why we use **recipient
-selection option (a)**: route by "reply to last sender" by default, with
-optional name-in-text resolution, decided Python-side in our
-`ParseInputChatString` wrapper. The pulldown's actual `targetID` is not
-available at the intercept point (and cannot target a managed civ anyway), so
-routing falls through to name-in-text / last-sender.
+selection option (a)**: the human starts the message with a prefix (section
+5.6), which is resolved Python-side. The pulldown's `targetID` can never be a
+managed civ, so the shim does not send it.
 
 ### 3.5 Immersion cue: diplomacy ribbon portrait flash
 
@@ -297,8 +295,7 @@ leader-screen immersion of option A, at no extra cost.
    `print("MCPCHAT|SEND|from=..|hex=..")`, and echoes the human's own message
    into the chat log via `OnChat`.
 3. `_deal_monitor_loop` drains it; `_parse_mcpdeal_line` (extended, section 5.4)
-   parses it into `{"type":"chat_send","from":..,"text":..}` (`to`/`ttype`
-   absent — the wrapper intercepts before they are computed).
+   parses it into `{"type":"chat_send","from":..,"text":..}`.
 4. `_on_chat_event` callback (section 5.5) resolves the recipient (section 5.6)
    and files a `Message(from=human, to=<resolved agent>, direction="in")` in
    `MessageMailbox`.
@@ -480,11 +477,9 @@ Notes:
   holds the original `SendChat` reference, so reassigning the `SendChat` global
   alone would not intercept it).
 - Because we intercept at `ParseInputChatString`, the `MCPCHAT|SEND` line
-  carries only `from=` and `hex=` (not `to=`/`ttype=`, which `SendChat`
-  computes afterwards). The parser and `_resolve_chat_recipient` treat absent
-  `to`/`ttype` as "no explicit managed target" and fall through to name-in-text
-  / last-sender routing — which is the intended option-(a) behaviour, since the
-  native pulldown cannot target managed civs anyway.
+  carries only `from=` and `hex=`, no target. `_resolve_chat_recipient` picks
+  the recipient from a prefix in the text (section 5.6) — the intended option-(a)
+  behaviour, since the native pulldown cannot target managed civs anyway.
 - Hex encoding is used (not base64) because Lua has no built-in base64 but
   `string.byte`/`string.format` are always available. Hex chars are `[0-9a-f]`,
   so they never collide with the `|` delimiters.
@@ -632,11 +627,11 @@ Add a branch to `_parse_mcpdeal_line()` (connection.py:413) that recognizes
             for part in parts[1:]:
                 if "=" in part:
                     k, v = part.split("=", 1)
-                    if k in ("from", "to", "ttype"):
+                    if k == "from":
                         try:
-                            data[k] = int(v)
+                            data["from"] = int(v)
                         except ValueError:
-                            pass
+                            log.warning("Chat message with a bad sender: %r", text)
                     elif k == "hex":
                         data["hex"] = v
             if "hex" in data:
@@ -651,11 +646,7 @@ Add a branch to `_parse_mcpdeal_line()` (connection.py:413) that recognizes
 ```
 
 The hex field is always last and contains only `[0-9a-f]`, so `split("|")` is
-safe. Empty messages yield `hex=` (empty) → `text == ""`. The `to`/`ttype`
-fields are optional — the shim emits only `from=` and `hex=` (it intercepts at
-`ParseInputChatString`, before `SendChat` computes the target); when absent
-they are simply not added to `data`, and `_resolve_chat_recipient` treats a
-missing `to` as "no explicit managed target".
+safe. Empty messages yield `hex=` (empty) → `text == ""`.
 
 No changes to the monitor loop or callback dispatch are needed —
 `_deal_monitor_loop` (connection.py:181) already routes every parsed event to
@@ -839,8 +830,10 @@ async def _handle_human_chat(app, data: dict, cfg: HandoffConfig) -> None:
                 handoff.CHAT_SHIM_STATE,
                 handoff.build_send_chat_message_lua(
                     human_pid, human_pid,
-                    "(No recipient resolved. Address a leader by name "
-                    "or reply after they message you.)",
+                    "(Message not delivered: no single recipient found. "
+                    "Start with a player ID like P2:, a name like Trajan: "
+                    "or Trajan of Rome:, or Reply: to answer the last "
+                    "message.)",
                 ),
             )
         except Exception:
@@ -891,60 +884,21 @@ Implemented Python-side (server.py, near the other chat helpers). The native
 pulldown cannot target managed civs (section 3.4), so we resolve as follows,
 in priority order:
 
-1. **Explicit `targetID` that is a managed civ.** If
-   `data["to"]` is in `cfg.managed_ids`, use it. (Rare via native UI, but
-   covers future `/w`-style enhancements.)
-2. **Name-in-text.** If the message text begins with a leader or civ name
-   present in the roster, route to that civ and strip the prefix from the text
-   before posting. Use `handoff.get_roster()` / the roster builder
-   (`build_roster_lua`, handoff.py:259) to get `{player_id: name}` and do a
-   case-insensitive prefix match, longest name first (so "Trajan" doesn't match
-   before a longer name if one existed).
-3. **Reply to last sender.** `mb.last_inbound_sender(human_pid)` — the most
-   recent managed civ that messaged this human.
-4. **Fallback.** `None` → `_handle_human_chat` echoes a hint (5.5.4).
+1. **Player ID.** `P<id>:` at the start of the text. If that player is not an
+   agent player, nobody gets the message.
+2. **`Reply:`.** `mb.last_inbound_sender(human_pid)` — the most recent managed
+   civ that messaged this human.
+3. **Name.** The text before the first colon is compared, ignoring case, with
+   the start of `<leader> of <civ>` for each agent civ in
+   `handoff.get_roster()`. It must cover at least the leader's whole first
+   word, so that an ordinary short word with a colon ("So: ...") is not taken
+   for a name. It counts only if exactly one civ matches, because
+   two civs can have the same leader (Eleanor leads England or France).
+4. **Otherwise** `None` → `_handle_human_chat` echoes a hint (5.5.4).
 
-```python
-async def _resolve_chat_recipient(
-    app, data: dict, cfg: HandoffConfig
-) -> int | None:
-    mb = app.message_mailbox
-    human_pid = cfg.human_id
-
-    # 1. Explicit whisper target that is a managed civ.
-    target_id = data.get("to", -1)
-    if target_id in cfg.managed_ids:
-        return target_id
-
-    text = data.get("text", "")
-
-    # 2. Name-in-text prefix. Resolve via the roster (cached if available).
-    roster = await _get_roster_dict(app)   # {player_id: "Trajan", ...}
-    if roster:
-        # Longest-name-first so longer names win prefix matches.
-        for pid, name in sorted(roster.items(),
-                                key=lambda kv: -len(kv[1])):
-            if pid not in cfg.managed_ids or pid == human_pid:
-                continue
-            if text.lower().startswith(name.lower()):
-                # Strip the matched prefix from the text.
-                stripped = text[len(name):].lstrip(" :,-")
-                data["text"] = stripped
-                return pid
-
-    # 3. Reply to last sender.
-    last = mb.last_inbound_sender(human_pid) if mb else None
-    if last is not None and last in cfg.managed_ids:
-        return last
-
-    return None
-```
-
-> Implement `_get_roster_dict(app)` by running `build_roster_lua` (handoff.py:259)
-> once per human turn (or caching it on `AppContext`/the keeper, which already
-> tracks ownership). Match the existing roster-access pattern used by
-> `_send_deal_notifications` (server.py:948-966), which looks up leader names via
-> `handoff.get_roster()`.
+The matched prefix is stripped from the stored text. There is no default
+recipient: a message without a prefix used to go to the last sender, so a typo
+in a leader name sent it to the wrong civ.
 
 ---
 
@@ -1019,14 +973,14 @@ async def _resolve_chat_recipient(
    Confirm the message appears in the human's chat panel and in the
    `=== MESSAGES ===` section of the agent's `get_full_game_state`.
 
-6. **End to end — human → agent.** Human types "ok, agreed" in the chat panel
-   (after the agent messaged them, so last-sender routing applies). Confirm the
+6. **End to end — human → agent.** Human types "Reply: ok, agreed" in the chat
+   panel after the agent messaged them. Confirm the
    drained `MCPCHAT|SEND` line is parsed, a `Message` is filed, and the agent's
    next `get_full_game_state` shows `[From P<human> (T..)] ok, agreed`.
 
 7. **Recipient resolution.** Test each branch of `_resolve_chat_recipient`:
-   name-in-text prefix (verify the prefix is stripped from the stored text),
-   last-sender fallback, and the no-recipient hint echo.
+   `P<id>:`, `Reply:` and name (verify the prefix is stripped from the
+   stored text), and the no-recipient hint echo.
 
 8. **Agent → agent.** `send_message` to another managed civ: confirm the
    message appears in the target agent's `=== MESSAGES ===` and no UI action
@@ -1040,11 +994,6 @@ async def _resolve_chat_recipient(
   must be the exact registered state names. `state_index_for` handles this with
   a one-shot re-handshake; if a name differs, dump `conn.lua_states`. Low risk
   — `DiplomacyDealView` (also a nested context) is reachable today.
-- **Roster caching for name resolution (5.6).** `_get_roster_dict` should reuse
-  the keeper's ownership/roster state rather than running `build_roster_lua`
-  per message. Inspect how `_send_deal_notifications` (server.py:948) and
-  `handoff.get_roster()` already obtain names and reuse that path. If no cached
-  roster exists, run the Lua once per human turn and cache it on `AppContext`.
 - **`OnChat` visibility when the panel is collapsed/hidden.** `OnChat`
   manipulates `Controls.ChatEntryStack` etc., which exist even when the
   container is hidden (the context is always loaded). Building entries into a
@@ -1075,7 +1024,7 @@ Modified files:
   install, re-arm, `_on_chat_event` callback (5.5.2); `send_message` in
   `_ALLOWED_ACTIONS` + dispatcher branch + `_send_message` (5.5.3);
   `_handle_human_chat` (5.5.4); `=== MESSAGES ===` section (5.5.5);
-  `_resolve_chat_recipient` + `_get_roster_dict` (5.6).
+  `_resolve_chat_recipient` (5.6).
 
 Documentation:
 - `AGENTS.md` — add a "Messaging" section documenting the `send_message` action

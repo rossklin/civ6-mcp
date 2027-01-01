@@ -681,7 +681,7 @@ def _parse_mcpdeal_line(text: str) -> dict | None:
          "items": [{"type": "GOLD", "from": int, "amount": 200, ...}, ...]}
         {"type": "click", "proposal_id": str, "pid": int}
         {"type": "health", "ok": bool}
-        {"type": "chat_send", "from": int, "to": int, "ttype": int, "text": str}
+        {"type": "chat_send", "from": int, "text": str}
         {"type": "diplo_proposed", "from": int, "to": int, "action": str}
         {"type": "diplo_click", "proposal_id": str, "pid": int}
         {"type": "diplo_responded", "proposal_id": str, "response": str}
@@ -809,7 +809,7 @@ def _parse_mcpdeal_line(text: str) -> dict | None:
         return data
 
     # Chat shim: human typed a message in the native chat panel.
-    # Format: MCPCHAT|SEND|from=<pid>|to=<pid>|ttype=<enum>|hex=<hex text>
+    # Format: MCPCHAT|SEND|from=<pid>|hex=<hex text>
     # The text is hex-encoded by the shim so pipes/newlines/quotes cannot
     # break the pipe-delimited line. The hex field is always last and contains
     # only [0-9a-f], so split("|") is safe.
@@ -822,11 +822,11 @@ def _parse_mcpdeal_line(text: str) -> dict | None:
             for part in parts[1:]:
                 if "=" in part:
                     k, v = part.split("=", 1)
-                    if k in ("from", "to", "ttype"):
+                    if k == "from":
                         try:
-                            data[k] = int(v)
+                            data["from"] = int(v)
                         except ValueError:
-                            pass
+                            log.warning("Chat message with a bad sender: %r", text)
                     elif k == "hex":
                         data["hex"] = v
             if "hex" in data:
