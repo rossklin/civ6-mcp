@@ -344,7 +344,7 @@ The Foreign Units section (`foreign_units.lua`), the map lines (`tile_describe.l
 
 ### Player and city operations land asynchronously
 
-The effects of `UI.RequestPlayerOperation` and `CityManager.RequestOperation` are not visible in the same script round-trip. Verifying there gives false negatives. Verify on the following round-trip.
+The effects of `UI.RequestPlayerOperation` and `CityManager.RequestOperation` are not visible in the same script round-trip. Verifying there gives false negatives. Verify on the following round-trips. For a unit move and a production change the delay was measured, see "An order from InGame reaches GameCore after the script" under "Which context has fresh state".
 
 A unit created by such a request (a recruited Great Person, a purchased unit, a unit whose production a harvest or feature removal completes) is therefore found by comparing our unit ids before the request with the ids on later round-trips. Since 2026-12-09 the world watch does this for the whole command batch (next section), not the command. Live-verified at T86 on 2026-12-06, with the per-command check that preceded it, for a gold purchase (Scout, appears with 0 moves) and for a forest chop (`UNITOPERATION_REMOVE_FEATURE`) that completed a Scout in the same turn: the unit appears at once, with full moves, not at the next turn start. The Great Person and `UNITOPERATION_HARVEST_RESOURCE` paths are not yet live-verified.
 
@@ -464,6 +464,24 @@ The two Lua contexts update at different times for different subsystems, and the
 |---|---|---|---|
 | Unit HP after combat | GameCore | InGame | `execute_read` |
 | Diplomacy validity and state | InGame | GameCore | `execute_write` |
+
+### An order from InGame reaches GameCore after the script
+
+Measured on 2027-01-02 through `run_lua`, with GameCore reader functions stored in `ExposedMembers` and called from InGame. `RequestOperation` only queues the order: GameCore carries it out after the script has returned, and InGame learns of the result in the same frame or a later one. So there are two delays, and neither context shows the effect in the script that made the request.
+
+| Order | Save | GameCore changed | InGame changed |
+|---|---|---|---|
+| `UnitManager.RequestOperation`, `MOVE_TO` one tile (Builder) | T85, Maya: 233 revealed tiles, 3 cities, 8 units | frame 2, 0.066 s | frame 3, 0.098 s |
+| The same (fortified Crossbowman) | T111, Cree: 1670 revealed tiles, 11 cities, 27 units | frame 2, 0.066 s | frame 3, 0.099 s |
+| `CityManager.RequestOperation`, `BUILD` (Workshop to Walls) | the same T111 save | frame 2, 0.066 s | frame 2, 0.066 s |
+
+- **How it was measured.** A per-frame handler, set in the same script as the request, read both contexts on every frame for 180 frames. Frame 1 is its first call. The change came between the frame before the one listed and that frame. Nothing changed later, and the position and the moves left changed together.
+- **The size of the game state made no difference to the move.** Both saves ran at about 33 ms per frame, which looks like a frame cap. The delay probably follows the frames, so it may be longer in seconds when the game runs slower; that was not tested.
+- **A direct change in GameCore is immediate there.** `UnitManager.ChangeMovesRemaining`, run in GameCore through an exposed function, was visible to the GameCore reader in the same script, while InGame still had the old value. So the reader does see live state, and the old values right after a request mean that the order had not been carried out.
+- **What follows.** Never verify an order in the script that requests it, not even through an `ExposedMembers` function. Poll GameCore in later round-trips until the change shows, with a time limit. `move_unit` reads GameCore only once, on the next round-trip. Which frame that read lands on was not measured.
+- **A per-frame handler in InGame.** `ContextPtr:SetUpdate(function(dt) ... end)` is called every frame with the seconds since the last one, and `ContextPtr:ClearUpdate()` ends it. A context has one such handler. Neither the base game's nor Gathering Storm's `InGame.lua` sets one, so the InGame context's is free; no installed Workshop mod was found using it either. Prints made after the script has ended do not reach the caller, so record into a table and read it with a second script.
+
+Each row is a single run on the seat's own turn. Not tested: a move over several tiles, auto-explore (whether GameCore moves the unit in one step or tile by tile), `RequestCommand`, `UI.RequestPlayerOperation`, and a production change in the small save.
 
 ### Combat HP
 
