@@ -12,8 +12,6 @@ Before you start, read: "Which context has fresh state" in [engine-and-project-n
 | Runner, and `move_unit` on it | Done, tested live, committed |
 | Everything under "Next steps" | Not started |
 
-The project owner wants to go step by step: convert a little, test it live, evaluate, then continue. Agree on the scope of each step first.
-
 ## The problem
 
 Commands request changes in InGame, GameCore carries them out a few frames later, and InGame shows the result later still (up to 1.3 s after an attack). Each command had its own way to check, order, wait, clean up and report, and many get a step wrong. In a batch, a command could also check its conditions, or pick its target tile, from the state before the previous command.
