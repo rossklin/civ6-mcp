@@ -16,18 +16,26 @@ the values its deal item needs:
 """
 
 import asyncio
-import types
 
 import pytest
 
-from civ_mcp import server
-from civ_mcp.command_executor import ParamError, parse_resource_list, sanitize_params
+from civ_mcp import deals
+from civ_mcp.commands import ParamError, ResourceList, bind_params
+from civ_mcp.game_state import GameState
 from civ_mcp.lua.diplomacy import build_propose_trade, build_trade_items_check
+
+
+def _terms(params):
+    """The terms of an agent's flat params, as the command gets them."""
+    method = GameState.__new__(GameState).propose_trade
+    bound = bind_params(method, {"other_player_id": 1, **params})
+    del bound["other_player_id"]
+    return bound
 
 
 class TestParseResourceList:
     def test_amounts_are_optional(self):
-        assert parse_resource_list("RESOURCE_IRON:20, RESOURCE_DIAMONDS,") == [
+        assert ResourceList.parse("RESOURCE_IRON:20, RESOURCE_DIAMONDS,") == [
             ("RESOURCE_IRON", 20),
             ("RESOURCE_DIAMONDS", None),
         ]
@@ -37,44 +45,51 @@ class TestParseResourceList:
     )
     def test_malformed_entries_are_rejected(self, bad):
         with pytest.raises(ParamError):
-            parse_resource_list(bad)
+            ResourceList.parse(bad)
 
     def test_validator_accepts_amounts_and_rejects_injection(self):
-        ok = {"offer_resources": "RESOURCE_IRON:20,RESOURCE_TEA"}
-        assert sanitize_params("propose_trade", ok) == ok
+        assert _terms({"offer_resources": "RESOURCE_IRON:20,RESOURCE_TEA"}) == {
+            "offer_resources": [("RESOURCE_IRON", 20), ("RESOURCE_TEA", None)]
+        }
         for bad in ('RESOURCE_IRON"]', "RESOURCE_IRON:2x", 5):
-            with pytest.raises(ParamError):
-                sanitize_params("propose_trade", {"request_resources": bad})
+            with pytest.raises(ParamError, match="request_resources"):
+                _terms({"request_resources": bad})
 
 
 class TestItemParamValidation:
     def test_cities_are_owner_and_id_pairs(self):
-        clean = sanitize_params("propose_peace", {"request_cities": [[0, "393221"]]})
-        assert clean == {"request_cities": [[0, 393221]]}
+        assert _terms({"request_cities": [[0, "393221"]]}) == {
+            "request_cities": [(0, 393221)]
+        }
         for bad in ([393221], [[0]], [[0, "x"]], "0,393221", [[0, 'a"]']]):
-            with pytest.raises(ParamError):
-                sanitize_params("propose_peace", {"request_cities": bad})
+            with pytest.raises(ParamError, match="request_cities"):
+                _terms({"request_cities": bad})
 
     def test_id_lists_and_war_target(self):
-        clean = sanitize_params(
-            "propose_trade",
+        assert _terms(
             {"offer_great_works": [4, "5"], "request_captives": [9], "request_third_party_war": "0"},
-        )
-        assert clean == {
+        ) == {
             "offer_great_works": [4, 5], "request_captives": [9], "request_third_party_war": 0,
         }
         with pytest.raises(ParamError):
-            sanitize_params("propose_trade", {"offer_great_works": 4})
+            _terms({"offer_great_works": 4})
 
 
-class TestParseTradeParams:
-    def test_resolved_items_are_added(self):
-        city = {"type": "CITY", "subtype": 2, "value_type": 393221, "label": "city Uxmal"}
-        offer, request = server._parse_trade_params(
-            {"offer_gold": 5}, {"offer": [], "request": [city]}
-        )
-        assert offer == [{"type": "GOLD", "amount": 5, "duration": 0}]
-        assert request == [city]
+class TestDealItems:
+    def test_simple_and_resolved_items_of_each_side(self):
+        conn = _FakeConn(["REF|0|OK|2|393221|-1|0|city Uxmal"])
+        offer, request = asyncio.run(deals.resolve_terms(
+            conn, 1, 0,
+            _terms({"offer_gold": 5, "offer_favor": 3, "request_cities": [[0, 393221]],
+                    "request_gold_per_turn": 2}),
+        ))
+        assert offer == [
+            {"type": "GOLD", "amount": 5, "duration": 0}, {"type": "FAVOR", "amount": 3},
+        ]
+        assert request == [
+            {"type": "CITY", "subtype": 2, "value_type": 393221, "label": "city Uxmal"},
+            {"type": "GOLD", "amount": 2, "duration": 30},
+        ]
 
     def test_engine_builder_uses_item_amount_and_duration(self):
         lua = build_propose_trade(
@@ -104,9 +119,15 @@ class _FakeConn:
 
 
 def _check(params, lines, proposer=0, target=1):
-    gs = types.SimpleNamespace(conn=_FakeConn(lines))
-    result = asyncio.run(server._check_trade_items(gs, proposer, target, params))
-    return result, gs.conn.scripts
+    """``(error, items)`` and the scripts sent."""
+    conn = _FakeConn(lines)
+    try:
+        items = asyncio.run(
+            deals._check_trade_items(conn, proposer, target, _terms(params))
+        )
+    except deals.TermsError as e:
+        return (str(e), None), conn.scripts
+    return (None, items), conn.scripts
 
 
 IRON_OK = "REF|0|RES|1|RESOURCECLASS_STRATEGIC|35|1"
@@ -116,7 +137,7 @@ DIAMONDS_OK = "REF|1|RES|0|RESOURCECLASS_LUXURY|2|1"
 class TestCheckTradeResources:
     def test_no_items_skips_the_game(self):
         (err, items), scripts = _check({"offer_gold": 10}, [])
-        assert err is None and items == {} and scripts == []
+        assert err is None and items == {"offer": [], "request": []} and scripts == []
 
     def test_valid_trade(self):
         (err, items), scripts = _check(
@@ -258,14 +279,13 @@ class TestCheckOtherItems:
         """The engine drops such an item from the deal without a word, and the
         AI then accepted the empty deal."""
         reason = "JOINT_WAR is not offered between P1 and P2 now"
-        (err, items), _ = _check(
+        (err, _), _ = _check(
             {"joint_war_target": 3},
             [f"REF|0|NO|{reason}", f"REF|1|NO|{reason}"],
             proposer=2,
             target=1,
         )
         assert err == reason + "."
-        assert items == {}
 
     def test_research_agreement_is_offered_with_its_tech(self):
         (err, items), scripts = _check(

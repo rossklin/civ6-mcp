@@ -19,43 +19,47 @@ def _lines(values, active=True):
 
 
 class FakeConn:
-    """GameCore always answers ``core``; InGame answers ``ui`` in order and
-    then keeps giving the last one."""
-
-    def __init__(self, ui, core=FRESH, active=True):
+    def __init__(self, ui=FRESH, active=True):
         self.end_turn_lock = asyncio.Lock()
-        self.ui = list(ui)
-        self.core = core
+        self.ui = ui
         self.active = active
         self.ui_reads = 0
 
     async def execute_read(self, lua, perspective=True):
         assert perspective is False
         assert self.end_turn_lock.locked()
-        return _lines(self.core, self.active)
+        return _lines(FRESH, self.active)
 
     async def execute_write(self, lua, perspective=True):
         assert perspective is False
         self.ui_reads += 1
-        values = self.ui.pop(0) if len(self.ui) > 1 else self.ui[0]
-        return _lines(values)
+        return _lines(self.ui)
 
 
 @pytest.fixture
-def popups(monkeypatch):
-    """What dismiss_popup answers, in order; nothing to close after that."""
-    answers: list[str] = []
-    calls: list[str] = []
+def steps(monkeypatch):
+    """Records the popup clean-up and the wait for the echo. ``steps.echo`` is
+    what the wait answers: "" when the echo came."""
 
-    async def fake_dismiss(conn):
-        answer = answers.pop(0) if answers else "No popups to dismiss."
-        calls.append(answer)
-        return answer
+    class Steps(list):
+        echo = ""
 
-    monkeypatch.setattr(ui_sync, "dismiss_popup", fake_dismiss)
-    monkeypatch.setattr(ui_sync, "SETTLE_POLL_SECONDS", 0)
-    answers_and_calls = type("Popups", (), {"answers": answers, "calls": calls})
-    return answers_and_calls
+    steps = Steps()
+
+    async def dismiss(conn):
+        assert conn.end_turn_lock.locked()
+        steps.append("popups")
+        return "Dismissed: WonderBuiltPopup"
+
+    async def echo(conn, timeout):
+        assert conn.end_turn_lock.locked()
+        assert timeout == ui_sync.SETTLE_TIMEOUT_SECONDS
+        steps.append("echo")
+        return steps.echo
+
+    monkeypatch.setattr(ui_sync, "dismiss_popup", dismiss)
+    monkeypatch.setattr(ui_sync, "await_echo", echo)
+    return steps
 
 
 def _settle(conn):
@@ -63,74 +67,49 @@ def _settle(conn):
 
 
 class TestSettleUi:
-    def test_one_round_when_the_contexts_agree(self, popups):
-        conn = FakeConn([FRESH])
-        assert _settle(conn) == []
-        assert conn.ui_reads == 1
+    def test_closes_popups_once_and_waits_for_the_echo(self, steps):
+        conn = FakeConn()
+        assert _settle(conn) is True
+        assert steps == ["popups", "echo"]
         assert not conn.end_turn_lock.locked()
 
-    def test_closes_the_popup_and_waits_for_the_ui(self, popups):
-        popups.answers.append("Dismissed: WonderBuiltPopup")
-        conn = FakeConn([STALE, STALE, FRESH])
-        assert _settle(conn) == []
-        assert conn.ui_reads == 3
-
-    def test_looks_again_after_closing_a_popup(self, popups):
-        """The compared values can agree although the popup held an event."""
-        popups.answers.append("Dismissed: WonderBuiltPopup")
-        conn = FakeConn([FRESH])
-        assert _settle(conn) == []
-        assert conn.ui_reads == 2
-
-    def test_closes_a_second_popup_that_the_first_one_held_back(self, popups):
-        popups.answers += [
-            "Dismissed: WonderBuiltPopup",
-            "Dismissed: EraCompletePopup",
-        ]
-        conn = FakeConn([STALE, STALE, FRESH])
-        assert _settle(conn) == []
-        assert popups.calls[:2] == [
-            "Dismissed: WonderBuiltPopup",
-            "Dismissed: EraCompletePopup",
-        ]
-
-    def test_gives_up_with_the_differences(self, popups, monkeypatch, caplog):
-        monkeypatch.setattr(ui_sync, "SETTLE_TIMEOUT_SECONDS", 0)
+    def test_no_echo_is_logged_with_the_popups(self, steps, caplog):
+        """Also the answer when the listeners are missing after a save load."""
+        steps.echo = "ERR SYNC_NOT_INSTALLED"
         with caplog.at_level(logging.WARNING):
-            left = _settle(FakeConn([STALE]))
-        assert left == ["unit 7 moves: 0.00 in the interface, 3.00 in the game"]
-        assert "still behind for P1" in caplog.text
+            assert _settle(FakeConn()) is False
+        assert "SYNC_NOT_INSTALLED" in caplog.text
+        assert "WonderBuiltPopup" in caplog.text
 
-    def test_touches_nothing_when_the_seat_is_not_on_turn(self, popups):
+    def test_touches_nothing_when_the_seat_is_not_on_turn(self, steps):
         """An InGame query while other players move can stall them."""
-        conn = FakeConn([STALE], active=False)
-        assert _settle(conn) == []
-        assert conn.ui_reads == 0
-        assert popups.calls == []
+        conn = FakeConn(active=False)
+        assert _settle(conn) is True
+        assert steps == [] and conn.ui_reads == 0
 
-    def test_a_failing_check_is_logged_and_does_not_raise(self, popups, caplog):
-        conn = FakeConn([FRESH])
+    def test_a_failing_check_is_logged_and_does_not_raise(self, steps, caplog):
+        conn = FakeConn()
 
         async def broken(lua, perspective=True):
             return ["ERR|boom"]
 
         conn.execute_read = broken
         with caplog.at_level(logging.WARNING):
-            assert _settle(conn) == []
+            assert _settle(conn) is False
         assert "UI sync check for P1 failed" in caplog.text
         assert "boom" in caplog.text
 
+    def test_a_difference_after_the_echo_is_logged(self, steps, caplog):
+        """The temporary check of the echo itself."""
+        with caplog.at_level(logging.WARNING):
+            assert _settle(FakeConn(ui=STALE)) is True
+        assert "unit 7 moves: 0.00 in the interface, 3.00 in the game" in caplog.text
 
-class TestDifferences:
-    def test_a_unit_only_one_context_knows_is_a_difference(self):
-        assert ui_sync.snapshot_differences({"unit 8 moves": "2.00"}, {}) == [
-            "unit 8 moves: missing in the interface, 2.00 in the game"
-        ]
 
-    def test_the_warning_shortens_a_long_list(self):
-        text = ui_sync.stale_state_warning([f"d{i}" for i in range(8)])
-        assert "d4; and 3 more" in text
-        assert "d5" not in text
+def test_a_unit_only_one_context_knows_is_a_difference():
+    assert ui_sync.snapshot_differences({"unit 8 moves": "2.00"}, {}) == [
+        "unit 8 moves: missing in the interface, 2.00 in the game"
+    ]
 
 
 class TestSnapshotLua:

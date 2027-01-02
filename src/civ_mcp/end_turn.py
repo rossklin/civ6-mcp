@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 from civ_mcp import handoff, lua as lq
 from civ_mcp.connection import LuaError
 from civ_mcp.crash_dialogs import detect_crash_dialogs
+from civ_mcp.diplo_session import close_leader_screen
 
 if TYPE_CHECKING:
     from civ_mcp.game_state import GameState
@@ -352,10 +353,8 @@ async def _auto_clear_diplomacy(gs: GameState) -> bool:
         )
     if sessions:
         any_resolved = True
-        # The statement events may have popped the leader screen on the
-        # human's display — dismiss it through the view's own Close(),
-        # delayed and in the DiplomacyActionView context.
-        asyncio.create_task(gs._cleanup_diplo_screen())
+        # Its statement may have brought up the leader screen.
+        await close_leader_screen(gs.conn)
     return any_resolved
 
 
@@ -1003,25 +1002,28 @@ async def execute_end_turn(
 
                 if blocking_type == "ENDTURN_BLOCKING_CONSIDER_DISLOYAL_CITY":
                     try:
-                        result = await gs.resolve_city_capture("keep")
+                        # GameState.end_turn holds the lock for all of this.
+                        result = await gs._resolve_city_capture("keep", lock_held=True)
                         if "Error" not in result:
                             log.info("Auto-kept disloyal city: %s", result)
                             resolved_any = True
                             continue
+                        log.warning("Disloyal city was not kept: %s", result)
                     except Exception:
-                        log.debug("Disloyal city auto-resolve failed", exc_info=True)
+                        log.warning("Disloyal city auto-resolve failed", exc_info=True)
                     hard_blockers.append((blocking_type, blocking_msg))
                     continue
 
                 if blocking_type == "ENDTURN_BLOCKING_CONSIDER_RAZE_CITY":
                     try:
-                        result = await gs.resolve_city_capture("keep")
+                        result = await gs._resolve_city_capture("keep", lock_held=True)
                         if "Error" not in result:
                             log.info("Auto-kept captured city: %s", result)
                             resolved_any = True
                             continue
+                        log.warning("Captured city was not kept: %s", result)
                     except Exception:
-                        log.debug("Captured city auto-resolve failed", exc_info=True)
+                        log.warning("Captured city auto-resolve failed", exc_info=True)
                     hard_blockers.append((blocking_type, blocking_msg))
                     continue
 

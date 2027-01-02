@@ -32,10 +32,18 @@ All new Lua code should use the Lua template file structure, never Lua inlined a
 - In a python file in src/civ_mcp/lua add a builder function that loads the lua using load_lua_template from civ_mcp.lua._helpers
 - The python function can call replace to set values of template parameters for the Lua code
 - It is OK that template parameters in the Lua code trigger an IDE diagnostics error
+## Adding or changing a game command
+A command of execute_commands is a method of GameState marked with @command (src/civ_mcp/commands.py). The executor treats them all alike, so a command that needs a mailbox or the managed civs takes them from self.shared rather than being handled in server.py. The game carries an order out a few frames after the script that sends it, so a command must never check its own order in that same script, and never poll for the result itself:
+- Write the command as one Lua template with two local functions: start() checks the command and sends the order last, report(before) describes the result. src/civ_mcp/lua/command_start.lua documents the contract, set_research.lua is a short example.
+- The GameState method is normally one call to run_command (src/civ_mcp/command_runner.py), which waits until the game shows the result before it runs report().
+- Look up units and cities with mcpOwnUnit and mcpOwnCity from command_common.lua, which check the id.
+- Report failure when the order had no effect. Do not report success just because it was sent.
+- A command that cannot work this way, because it waits for another player's answer, is marked with @command(sync_after=True) so that the executor waits after it.
+- Add the command to the table in tests/test_commands.py and describe it in src/civ_mcp/INSTRUCTIONS.md, with an example: a test checks that the examples there are valid commands.
 ## Agent input and Lua injection
 Everything an agent sends is untrusted, and anything interpolated into Lua source can become code. Keep these rules when adding or changing a command:
-- Params of execute_commands are validated in src/civ_mcp/command_executor.py: strings may only contain letters, digits and underscores, and each param must match the type annotation of the GameState method. So annotate every parameter of a new command method.
-- A param that needs free text must be added to FREE_TEXT_PARAMS there. Its value then arrives as a FreeText object (civ_mcp.lua._helpers), not a str: call .quoted() to embed it in Lua and .raw() for anything that is not Lua. Lua builders that take free text should require a FreeText argument.
+- Params of execute_commands are checked against the type annotations of the command method (src/civ_mcp/commands.py), and a str may only contain letters, digits and underscores. So annotate every parameter of a new command method.
+- Annotate a param that needs free text as FreeText (civ_mcp.lua._helpers). Its value then arrives as a FreeText object, not a str: call .quoted() to embed it in Lua and .raw() for anything that is not Lua. Lua builders that take free text should require a FreeText argument.
 - A tool that takes a string outside execute_commands must also embed it with lua_quote.
 - run_lua only works while it is switched on in the server window (off at every start). Ask the human to switch it on if you need it.
 ## How to read files

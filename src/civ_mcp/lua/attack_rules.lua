@@ -22,6 +22,10 @@
 --   attackTargetToken(unit, profile, tile, x, y)
 --                                  the target with its estimate, as the
 --                                  token units.py parses
+--   attackUnitHP(owner, unitId), attackTargetBefore(record),
+--   attackTargetOutcome(before)    what an attack did to the unit it engaged,
+--                                  for the reports of attack_unit.lua and
+--                                  city_attack.lua
 --
 -- combat_estimate.lua (the get_combat_estimate tool) uses them too, for a
 -- tile of the caller's choice.
@@ -259,15 +263,31 @@ local function classifyAttackTile(me, tx, ty, aIsReligious, includePeaceful)
     return t
 end
 
--- The ERR: line for a target that no longer exists, or nil when it does.
--- InGame, where the commands run, shows the result of a combat a moment
--- late, so a target killed (or a city captured) by the previous attack can
--- still be seen here. `present` is the truth, read from GameCore before the
--- command: a set of "owner:unit id" keys, with unit id -1 for a district
--- (CombatTarget.key in models.py).
-local function targetGoneError(present, typeName, owner, unitId, tx, ty)
-    if present[owner .. ":" .. unitId] then return nil end
-    return "ERR:TARGET_GONE|" .. typeName .. " is no longer at (" .. tx .. "," .. ty .. "): it was killed or captured a moment ago. Nothing was ordered."
+-- The HP of a unit, by owner and id, or nil when it no longer exists. For a
+-- command's report, so after the combat. The engine resolves an id by its low
+-- bits only, so the id that comes back must be checked, and a dead unit can
+-- still be returned for a moment, with x = -9999.
+local function attackUnitHP(owner, unitId)
+    local u = UnitManager.GetUnit(owner, unitId)
+    if u == nil or u:GetID() ~= unitId or u:GetX() == -9999 then return nil end
+    local hp = u:GetMaxDamage() - u:GetDamage()
+    if hp <= 0 then return nil end
+    return hp
+end
+
+-- What to keep of a target unit (attackUnitRecord) before an attack on it.
+local function attackTargetBefore(rec)
+    return { owner = rec.owner, id = rec.unit:GetID(), type = rec.type, hp = rec.hp, max = rec.max }
+end
+
+-- What became of the target unit, given attackTargetBefore's table. Returns
+-- the text for the agent ("enemy HP: 88 -> 62/100", "enemy HP: 20 -> KILLED"),
+-- whether the HP changed, and whether the unit is gone.
+local function attackTargetOutcome(target)
+    local hp = attackUnitHP(target.owner, target.id)
+    local text = "enemy HP: " .. target.hp .. " -> "
+    if hp == nil then return text .. "KILLED", true, true end
+    return text .. hp .. "/" .. target.max, hp ~= target.hp, false
 end
 
 -- The engine's combat estimate for `unit` attacking the tile:

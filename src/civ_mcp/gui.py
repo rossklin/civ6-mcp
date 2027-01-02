@@ -128,8 +128,8 @@ async def _take_snapshot(runner: ServerThread) -> Snapshot:
         local_player=own.local_player if own else None,
         report=dict(app.keeper.last_report),
         roster=dict(app.roster),
-        human_id=app.handoff_config.human_id,
-        agent_ids=app.handoff_config.agent_ids,
+        human_id=app.shared.config.human_id,
+        agent_ids=app.shared.config.agent_ids,
         claims={
             seat.player_id: (seat.client_name or "unknown client") if seat.claimed else None
             for seat in app.seats.seats

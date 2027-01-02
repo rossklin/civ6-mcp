@@ -1,4 +1,4 @@
-"""Tests for _format_mailbox_item label rendering.
+"""Tests for how a mailbox deal item is worded (deals.item_text).
 
 The deal shim labels the human's items at serialization time with the shared
 item text (mcpItemText; enum names and GameInfo only exist in the game's Lua
@@ -8,7 +8,7 @@ fallbacks for unlabelled items.
 """
 
 from civ_mcp.deal_mailbox import PendingProposal, SerializedDealItem
-from civ_mcp.server import _deal_summary, _format_mailbox_item
+from civ_mcp.deals import deal_summary, item_text
 
 
 def test_notification_summary_lists_both_sides():
@@ -31,7 +31,7 @@ def test_notification_summary_lists_both_sides():
             SerializedDealItem(from_player_id=0, **peace),
         ],
     )
-    assert _deal_summary(proposal) == (
+    assert deal_summary(proposal) == (
         "you give city Uxmal [owner P0, id 393221], returned to its original "
         "owner from P0, Agreement (MAKE_PEACE); you get 50 Gold, Agreement (MAKE_PEACE)"
     )
@@ -47,7 +47,7 @@ class TestFormatMailboxItemLabels:
             subtype=547027585,
             label="Peace Treaty",
         )
-        assert _format_mailbox_item(item, indent="  ") == "  - Peace Treaty\n"
+        assert item_text(item) == "Peace Treaty"
 
     def test_agreement_label_with_duration(self):
         item = SerializedDealItem(
@@ -58,9 +58,7 @@ class TestFormatMailboxItemLabels:
             subtype=-12345,
             label="Joint War vs Rome (30 turns)",
         )
-        assert (
-            _format_mailbox_item(item, indent="") == "- Joint War vs Rome (30 turns)\n"
-        )
+        assert item_text(item) == "Joint War vs Rome (30 turns)"
 
     def test_agreement_without_label_falls_back(self):
         """Legacy/agent-constructed items without a label keep the raw
@@ -72,10 +70,7 @@ class TestFormatMailboxItemLabels:
             duration=0,
             subtype="OPEN_BORDERS",
         )
-        assert (
-            _format_mailbox_item(item, indent="")
-            == "- Agreement (OPEN_BORDERS)\n"
-        )
+        assert item_text(item) == "Agreement (OPEN_BORDERS)"
 
     def test_resource_prefers_label_then_name(self):
         """A label is the complete shared item text (mcpItemText): shown as
@@ -88,10 +83,7 @@ class TestFormatMailboxItemLabels:
             value_type=23,
             label="RESOURCE_COTTON (30 turns) from P0",
         )
-        assert (
-            _format_mailbox_item(shim_labeled, indent="")
-            == "- RESOURCE_COTTON (30 turns) from P0\n"
-        )
+        assert item_text(shim_labeled) == "RESOURCE_COTTON (30 turns) from P0"
 
         agent_named = SerializedDealItem(
             item_type="RESOURCE",
@@ -100,7 +92,7 @@ class TestFormatMailboxItemLabels:
             duration=30,
             name="COTTON",
         )
-        assert _format_mailbox_item(agent_named, indent="") == "- COTTON (30 turns)\n"
+        assert item_text(agent_named) == "COTTON (30 turns)"
 
         legacy = SerializedDealItem(
             item_type="RESOURCE",
@@ -109,9 +101,7 @@ class TestFormatMailboxItemLabels:
             duration=30,
             value_type=23,
         )
-        assert (
-            _format_mailbox_item(legacy, indent="") == "- Resource (id=23) (30 turns)\n"
-        )
+        assert item_text(legacy) == "Resource (id=23) (30 turns)"
 
     def test_strategic_resource_is_a_lump_sum(self):
         item = SerializedDealItem(
@@ -121,13 +111,10 @@ class TestFormatMailboxItemLabels:
             duration=0,
             name="RESOURCE_IRON",
         )
-        assert _format_mailbox_item(item, indent="") == "- 20 RESOURCE_IRON\n"
+        assert item_text(item) == "20 RESOURCE_IRON"
 
     def test_gold_unchanged(self):
         item = SerializedDealItem(
             item_type="GOLD", from_player_id=0, amount=5, duration=30
         )
-        assert (
-            _format_mailbox_item(item, indent="")
-            == "- 5 Gold per turn (30 turns)\n"
-        )
+        assert item_text(item) == "5 Gold per turn (30 turns)"

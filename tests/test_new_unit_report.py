@@ -1,11 +1,6 @@
-"""Commands that can create a unit, and the queries that describe one.
-
-The unit itself (a purchase, a recruited Great Person, a harvest that
-completes production, a city founding that grants one) is reported for the
-whole batch by the world watch (test_world_watch.py). These tests cover the
-commands' own results, which no longer look for the unit, and the id filters
-of the Units and Cities queries.
-"""
+"""The id filters of the Units and Cities queries, and found_city, which
+describes the new city through one of them. New units are reported for the
+whole batch by the world watch (test_world_watch.py)."""
 
 import asyncio
 import logging
@@ -15,32 +10,23 @@ from civ_mcp.game_state import GameState
 
 
 class _StubConnection:
-    """Queued replies; records the Lua sent to each context."""
+    """Queued InGame replies; records the Lua sent."""
 
-    def __init__(self, write_lines, read_lines):
-        self._write = list(write_lines)
-        self._read = list(read_lines)
+    def __init__(self, replies):
+        self._replies = list(replies)
         self.writes: list[str] = []
-        self.reads: list[str] = []
 
     async def execute_write(self, lua):
         self.writes.append(lua)
-        reply = self._write.pop(0)
-        if isinstance(reply, Exception):
-            raise reply
-        return reply
-
-    async def execute_read(self, lua):
-        self.reads.append(lua)
-        reply = self._read.pop(0)
+        reply = self._replies.pop(0)
         if isinstance(reply, Exception):
             raise reply
         return reply
 
 
-def _gs(write_lines, read_lines) -> GameState:
+def _gs(*replies) -> GameState:
     gs = GameState.__new__(GameState)
-    gs.conn = _StubConnection(write_lines, read_lines)
+    gs.conn = _StubConnection(replies)
     return gs
 
 
@@ -55,46 +41,6 @@ class TestUnitsQueryFilter:
         assert "local ONLY_IDS = {[131078]=true,[7]=true}" in lua
         assert "ONLY_IDS[u:GetID()]" in lua
         assert "ONLY_IDS[u2:GetID()]" in lua
-
-
-class TestCommandsLeaveTheUnitToTheWorldWatch:
-    def test_unit_purchase(self):
-        gs = _gs(
-            write_lines=[["OK:PURCHASED|UNIT_BUILDER|cost=200g (had 500g)"]],
-            read_lines=[],
-        )
-        result = asyncio.run(gs.purchase_item(65536, "UNIT", "UNIT_BUILDER"))
-        assert result == "PURCHASED|UNIT_BUILDER|cost=200g (had 500g)"
-        assert gs.conn.reads == []
-
-    def test_failed_purchase(self):
-        gs = _gs(
-            write_lines=[["ERR:CANNOT_PURCHASE|costs 200g but you only have 50g"]],
-            read_lines=[],
-        )
-        result = asyncio.run(gs.purchase_item(65536, "UNIT", "UNIT_BUILDER"))
-        assert result == "Error: CANNOT_PURCHASE|costs 200g but you only have 50g"
-
-    def test_harvest(self):
-        gs = _gs(
-            write_lines=[["OK:ACTION|UNITOPERATION_HARVEST_RESOURCE done"]],
-            read_lines=[],
-        )
-        result = asyncio.run(gs.unit_action(7, "UNITOPERATION_HARVEST_RESOURCE"))
-        assert result == "ACTION|UNITOPERATION_HARVEST_RESOURCE done"
-        assert gs.conn.reads == []
-
-    def test_recruited_great_person(self):
-        gs = _gs(write_lines=[["OK:RECRUITED|Hypatia"]], read_lines=[])
-        assert asyncio.run(gs.recruit_great_person(42)) == "RECRUITED|Hypatia"
-
-    def test_patronized_great_person(self):
-        gs = _gs(write_lines=[["OK:PATRONIZED|Hypatia"]], read_lines=[])
-        assert asyncio.run(gs.patronize_great_person(42)) == "PATRONIZED|Hypatia"
-
-    def test_pantheon(self):
-        gs = _gs(write_lines=[["OK:PANTHEON|BELIEF_X"]], read_lines=[])
-        assert asyncio.run(gs.choose_pantheon("BELIEF_X")) == "PANTHEON|BELIEF_X"
 
 
 class TestCitiesQueryFilter:
@@ -147,10 +93,7 @@ class TestFoundCity:
     ]
 
     def test_founded_city_is_described(self):
-        gs = _gs(
-            write_lines=[["OK:FOUNDED|24,20"], self._CITY],
-            read_lines=[["OK:CITY_EXISTS|262147"]],
-        )
+        gs = _gs(["SENT|1"], ["OK|FOUNDED|24,20|city_id:262147"], self._CITY)
         result = asyncio.run(gs.found_city(1310725))
         lines = result.split("\n")
         assert lines[0] == "FOUNDED|24,20|city_id:262147"
@@ -158,12 +101,11 @@ class TestFoundCity:
         assert lines[2].startswith("Tikal (pop 1) at (24,20)")
         assert "UNIT_WARRIOR|40|10|160|-" in result
         assert result.endswith("Distance from Coba to Tikal is 7")
-        assert "local ONLY_IDS = {[262147]=true}" in gs.conn.writes[1]
+        assert "local ONLY_IDS = {[262147]=true}" in gs.conn.writes[2]
 
     def test_details_failure_keeps_the_city_id(self):
         gs = _gs(
-            write_lines=[["OK:FOUNDED|24,20"], RuntimeError("boom")],
-            read_lines=[["OK:CITY_EXISTS|262147"]],
+            ["SENT|1"], ["OK|FOUNDED|24,20|city_id:262147"], RuntimeError("boom")
         )
         result = asyncio.run(gs.found_city(1310725))
         assert result == (

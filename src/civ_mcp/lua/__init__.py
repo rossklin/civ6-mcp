@@ -25,12 +25,11 @@ from civ_mcp.lua.espionage import (  # noqa: F401
 )
 from civ_mcp.lua.cities import (  # noqa: F401
     build_city_attack,
-    build_city_yield_focus,
+    build_city_focus,
     build_produce_item,
     build_cities_query,
     build_purchase_item,
     build_resolve_city_capture,
-    build_verify_production,
     cities_text,
 )
 from civ_mcp.lua.district_strikes import (  # noqa: F401
@@ -65,7 +64,6 @@ from civ_mcp.lua.diplomacy import (  # noqa: F401
     log_deal_warnings,
     build_respond_to_deal,
     build_send_diplo_action,
-    build_war_close_session,
     parse_diplomacy_sessions,
     parse_own_abilities_response,
     parse_pending_deals_response,
@@ -95,9 +93,7 @@ from civ_mcp.lua.great_people import (  # noqa: F401
     great_people_text,
 )
 from civ_mcp.lua.great_works import (  # noqa: F401
-    build_artifact_status,
     build_choose_artifact,
-    build_great_work_move_status,
     build_great_works_query,
     build_move_great_work,
     great_works_text,
@@ -107,12 +103,10 @@ from civ_mcp.lua.governance import (  # noqa: F401
     build_assign_governor,
     build_change_government,
     build_city_state_op,
-    build_city_state_status,
     build_city_states_query,
-    parse_city_state_status,
     build_dedications_query,
-    build_governor_assignment_status,
     build_governors_query,
+    build_player_kind_query,
     build_policies_query,
     build_promote_governor,
     build_send_envoy,
@@ -132,24 +126,20 @@ from civ_mcp.lua.map import (  # noqa: F401
     build_static_map_dump,
     build_stockpile_query,
     build_strategic_map_query,
-    build_verify_city_at,
     parse_described_tiles,
     parse_empire_resources_response,
     parse_ownership_delta,
     parse_static_map_dump,
     parse_stockpile_response,
     parse_strategic_map_response,
-    parse_verify_city_at,
 )
 
 # Re-export all models
 from civ_mcp.lua.models import (  # noqa: F401
     AgentExtras,
-    AttackOutcome,
     AttackTarget,
     BuilderInfo,
     BuilderTask,
-    CombatTarget,
     CityRow,
     DiarySnapshot,
     BeliefInfo,
@@ -172,7 +162,6 @@ from civ_mcp.lua.models import (  # noqa: F401
     OwnedResource,
     OwnAbilities,
     PantheonStatus,
-    PendingAttack,
     PendingDeal,
     PlayerRow,
     PromotionOption,
@@ -231,20 +220,15 @@ from civ_mcp.lua.sync_snapshot import (  # noqa: F401
 )
 from civ_mcp.lua.tech import (  # noqa: F401
     build_set_civic,
-    build_set_civic_gamecore,
     build_set_research,
-    build_set_research_gamecore,
     build_tech_civics_query,
 )
 from civ_mcp.lua.units import (  # noqa: F401
-    build_attack_outcome_query,
     build_attack_unit,
     build_builder_tasks_query,
-    build_capture_outcome_query,
     build_combat_estimate_query,
     parse_combat_estimate,
     build_pathing_estimate_query,
-    build_pending_attack_cancel,
     WorldChanges,
     build_world_watch_query,
     parse_world_watch,
@@ -254,12 +238,8 @@ from civ_mcp.lua.units import (  # noqa: F401
     build_skip_unit,
     build_foreign_units_query,
     build_unit_action,
-    build_unit_position_query,
     build_units_query,
-    parse_attack_outcome,
     parse_builder_tasks,
-    parse_capture_outcome,
-    parse_pending_attack,
     parse_units_response,
 )
 from civ_mcp.lua.effects import (  # noqa: F401

@@ -15,6 +15,8 @@ from civ_mcp import handoff, server
 from civ_mcp import seats as seats_mod
 from civ_mcp.handoff import HandoffConfig, TurnOwnership
 from civ_mcp.seats import Seat, SeatBusyError, SeatRegistry
+from civ_mcp.shared_state import SharedState
+from helpers import make_game
 
 
 def _stub_seat(player_id: int, label: str = "") -> Seat:
@@ -48,11 +50,9 @@ class TestResetAfterSaveLoad:
 
     @staticmethod
     def _seat() -> Seat:
-        from civ_mcp.game_state import GameState
-
         return Seat(
             player_id=1,
-            game=GameState(object()),
+            game=make_game(object()),
             logger=types.SimpleNamespace(),
             spatial=types.SimpleNamespace(),
         )
@@ -88,7 +88,7 @@ class TestResetAfterSaveLoad:
 
         seat.reset_after_save_load()
 
-        fresh = vars(GameState(gs.conn))
+        fresh = vars(GameState(gs.conn, gs.player_id, gs.shared))
         kept = {"_game_identity": ("zulu", 42)}
         for name, value in vars(gs).items():
             assert value == kept.get(name, fresh[name]), name
@@ -239,7 +239,7 @@ def _ctx(registry: SeatRegistry, cfg: HandoffConfig, claims: int | None = None):
     """
     app = types.SimpleNamespace(
         seats=registry,
-        handoff_config=cfg,
+        shared=SharedState(cfg),
         game=registry.default.game,
         keeper=None,
         connected=True,
@@ -611,11 +611,9 @@ class TestOperatorSeats:
 
     def test_a_seat_that_comes_back_is_the_same_seat(self):
         """Its telemetry files carry on; what it remembered is dropped."""
-        from civ_mcp.game_state import GameState
-
         def factory(pid):
             seat = _stub_seat(pid)
-            seat.game = GameState(object())
+            seat.game = make_game(object(), player_id=pid)
             return seat
 
         reg = SeatRegistry(
@@ -686,7 +684,7 @@ class TestBusySeat:
         reg = _registry((1, 2))
         seat, _ = reg.claim(1)
         cfg = HandoffConfig(human_id=0, agent_ids=(1, 2))
-        app = types.SimpleNamespace(connected=True, handoff_config=cfg, seats=reg)
+        app = types.SimpleNamespace(connected=True, shared=SharedState(cfg), seats=reg)
 
         async def scenario():
             async with seat.lock:

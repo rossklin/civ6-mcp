@@ -4,10 +4,10 @@ every path that sends a deal checks it first (mcpDealProblems in deal_helpers.lu
 invalid proposal is cancelled with a reason the proposer is told."""
 
 import asyncio
-import types
 
 from civ_mcp import handoff, server
 from civ_mcp.deal_mailbox import DealMailbox, PendingProposal, SerializedDealItem
+from civ_mcp.deals import execute_mailbox_deal
 from civ_mcp.lua.diplomacy import (
     DEAL_INVALID_PREFIX,
     build_propose_trade,
@@ -109,8 +109,7 @@ def _execute(lines):
     mb = DealMailbox()
     proposal = _proposal()
     mb.propose(proposal)
-    gs = types.SimpleNamespace(conn=_FakeConn(lines))
-    result = asyncio.run(server._execute_mailbox_deal(gs, mb, proposal, 0))
+    result = asyncio.run(execute_mailbox_deal(_FakeConn(lines), mb, proposal, 0))
     return mb, proposal, result
 
 

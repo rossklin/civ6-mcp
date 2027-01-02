@@ -10,11 +10,11 @@
 -- DiplomacyActionView on later frames, so a same-frame hide runs before the
 -- view processes them (leaving the screen up or in a stale state), and raw
 -- hide events skip the view's teardown entirely (frozen-UI risk).
--- game_state.send_diplomatic_action schedules the delayed DAV-context
--- Close() via _cleanup_diplo_screen instead.
+-- game_state.send_diplomatic_action closes the screen once it is up
+-- (diplo_session.close_leader_screen).
 --
 -- Wars have their own template (build_send_war_declaration.lua — different
--- validation, session left open for the leader animation); response-able
+-- validation, session closed by Python); response-able
 -- proposals to built-in AIs have theirs (build_send_diplo_proposal.lua).
 --
 -- This file is a TEMPLATE loaded by build_send_diplo_action() in diplomacy.py.

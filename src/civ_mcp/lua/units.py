@@ -2,29 +2,24 @@
 
 from __future__ import annotations
 import logging
-from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 from civ_mcp.lua._helpers import (
     _LUA_OCCUPANCY_CLASS,
     _LUA_RES_VISIBLE,
     SENTINEL,
-    _int,
     _lua_get_unit_gamecore,
     load_lua_template,
     lua_attack_rules,
+    lua_command_common,
     lua_game_text,
     lua_quote,
-    lua_string_set,
 )
 from civ_mcp.lua.models import (
-    AttackOutcome,
     AttackTarget,
     BuilderInfo,
     BuilderTask,
     CombatEstimate,
-    CombatTarget,
-    PendingAttack,
     PromotionOption,
     UnitActionInfo,
     UnitInfo,
@@ -100,7 +95,8 @@ def build_unit_action(
     promotion_type: str | None = None,
     wmd_type: str | None = None,
 ) -> str:
-    """InGame context: execute any unit command/operation by DB action id.
+    """The unit_action command, for :func:`civ_mcp.command_runner.run_command`:
+    execute any unit command/operation by DB action id.
 
     The Lua lives in ``unit_action.lua`` (loaded via ``load_lua_template``)
     and mirrors the game UI's generic execution path
@@ -163,6 +159,7 @@ def build_unit_action(
     return (
         load_lua_template("unit_action.lua")
         .replace("__LUA_GAME_TEXT__", lua_game_text())
+        .replace("__LUA_COMMAND_COMMON__", lua_command_common())
         .replace("__UNIT_ID__", str(unit_id))
         .replace("__ACTION_ID__", lua_quote(unit_action))
         .replace(
@@ -188,7 +185,6 @@ def build_unit_action(
         .replace("__PROMOTION_TYPE__", lua_quote(promotion_type or ""))
         .replace("__HAS_WMD__", "true" if wmd_type else "false")
         .replace("__WMD_TYPE__", lua_quote(wmd_type or ""))
-        .replace("__MCP_SENTINEL_TAG__", SENTINEL)
     )
 
 
@@ -224,41 +220,16 @@ def build_move_unit(unit_id: int, target_x: int, target_y: int) -> str:
     return (
         load_lua_template("build_move_unit.lua")
         .replace("__LUA_OCCUPANCY_CLASS__", _LUA_OCCUPANCY_CLASS)
+        .replace("__LUA_COMMAND_COMMON__", lua_command_common())
         .replace("__UNIT_ID__", str(unit_id))
         .replace("__TARGET_X__", str(target_x))
         .replace("__TARGET_Y__", str(target_y))
     )
 
 
-def build_unit_position_query(unit_id: int) -> str:
-    """GameCore: read a unit's current position and movement points left
-    (``POS|x|y|moves``)."""
-    return f"""
-local me = Game.GetLocalPlayer()
-local u = Players[me]:GetUnits():FindID({unit_id})
-if u and u:GetID() == {unit_id} then
-    -- 4th field: movement points left, "?" plus the error if the read fails
-    local okMv, mv = pcall(function() return u:GetMovesRemaining() end)
-    local mvField = okMv and tostring(mv) or ("?|" .. tostring(mv):gsub("|", "/"))
-    print("POS|" .. u:GetX() .. "|" .. u:GetY() .. "|" .. mvField)
-else print("POS|GONE") end
-print("{SENTINEL}")
-"""
-
-
-def build_attack_unit(
-    unit_id: int,
-    target_x: int,
-    target_y: int,
-    present_targets: Iterable[str] = (),
-) -> str:
-    """InGame context: attack the hostile unit on a tile, or capture an
-    unescorted civilian there.
-
-    ``present_targets`` are the keys of what GameCore says is on the tile
-    (``AttackOutcome.foreign_keys``). Any other target is refused with
-    ``ERR:TARGET_GONE``: InGame can still show a unit that the previous
-    attack killed.
+def build_attack_unit(unit_id: int, target_x: int, target_y: int) -> str:
+    """The attack_unit command, for :func:`civ_mcp.command_runner.run_command`:
+    attack the hostile unit on a tile, or capture an unescorted civilian there.
 
     The Lua lives in ``attack_unit.lua`` (loaded via ``load_lua_template``)
     and uses the shared attack rules (``attack_rules.lua``, see
@@ -266,7 +237,7 @@ def build_attack_unit(
     attack options by:
 
     * only a tile in view, and units on it the player can see, can be
-      targeted (``ERR:NOT_VISIBLE`` otherwise);
+      targeted (``NOT_VISIBLE`` otherwise);
     * hostility = barbarian/free-city owner (>= 62), at war, or religious
       attacker vs religious target — theological combat needs no war (the
       old inline builder wrongly required war for every attack);
@@ -284,152 +255,19 @@ def build_attack_unit(
       operation exists) -> MOVE_TO attack-move, each gated by the engine's
       CanStartOperation with the target params.
 
-    Emits ``OK:RANGE_ATTACK`` / ``OK:AIR_ATTACK`` / ``OK:MELEE_ATTACK`` /
-    ``OK:THEOLOGICAL_ATTACK`` / ``OK:CAPTURE`` / ``OK:DISPLACE`` or ``ERR:*``
-    with a specific reason. An attack's line ends with ``target_class:``,
-    which names the target to compare in the GameCore reads of
-    game_state.attack_unit. Whether a strike landed is not provable in this
-    script; those reads give the concrete outcome (combat HP deltas, district
-    defense HP, the ownership change of a capture, or the attacker standing
-    on the tile after a displacement).
+    The result names the kind of attack (``RANGE_ATTACK``, ``AIR_ATTACK``,
+    ``MELEE_ATTACK``, ``THEOLOGICAL_ATTACK``, ``CAPTURE``, ``DISPLACE``) and
+    what it did. An attack the unit had too little movement for stays queued
+    in the engine; the report cancels it.
     """
     return (
         load_lua_template("attack_unit.lua")
         .replace("__LUA_ATTACK_RULES__", lua_attack_rules())
+        .replace("__LUA_COMMAND_COMMON__", lua_command_common())
         .replace("__UNIT_ID__", str(unit_id))
         .replace("__TARGET_X__", str(target_x))
         .replace("__TARGET_Y__", str(target_y))
-        .replace("__PRESENT_TARGETS__", lua_string_set(present_targets))
-        .replace("__MCP_SENTINEL_TAG__", SENTINEL)
     )
-
-
-def build_attack_outcome_query(
-    attacker_unit_id: int | None, target_x: int, target_y: int
-) -> str:
-    """GameCore context: the attacker's HP and position, and every foreign
-    unit and defensible district on the target tile with its HP.
-
-    Read before an attack and after it; the difference is the outcome. InGame
-    must not be used for either read: it shows a combat's result a moment
-    late. ``attacker_unit_id`` is None when the attacker is not a unit (a
-    city or district strike).
-
-    The reply, for :func:`parse_attack_outcome`, is described in
-    ``attack_outcome_query.lua``. (Civilian-capture verification lives in
-    build_capture_outcome_query instead — ownership, not damage.)
-    """
-    return (
-        load_lua_template("attack_outcome_query.lua")
-        .replace("__LUA_OCCUPANCY_CLASS__", _LUA_OCCUPANCY_CLASS)
-        .replace(
-            "__ATTACKER_UNIT_ID__",
-            "nil" if attacker_unit_id is None else str(int(attacker_unit_id)),
-        )
-        .replace("__TARGET_X__", str(target_x))
-        .replace("__TARGET_Y__", str(target_y))
-        .replace("__MCP_SENTINEL_TAG__", SENTINEL)
-    )
-
-
-def build_capture_outcome_query(target_x: int, target_y: int) -> str:
-    """GameCore context: list local-player units on a tile (capture check).
-
-    A civilian capture lands no damage, so it is verified by ownership: the
-    captured unit joins the local player and shows up here together with the
-    capturing unit. Emits one ``OURS|TYPE`` line per local-player unit at
-    the tile.
-
-    The Lua lives in ``capture_outcome_query.lua`` (loaded via
-    ``load_lua_template``) and reads the units straight from the tile.
-    """
-    return (
-        load_lua_template("capture_outcome_query.lua")
-        .replace("__TARGET_X__", str(target_x))
-        .replace("__TARGET_Y__", str(target_y))
-        .replace("__MCP_SENTINEL_TAG__", SENTINEL)
-    )
-
-
-def build_pending_attack_cancel(unit_id: int, target_x: int, target_y: int) -> str:
-    """InGame context: cancel an attack order the unit could not carry out.
-
-    Reports the order with the facts that explain it, and requests the
-    cancel. Send it again to verify: the order is then gone. See
-    ``pending_attack.lua``.
-    """
-    return (
-        load_lua_template("pending_attack.lua")
-        .replace("__UNIT_ID__", str(int(unit_id)))
-        .replace("__TARGET_X__", str(int(target_x)))
-        .replace("__TARGET_Y__", str(int(target_y)))
-        .replace("__MCP_SENTINEL_TAG__", SENTINEL)
-    )
-
-
-def parse_pending_attack(lines: list[str]) -> PendingAttack | None:
-    """Parse the PENDING| line of build_pending_attack_cancel.
-
-    None when no order to the target tile is queued. Raises ValueError when
-    the reply does not say, so that this is never taken for "no order".
-    """
-    for line in lines:
-        if line == "PENDING|none":
-            return None
-        if line.startswith("PENDING|"):
-            _, pos, moves, max_moves, cost, river = line.split("|")
-            x, y = pos.split(",")
-            return PendingAttack(
-                x=int(x),
-                y=int(y),
-                moves=float(moves),
-                max_moves=float(max_moves),
-                terrain_cost=int(float(cost)),
-                river_crossing=river == "1",
-            )
-    raise ValueError(f"no PENDING line in reply {lines!r}")
-
-
-def parse_attack_outcome(lines: list[str]) -> AttackOutcome:
-    """Parse the reply of build_attack_outcome_query.
-
-    Raises ValueError when the query failed or its reply is incomplete, so
-    that this is never taken for an empty tile.
-    """
-    outcome: AttackOutcome | None = None
-    targets: list[CombatTarget] = []
-    for line in lines:
-        if line.startswith("ERR:"):
-            raise ValueError(line[4:])
-        if line == "ATTACKER|none":
-            outcome = AttackOutcome()
-        elif line.startswith("ATTACKER|"):
-            outcome = AttackOutcome(*(_int(v) for v in line.split("|")[1:]))
-        elif line.startswith("TARGET|"):
-            _, target_class, type_name, *numbers, mine = line.split("|")
-            targets.append(
-                CombatTarget(
-                    target_class,
-                    type_name,
-                    *(_int(v) for v in numbers),
-                    mine=mine == "1",
-                )
-            )
-        elif line != SENTINEL:
-            log.warning("parse_attack_outcome: ignoring unexpected line: %s", line)
-    if outcome is None:
-        raise ValueError(f"no ATTACKER line in reply {lines!r}")
-    outcome.targets = targets
-    return outcome
-
-
-def parse_capture_outcome(lines: list[str]) -> list[str]:
-    """Parse OURS| lines from build_capture_outcome_query.
-
-    Local-player unit types standing on the tile; a civilian capture is
-    verified when the captured unit's type appears among them.
-    """
-    return [line[5:] for line in lines if line.startswith("OURS|")]
 
 
 def build_skip_unit(unit_id: int) -> str:
@@ -443,15 +281,15 @@ print("{SENTINEL}")
 
 
 def build_skip_remaining_units() -> str:
-    """InGame context: give every unit that needs orders one.
+    """The skip_remaining_units command, for
+    :func:`civ_mcp.command_runner.run_command`: give every unit that needs
+    orders one.
 
     Only units the engine reports ready to move are touched, so queued
     moves and standing orders are kept; combat units heal or fortify, the
     rest skip their turn. See ``skip_remaining_units.lua``.
     """
-    return load_lua_template("skip_remaining_units.lua").replace(
-        "__MCP_SENTINEL_TAG__", SENTINEL
-    )
+    return load_lua_template("skip_remaining_units.lua")
 
 
 def build_ready_units_query() -> str:

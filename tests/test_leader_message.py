@@ -16,10 +16,11 @@ from civ_mcp.handoff import HandoffConfig
 from civ_mcp.lua import leader_message as leader_lua
 from civ_mcp.lua._helpers import FreeText
 from civ_mcp.message_mailbox import Message, MessageMailbox
+from helpers import make_game
 
 
 def _to_human(mb, text, from_player=1, human=0):
-    """Post a message the way _send_message does for a human target."""
+    """Post a message the way send_message does for a human target."""
     mb.post(Message(
         from_player=from_player, to_player=human, text=text,
         direction="out", notified=False, presented=False,
@@ -255,21 +256,15 @@ class TestParseChatClick:
 
 
 # ---------------------------------------------------------------------------
-# Server: send_message
+# The send_message command
 # ---------------------------------------------------------------------------
 
 
 class TestSendMessageToHuman:
     def _send(self, mb, params, conn=None):
-        from types import SimpleNamespace
-
-        app = SimpleNamespace(
-            message_mailbox=mb,
-            handoff_config=_cfg(),
-            game=SimpleNamespace(conn=conn or _Conn()),
-        )
-        seat = SimpleNamespace(player_id=1)
-        return asyncio.run(server._send_message(app, seat, params))
+        gs = make_game(conn or _Conn(), agent_ids=(1, 2))
+        gs.shared.messages = mb
+        return asyncio.run(gs.send_message(**params))
 
     def test_message_to_human_waits_for_the_leader_screen(self):
         mb = MessageMailbox()

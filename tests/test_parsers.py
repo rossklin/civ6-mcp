@@ -4,14 +4,8 @@ Each parser takes list[str] (pipe-delimited lines from Lua print()) and returns
 typed dataclasses. These tests verify the parsing logic with realistic fixtures.
 """
 
-import pytest
-
 from civ_mcp.lua.overview import build_overview_query, parse_gameover_response
-from civ_mcp.lua.units import (
-    parse_attack_outcome,
-    parse_capture_outcome,
-    parse_units_response,
-)
+from civ_mcp.lua.units import parse_units_response
 from civ_mcp.lua.notifications import parse_end_turn_blocking
 from civ_mcp.narrate import narrate_units
 
@@ -273,78 +267,6 @@ class TestParseUnits:
         text = _format_attack_target(t)
         assert "[KILL]" not in text
         assert "DISTRICT_CITY_CENTER at (13,14) HP:20/200" in text
-
-
-# ---------------------------------------------------------------------------
-# parse_attack_outcome
-# ---------------------------------------------------------------------------
-
-
-class TestParseAttackOutcome:
-    def test_attacker_and_empty_tile(self):
-        outcome = parse_attack_outcome(["ATTACKER|88|100|7|6|1", "---END---"])
-        assert (outcome.attacker_hp, outcome.attacker_max) == (88, 100)
-        assert (outcome.attacker_x, outcome.attacker_y) == (7, 6)
-        assert outcome.attacker_dist == 1
-        assert outcome.targets == []
-        assert outcome.target("MILITARY") is None
-
-    def test_no_attacker(self):
-        # A city strike, or an attacker that died
-        assert parse_attack_outcome(["ATTACKER|none"]).attacker_hp == -1
-
-    def test_targets_by_class(self):
-        outcome = parse_attack_outcome(
-            [
-                "ATTACKER|80|100|7|6|1",
-                "TARGET|DISTRICT|DISTRICT_CITY_CENTER|0|-1|170|200|0|100|0",
-                "TARGET|CIVILIAN|UNIT_SETTLER|0|6|100|100|0|0|0",
-                "TARGET|MILITARY|UNIT_WARRIOR|0|2293773|31|100|0|0|0",
-            ]
-        )
-        warrior = outcome.target("MILITARY")
-        assert warrior is not None
-        assert (warrior.type, warrior.hp, warrior.hp_max) == ("UNIT_WARRIOR", 31, 100)
-        city = outcome.target("DISTRICT")
-        assert city is not None
-        assert (city.hp, city.hp_max, city.wall_hp, city.wall_max) == (170, 200, 0, 100)
-        assert outcome.foreign_keys() == ["0:-1", "0:6", "0:2293773"]
-
-    def test_captured_city(self):
-        # The target district's city now belongs to the local player: it is
-        # no longer something to attack
-        outcome = parse_attack_outcome(
-            [
-                "ATTACKER|100|100|7|7|0",
-                "TARGET|DISTRICT|DISTRICT_CITY_CENTER|1|-1|100|200|0|0|1",
-            ]
-        )
-        city = outcome.target("DISTRICT")
-        assert city is not None and city.mine is True
-        assert outcome.foreign_keys() == []
-
-    @pytest.mark.parametrize(
-        "lines",
-        [
-            ["some other line"],
-            ["ATTACKER|80|100|7|6|1", "ERR:DISTRICT_LOOKUP|boom"],
-        ],
-    )
-    def test_failed_query_is_not_an_empty_tile(self, lines):
-        with pytest.raises(ValueError):
-            parse_attack_outcome(lines)
-
-
-class TestParseCaptureOutcome:
-    def test_ours_lines_collected(self):
-        # OURS| lists local-player units on the target tile — the ownership
-        # evidence that verifies a civilian capture (no damage lands).
-        assert parse_capture_outcome(
-            ["OURS|UNIT_WARRIOR", "OURS|UNIT_SETTLER", "---END---"]
-        ) == ["UNIT_WARRIOR", "UNIT_SETTLER"]
-
-    def test_no_ours_lines_empty(self):
-        assert parse_capture_outcome(["---END---"]) == []
 
 
 # ---------------------------------------------------------------------------

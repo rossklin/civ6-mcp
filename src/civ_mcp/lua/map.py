@@ -5,13 +5,10 @@ from __future__ import annotations
 from civ_mcp.lua._helpers import (
     _LUA_RES_VISIBLE,
     SENTINEL,
-    _bail,
-    _bail_lua,
     _int,
-    _lua_get_city,
-    _lua_get_unit,
     drop_trace_lines,
     load_lua_template,
+    lua_command_common,
     lua_game_text,
 )
 from civ_mcp.lua.models import (
@@ -144,70 +141,14 @@ def parse_strategic_map_response(lines: list[str]) -> StrategicMapData:
 
 
 def build_found_city(unit_id: int) -> str:
-    return f"""
-{_lua_get_unit(unit_id)}
-if not UnitManager.CanStartOperation(unit, UnitOperationTypes.FOUND_CITY, nil, true) then
-    {_bail("ERR:CANNOT_FOUND|Unit cannot found cities (not a settler or no moves)")}
-end
-local x, y = unit:GetX(), unit:GetY()
-local plot = Map.GetPlot(x, y)
-if plot:IsWater() then {_bail("ERR:CANNOT_FOUND|Cannot found city on water")} end
-if plot:IsMountain() then {_bail("ERR:CANNOT_FOUND|Cannot found city on mountain")} end
-for i = 0, 62 do
-    if Players[i] and Players[i]:IsAlive() then
-        local cities = Players[i]:GetCities()
-        if cities then
-            for _, c in cities:Members() do
-                local dist = Map.GetPlotDistance(x, y, c:GetX(), c:GetY())
-                if dist <= 3 then
-                    {_bail_lua('"ERR:CANNOT_FOUND|Too close to " .. Locale.Lookup(c:GetName()) .. " (settler at " .. x .. "," .. y .. ", distance " .. dist .. ", need > 3)"')}
-                end
-            end
-        end
-    end
-end
-local params = {{}}
-params[UnitOperationTypes.PARAM_X] = x
-params[UnitOperationTypes.PARAM_Y] = y
-pcall(function() LuaEvents.DiplomacyActionView_ShowIngameUI() end)
-UnitManager.RequestOperation(unit, UnitOperationTypes.FOUND_CITY, params)
-print("OK:FOUNDED|" .. x .. "," .. y)
-print("{SENTINEL}")
-"""
-
-
-def build_verify_city_at(x: int, y: int) -> str:
-    """Check if a city exists at the given coordinates; emit its ID if so.
-
-    The Lua lives in ``verify_city_at.lua`` (loaded via
-    ``load_lua_template``) and reads the city straight from the tile with
-    ``CityManager.GetCityAt``; only the local player's city counts. City IDs
-    can be 0 (e.g. the capital), so the parser distinguishes "found" from
-    "not found" by line prefix rather than by the ID value.
-    """
+    """The found_city command, for :func:`civ_mcp.command_runner.run_command`
+    (``found_city.lua``). Its result ends with ``|city_id:N``."""
     return (
-        load_lua_template("verify_city_at.lua")
-        .replace("__X__", str(x))
-        .replace("__Y__", str(y))
-        .replace("__MCP_SENTINEL_TAG__", SENTINEL)
+        load_lua_template("found_city.lua")
+        .replace("__LUA_COMMAND_COMMON__", lua_command_common())
+        .replace("__UNIT_ID__", str(int(unit_id)))
     )
 
-
-def parse_verify_city_at(lines: list[str]) -> int | None:
-    """Return the city ID at the coordinates, or *None* if no city found.
-
-    City IDs can be 0, so callers must check ``is None`` rather than
-    truthiness.
-    """
-    for line in lines:
-        if line.startswith("OK:CITY_EXISTS|"):
-            try:
-                return int(line.split("|", 1)[1])
-            except (ValueError, IndexError):
-                return None
-        if "NO_CITY" in line:
-            return None
-    return None
 
 def build_empire_resources_query() -> str:
     """Scan owned tiles for resources, stockpile counts, and nearby unclaimed.
@@ -274,23 +215,17 @@ print("{SENTINEL}")
 
 
 def build_purchase_tile(city_id: int, x: int, y: int) -> str:
-    """Buy a tile for a city with gold (InGame context)."""
-    return f"""
-{_lua_get_city(city_id)}
-local cost = pCity:GetGold():GetPlotPurchaseCost({x}, {y})
-if cost <= 0 then {_bail(f"ERR:NOT_PURCHASABLE|Tile ({x},{y}) is not purchasable by this city")} end
-local balance = Players[me]:GetTreasury():GetGoldBalance()
-if balance < cost then
-    {_bail_lua('"ERR:INSUFFICIENT_GOLD|Need " .. cost .. " gold, have " .. math.floor(balance)')}
-end
-local tParams = {{}}
-tParams[CityCommandTypes.PARAM_PLOT_PURCHASE] = 1
-tParams[CityCommandTypes.PARAM_X] = {x}
-tParams[CityCommandTypes.PARAM_Y] = {y}
-CityManager.RequestCommand(pCity, CityCommandTypes.PURCHASE, tParams)
-print("OK:TILE_PURCHASED|({x},{y})|cost:" .. cost)
-print("{SENTINEL}")
-"""
+    """The purchase_tile command, for
+    :func:`civ_mcp.command_runner.run_command`: buy a tile for a city with
+    gold (``purchase_tile.lua``)."""
+    return (
+        load_lua_template("purchase_tile.lua")
+        .replace("__LUA_COMMAND_COMMON__", lua_command_common())
+        .replace("__CITY_ID__", str(int(city_id)))
+        .replace("__X__", str(int(x)))
+        .replace("__Y__", str(int(y)))
+    )
+
 
 def build_stockpile_query() -> str:
     """Lightweight strategic resource stockpile query (InGame context).

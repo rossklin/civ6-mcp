@@ -24,10 +24,16 @@ def build_command_echo_install() -> str:
     )
 
 
+def build_no_command() -> str:
+    """A command that orders nothing, to wait for what was ordered before."""
+    return load_lua_template("command_none.lua")
+
+
 def build_command_start(command_lua: str) -> str:
     """InGame context: run the command's ``start()`` and send its marker."""
     return (
         load_lua_template("command_start.lua")
+        .replace("__LUA_SEND_MARKER__", load_lua_template("command_send_marker.lua"))
         .replace("__MCP_SENTINEL_TAG__", SENTINEL)
         .replace("__LUA_COMMAND__", command_lua)
     )
@@ -37,6 +43,7 @@ def build_command_report(seq: int) -> str:
     """InGame context: run ``report()`` if the echo of marker *seq* is there."""
     return (
         load_lua_template("command_report.lua")
+        .replace("__LUA_SEND_MARKER__", load_lua_template("command_send_marker.lua"))
         .replace("__SEQ__", str(int(seq)))
         .replace("__MCP_SENTINEL_TAG__", SENTINEL)
     )

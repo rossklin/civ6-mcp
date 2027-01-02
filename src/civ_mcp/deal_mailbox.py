@@ -55,8 +55,8 @@ class SerializedDealItem:
 
     @classmethod
     def from_params(cls, item: dict, from_player_id: int) -> SerializedDealItem:
-        """The item for one deal-item dict the server built from an agent's
-        flat params (``server._parse_trade_params``)."""
+        """The item for one deal-item dict made from an agent's flat params
+        (``deals.resolve_terms``)."""
         return cls(
             item_type=item["type"],
             from_player_id=from_player_id,
@@ -103,9 +103,9 @@ class PendingProposal:
 class DealMailbox:
     """Pending proposals keyed by ``(from_player, to_player)``.
 
-    Lives on the shared :class:`AppContext` alongside :class:`SeatRegistry` —
-    not on a per-seat ``GameState``, because proposals span seats (an agent
-    proposes to the human, the human answers on their own turn).
+    Every seat uses the same one (:class:`~civ_mcp.shared_state.SharedState`),
+    because proposals span seats (an agent proposes to the human, the human
+    answers on their own turn).
     """
 
     def __init__(self) -> None:

@@ -122,7 +122,7 @@ Because of this the Units section never listed a theological combat target, and 
 
 Which call to use:
 
-- All layers when religious units matter: the attack listing in `units.lua`, `attack_unit.lua`, `attack_outcome_query.lua` and the floater labels in `effect_log.lua`. A trader then appears as a `FORMATION_CLASS_CIVILIAN` unit, so the capture logic skips rows with `MakeTradeRoute`.
+- All layers when religious units matter: the attack listing in `units.lua`, `attack_unit.lua` and the floater labels in `effect_log.lua`. A trader then appears as a `FORMATION_CLASS_CIVILIAN` unit, so the capture logic skips rows with `MakeTradeRoute`.
 - `Map.GetUnitsAt` where only the military defender or a capturable civilian matters: city ranged attacks, garrisons, the capture check.
 
 `build_move_unit.lua` scans all layers too. It skips traders, and it refuses a religious mover whose destination holds a foreign religious unit (`ERR:RELIGIOUS_UNIT_ON_TILE`), because the move would become theological combat.
@@ -139,7 +139,7 @@ Three rules came with it on 2026-12-09. They were read from the game's files and
 
 The Units and Foreign Units sections show `bombard:N` in place of `RS:N` for a unit whose bombard strength is the higher one. For our own units that is the live value from the profile; for foreign units it is the `Bombard` column of `GameInfo.Units`, like their other strengths.
 
-`attack_outcome_query.lua` runs in GameCore, where `IsUnitVisible` does not exist, and keeps its own tile scan.
+What an attack did is also read there, for `attack_unit` and `city_attack` alike: `attackTargetBefore` notes the HP of the engaged target before the order, and `attackTargetOutcome` compares it afterwards.
 
 ### Melee attacks across land and sea
 
@@ -189,11 +189,9 @@ Verified at T126 on 2026-12-24 (Rome at war with Cree), with one Legion at (7,6)
 - **The engine has no call for what entering a tile costs a unit.** The function lists of `UnitManager`, `Map`, unit and plot were searched in both contexts. `plot:GetMovementCost()` is the terrain alone; `plot:IsRiverCrossingToPlot(other)` tells about a river. `GetMoveToPathEx` gives turns and river `obstacles`, no costs.
 - **A unit with full moves can enter any adjacent tile.** `GetMoveToPathEx` gave turn 1 for a Warrior with 2/2 moves and a tile of cost 3. So terrain cost against moves is not a valid test by itself.
 
-`attack_unit` therefore predicts nothing. When an attack that moves onto an adjacent tile had no effect, `pending_attack.lua` looks for the queued order, cancels it and reports the moves left; the terrain cost and a river are named only where they explain the failure. The UI's predictions were right in this zone of control case, but it is only one case. An order that stopped a unit two or more tiles away is still left queued, and the message says so.
+`attack_unit` therefore predicts nothing. When an attack that moves onto an adjacent tile had no effect, its `report()` looks for the queued order, cancels it as a follow-up order and reports the moves left; the terrain cost and a river are named only where they explain the failure. The UI's predictions were right in this zone of control case, but it is only one case. An order that stopped a unit two or more tiles away is still left queued, and the message says so.
 
-Live-verified the same day on the same turn, through `execute_commands` after a server restart: the attack on (7,7) answered "not enough movement ... with 1 of 2 movement points left ... The tile's terrain costs 2. The order was cancelled", and the attack on (8,6) by the same Legion, next in the same batch, landed. Not yet seen: a river crossing, a capture, a displacement, theological combat, a charge that runs out of movement next to its target, and an order still queued at full movement.
-
-Until 2026-12-25 a refused attack that followed another one on the same target in the same batch could be reported as landed, and its order then stayed queued, because the HP before the attack was read in InGame. See "Combat HP" under "Which context has fresh state".
+Live-verified the same day on the same turn, through `execute_commands` after a server restart: the attack on (7,7) answered "not enough movement ... with 1 of 2 movement points left ... The tile's terrain costs 2. The order was cancelled", and the attack on (8,6) by the same Legion, next in the same batch, landed. Not yet seen: a river crossing, a capture, a displacement, theological combat, a charge that runs out of movement next to its target, and an order still queued at full movement. This was before the command runner (2027-01-02); the cancel as a follow-up order has not been seen live.
 
 ### Civilians that retreat instead of being captured
 
@@ -204,7 +202,7 @@ Live-verified at T125 on 2026-12-12 (Maya at war with Cree): a Hul'che in Coba l
 - `GameInfo.Units` has a `CanRetreatWhenCaptured` column. It is true for every great person and the Archaeologist in `Units.xml`, and for some DLC units. All of them are `FORMATION_CLASS_CIVILIAN`.
 - When a hostile unit moves onto such a unit it is not captured. It is moved to the nearest city of its owner, and the mover takes the tile.
 - The attack rules record the flag as `retreats` on the civilian record. The Units section lists such a target as `kind:displace` (`CAN DISPLACE`), and as `~displaces:` in place of `~captures:` when a defender escorts it.
-- `attack_unit` answers `OK:DISPLACE` and verifies by position: our unit must stand on the target tile in GameCore. The ownership check of a capture would never succeed.
+- `attack_unit` answers `DISPLACE` and verifies by position: our unit must stand on the target tile afterwards. The ownership check of a capture would never succeed.
 - `move_unit` answers `OK:DISPLACE_MOVE` when the only foreign unit on the destination is such a civilian. Like `CAPTURE_MOVE`, the tag does not test for war.
 
 ### Combat estimate for a chosen tile
@@ -244,11 +242,11 @@ Live-verified at T53 on 2026-12-10 (Sumeria at war with Russia), through `get_fu
 - **Listing.** Shuruppak (walls) listed a fortified Russian Scout at distance 2: `est ~48 dmg (ranged), strength 28 vs 16`, with the modifier texts of both sides. The section's strength (25, `GetAttackStrength`) is the base value; the 28 in the fight includes the difficulty bonus. Cities without walls or without a target were left out, and no trace line appeared.
 - **Strike.** The command fired: popup "Shuruppak bombarded an enemy Scout! (40 damage)" and a `-40` floater, against the estimate of 48.
 - **Refusals.** `NO_WALLS` (Lagash), `NO_TARGETS` (Uruk, 11 tiles away, and Shuruppak when ordered a second time), `NOT_MILITARY` (a Russian Apostle) and `NO_STRIKE_DISTRICT` (a Holy Site tile given as `district_x`/`district_y`).
-- **InGame HP is late after a strike too.** The InGame follow-up read `city_attack` used then (`attack_followup_query.lua`, since removed) still gave the Scout 100/100 right after the strike, see the "Combat HP" section below. `city_attack` now polls `attack_outcome_query.lua` in GameCore, as `attack_unit` does, with no attacker unit (`build_attack_outcome_query(None, ...)`).
+- **InGame HP is late after a strike too.** The InGame follow-up read `city_attack` used then (`attack_followup_query.lua`, since removed) still gave the Scout 100/100 right after the strike, see the "Combat HP" section below.
 
-Live-verified at T54 to T57 on the same day, after `city_attack` was moved to the GameCore outcome read:
+Live-verified at T54 to T57 on the same day, when `city_attack` read the outcome in GameCore (since 2027-01-02 it reads InGame after the echo, which is not yet seen live):
 
-- **The GameCore read gives the real HP.** `enemy HP: 70 -> 18/100` for a strike the game reported as 52 damage, and the same agreement for five more strikes (estimates 16 to 60, damage 17 to 52).
+- **The reported HP is the real one.** `enemy HP: 70 -> 18/100` for a strike the game reported as 52 damage, and the same agreement for five more strikes (estimates 16 to 60, damage 17 to 52).
 - **A kill.** A strike estimated at 74 on a Scout with 18 HP reported `enemy HP: 18 -> KILLED`. The game's popup for a kill reads "(0 damage)"; the floater has the real `-18`.
 - **An encampment.** It has no strike until its city has walls: with the district built and no walls, `GetMaxDamage(DISTRICT_OUTER)` was 0 and the command answered `NO_WALLS`. One turn after Sippar finished Ancient Walls the encampment was listed (`Sippar DISTRICT_ENCAMPMENT at (3,3), ranged strength 25`, two barbarian targets) and fired through `district_x`/`district_y` with the district object as the command target: 31 damage against an estimate of 27. The game's popup names the city, not the district ("Sippar bombarded ...").
 - **City centre and encampment fire separately**, one strike each per turn. A second order for the encampment, and one for the city centre at a target 3 tiles away, both answered `NO_TARGETS`.
@@ -277,7 +275,7 @@ Verified at T53 on 2026-12-04 (our Apostle against a Russian Apostle, at peace).
 - `unit:GetReligiousStrength()` (InGame) is the strength the unit panel shows: 110 for an Apostle, 0 for a Warrior.
 - The game raised the usual attack popup and a damage floater on both tiles.
 - Four attacks over T53 to T56 dealt 28, 34, 31 and 7 (the kill) and cost our Apostle 31, 23, 28 and 17. The Units section estimates were close each time (33 dealt and 27 taken before the second attack, which gave 34 and 23).
-- **A kill** (T56): the popup read "Your Apostle (17 damage) destroyed an enemy Apostle!". Our Apostle survived on 1 HP and advanced onto the defender's tile with 0 moves, as a melee winner does. `attack_outcome_query.lua` reported `enemy:KILLED`.
+- **A kill** (T56): the popup read "Your Apostle (17 damage) destroyed an enemy Apostle!". Our Apostle survived on 1 HP and advanced onto the defender's tile with 0 moves, as a melee winner does. `attack_unit` reported the kill.
 - **The kill changes religious pressure in nearby cities.** Floaters `-250 Eastern Orthodoxy` and `+250 Zoroastrianism` appeared on the city centre tiles of Tula, Lagash, Shuruppak and Ur. The same kill raised a "Civic Boost" notification for Reformed Church. All of it arrived in the feedback of the `attack_unit` command.
 - The feedback labelled those pressure floaters with whatever unit stands on the city tile (`-250 Eastern Orthodoxy at (8,8) [your Warrior]`), although they belong to the city. Since 2026-12-23 the city is listed as well, see "Whose number a floater shows" under "Game feedback".
 - `move_unit` always carries the `ATTACK` modifier, so moving a religious unit onto a foreign religious unit's tile would start the same fight. `build_move_unit.lua` refuses that move and points to `attack_unit` (seen live at T54).
@@ -322,8 +320,8 @@ Verified at T32 on 2026-12-07 (Zulu), by giving each order through `unit_action`
 - **There is no automation flag.** `u:IsAutomated()` (InGame only) stayed false for the auto-exploring Scout, and `UNITCOMMAND_STOP_AUTOMATION` was not startable on it, neither loose nor strict. `CANCEL` is what ends auto-explore.
 - **`GetFortifyTurns()` is not a standing order.** It counts turns without moving (2 after two idle turns) and stays above 0 after `WAKE`, so a woken unit with no order still has it. It was 0 right after the auto-exploring Scout moved. The game draws the fortified flag from it (`UnitFlagManager.lua`, `UpdateFlagType`).
 - **The auto-exploring Scout moved at once** when the order was given (moves 3 to 0), and on later turns it shows full moves until the end of the turn.
-- **`unit_action` reports that move.** For the actions in `_UNIT_MOVING_ACTIONS` (`game_state.py`) it reads the position every 0.25 s until two reads agree and appends `from`/`now_at`, as `move_unit` does. The revealed tiles are reported by the world watch for the whole batch since 2026-12-09; the verification below was made when `unit_action` listed them itself. Verified at T85 on 2026-12-08 (Maya) through `execute_commands`: a Hul'che went (24,19) to (25,18) with nothing new revealed, and a Warrior went (10,19) to (9,20) with 5 tiles listed. A GameCore read afterwards gave the same positions with 0 moves left, and the revealed-plot count was unchanged (233) and 5 higher (238). Both moved a single tile, so a multi-tile explore, and with it the wait for the move to settle, is not yet seen live. The moves on later turns are not reported.
-- **`move_unit` reports the movement points left.** The position query (`build_unit_position_query`) reads `u:GetMovesRemaining()` in GameCore in the same read as the position and `move_unit` appends it as `moves_left:N`. Verified at T116 on 2026-12-13 (Rome) through `execute_commands`: a Warrior blocked by water kept `moves_left:2`, a Builder and a Settler that each moved one flat tile had `moves_left:1`, and a Warrior that stopped mid path after two flat tiles had `moves_left:0`. `get_full_game_state` afterwards showed the same values (1/2, 1/2, 0/2), so the GameCore value is settled when the position is. A fraction of a point left (a road of a later era, for example) is not yet seen live.
+- **`unit_action` reports that move**, and any other action that moves the unit, with `from`/`now_at`. Since 2027-01-02 it reads the position once, after the echo; the verification below is from when it polled. The revealed tiles are reported by the world watch for the whole batch since 2026-12-09; the verification below was made when `unit_action` listed them itself. Verified at T85 on 2026-12-08 (Maya) through `execute_commands`: a Hul'che went (24,19) to (25,18) with nothing new revealed, and a Warrior went (10,19) to (9,20) with 5 tiles listed. A GameCore read afterwards gave the same positions with 0 moves left, and the revealed-plot count was unchanged (233) and 5 higher (238). Both moved a single tile, so a multi-tile explore, and with it the wait for the move to settle, is not yet seen live. The moves on later turns are not reported.
+- **`move_unit` reports the movement points left** as `moves_left:N`. Verified, when they were still read in GameCore, at T116 on 2026-12-13 (Rome) through `execute_commands`: a Warrior blocked by water kept `moves_left:2`, a Builder and a Settler that each moved one flat tile had `moves_left:1`, and a Warrior that stopped mid path after two flat tiles had `moves_left:0`. `get_full_game_state` afterwards showed the same values (1/2, 1/2, 0/2). A fraction of a point left (a road of a later era, for example) is not yet seen live.
 - **A unit that can fortify has no sleep order.** `UNITOPERATION_SLEEP` was not startable on Warriors, the Archer or Scouts; it is the civilian counterpart. `ACTIVITY_SLEEP` and `ACTIVITY_HEAL` were not seen.
 - **`skip_remaining_units` leaves these orders behind.** After it ran on T31 the Warriors and the Archer were in `ACTIVITY_SENTRY` and the Scouts in `ACTIVITY_OPERATION`.
 - **`unit:IsReadyToMove()` (InGame) is false for a unit with a queued move or a standing order.** Verified at T85 on 2026-12-20 (Maya) through `skip_remaining_units`, which since then acts only on units that are ready to move. Three units with a queued move and full moves (a Settler, a Builder and a Warrior), a Trader on its route and an auto-exploring Warrior were not touched: they kept `[MOVING TO]`, `[ON ROUTE]` and `[AUTO-EXPLORING]`. A damaged Hul'che got `UNITOPERATION_HEAL` and a Settler with 1 move left and no queue got `UNITOPERATION_SKIP_TURN`. Afterwards `NOTIFICATION_COMMAND_UNITS` was gone, and an unforced `end_turn()` listed no units blocker, although units with queued moves still had all their moves.
@@ -344,7 +342,7 @@ The Foreign Units section (`foreign_units.lua`), the map lines (`tile_describe.l
 
 ### Player and city operations land asynchronously
 
-The effects of `UI.RequestPlayerOperation` and `CityManager.RequestOperation` are not visible in the same script round-trip. Verifying there gives false negatives. Verify on the following round-trips. For a unit move and a production change the delay was measured, see "An order from InGame reaches GameCore after the script" under "Which context has fresh state".
+The effects of `UI.RequestPlayerOperation` and `CityManager.RequestOperation` are not visible in the same script round-trip. Verifying there gives false negatives. Commands therefore go through the command runner, which waits for the marker's echo; see "An order from InGame reaches GameCore after the script" and the section after it under "Which context has fresh state".
 
 A unit created by such a request (a recruited Great Person, a purchased unit, a unit whose production a harvest or feature removal completes) is therefore found by comparing our unit ids before the request with the ids on later round-trips. Since 2026-12-09 the world watch does this for the whole command batch (next section), not the command. Live-verified at T86 on 2026-12-06, with the per-command check that preceded it, for a gold purchase (Scout, appears with 0 moves) and for a forest chop (`UNITOPERATION_REMOVE_FEATURE`) that completed a Scout in the same turn: the unit appears at once, with full moves, not at the next turn start. The Great Person and `UNITOPERATION_HARVEST_RESOURCE` paths are not yet live-verified.
 
@@ -487,9 +485,19 @@ Each row is a single run on the seat's own turn. More kinds of request were meas
 
 Probed on 2027-01-02 at T122 (Maya P1, at war with the human's Cree) through `run_lua`, with the per-frame recorder described above.
 
-Used by `command_runner.run_command`: a command is a Lua file with `start()` and `report(before)` (`lua/command_start.lua` explains them), and the runner sends the order with a marker, waits for the echo and then runs the report in InGame. `handoff.install_command_sync` installs the two listeners. When the echo is late the runner closes popups and diplomacy sessions once; if that does not help, the batch stops. Only `move_unit` goes through it so far. The other commands do not wait, so a move right after one of them can still see old state.
+Used by `command_runner.run_command`: a command is a Lua file with `start()` and `report(before)` (`lua/command_start.lua` explains them), and the runner sends the order with a marker, waits for the echo and then runs the report in InGame. A report can send a follow-up order instead, which gets its own marker and report (`attack_unit` cancels an attack that stays queued). `handoff.install_command_sync` installs the two listeners. When the echo is late the runner closes popups and diplomacy sessions once; if that does not help, the batch stops.
 
-Live-verified on the same save at T122, through `execute_commands`:
+Every command of `execute_commands` waits this way. Those that wait for another player's answer, and `skip_unit`, keep their own flow, and the executor sends a marker of its own after them (`@command(sync_after=True)`, see `commands.py`). `settle_ui` uses the same echo.
+
+**Only `move_unit` has been tried live.** The other commands were converted on 2027-01-02 and have only run against a simulated game. Open questions for the live test:
+
+- The echo after founding a city, envoys, governors, a government change, trade routes, religion, great people and great works.
+- Whether it covers a change made directly in GameCore (`skip_unit` uses `FinishMoves`).
+- Whether the leader screen of a war declaration, a denouncement or a deal is closed by its command (`diplo_session.py`). The command waits at most 2 s for the screen to come up, closes it and returns. Until 2027-01-02 this ran in the background, 2 s after the command and 8 s after a war declaration. If a screen comes up later than that, it stays open.
+- Whether `resolve_city_capture` works in the same batch as the attack. The agents are still told that it does not.
+- Whether the game feedback is complete when the echo arrives. Then the wait at the end of a batch (`_FEEDBACK_SETTLE_SECONDS`) can go.
+
+Live-verified on the same save at T122 with `move_unit`, through `execute_commands`:
 
 - **Units in line.** Three units that each moved onto the tile the one before had just left, and a swap, in one batch. Each took 0.2 to 0.33 s from the order to the echo, and the batch of four moves 1.9 s.
 - **An open wonder popup.** The runner closed it, reported the move and went on with the batch.
@@ -517,15 +525,13 @@ Not yet seen: a move that captures or displaces a civilian, a unit that dies on 
 - **Auto-explore moves the unit in one step.** Two tiles were covered between two frames in GameCore.
 - **A melee attack across a river was queued, not carried out**, by a Warrior showing 2/2 moves (`GetMoveToPathEx` gave turn 2). The queued order was there once the marker was reached. The unit had been placed with `PlaceUnit` and `ChangeMovesRemaining`, so this may not hold for a unit that has not moved.
 
-Not tested: founding a city, envoys (no city-states in this game), governors, a government change, trade routes, religion, diplomacy and deals.
-
 ### Research and civic requests need the hash and an insert mode
 
-Verified in the same session. `PlayerOperations.RESEARCH` and `PROGRESS_CIVIC` did nothing with the row index in `PARAM_TECH_TYPE` / `PARAM_CIVIC_TYPE`, which is what `tech.py` sends. With the type's hash and `PARAM_INSERT_MODE = PlayerOperations.VALUE_EXCLUSIVE`, as `ResearchChooser.lua` and `CivicsChooser.lua` send it, both took effect. So `set_research` and `set_civic` have only worked through their GameCore fallback.
+Verified in the same session. `PlayerOperations.RESEARCH` and `PROGRESS_CIVIC` did nothing with the row index in `PARAM_TECH_TYPE` / `PARAM_CIVIC_TYPE`. With the type's hash and `PARAM_INSERT_MODE = PlayerOperations.VALUE_EXCLUSIVE`, as `ResearchChooser.lua` and `CivicsChooser.lua` send it, both took effect. `set_research.lua` sends them this way since 2027-01-02. Before, `set_research` and `set_civic` only worked through a fallback that wrote GameCore directly, which could also set a tech whose prerequisites were missing; that is now refused with `NOT_AVAILABLE`.
 
 ### `UNLOCK_POLICIES` charges gold we do not have
 
-Verified in the same session. `PlayerOperations.UNLOCK_POLICIES` took 195 gold (`GetCostToUnlockPolicies()`) from a treasury of 11.71 and left it at -183.29. `set_policies.lua` sends it without comparing the cost with the treasury.
+Verified in the same session. `PlayerOperations.UNLOCK_POLICIES` took 195 gold (`GetCostToUnlockPolicies()`) from a treasury of 11.71 and left it at -183.29. `set_policies.lua` therefore compares the cost with the treasury first and refuses with `CANNOT_AFFORD_UNLOCK`. A game rule can make the currency faith (`GOVERNMENT_UNLOCK_WITH_FAITH`, read from `GovernmentScreen.lua`; not seen live).
 
 ### Combat HP
 
@@ -539,30 +545,23 @@ InGame shows the result of a combat a moment after GameCore. Measured at T125 on
 | about +5 s | 42 | 42 | read again by unit id and by tile |
 
 - **It does catch up in the same turn.** This section used to say that InGame keeps the old HP for the rest of the turn, however long you wait. That was wrong. The earlier cases behind it (a melee attacker at 88 HP in GameCore and 61 in InGame, a Scout at 100/100 after a city strike) were reads right after the attack, or InGame may have been held up by a popup (see "InGame is behind while a popup holds the event queue"); which one is not known.
-- **Only this one ranged attack was measured.** A melee attack or a longer animation may take longer.
-- **The next command of a batch can run inside that gap**, since `attack_unit` returns as soon as GameCore shows the damage.
+- A melee attack took 1.3 s to show in InGame (see the marker's table above).
 
-So the HP before and after an attack must both come from GameCore. `attack_unit` and `city_attack` read `attack_outcome_query.lua` once before the order and poll it afterwards, and the attack landed when the target or the attacker differs (`GameState._await_combat`). What follows from that:
+`attack_unit` and `city_attack` read the HP in InGame, before the order and again after its echo. That is safe because every command waits for its echo, so InGame is up to date when the next one starts. An attack on a unit that the attack before it killed finds no target (`NO_ENEMY`). Until 2027-01-02 commands did not wait, and both reads came from GameCore.
 
-- **No order without the state before it.** If that read fails, the command answers `COMBAT_STATE_UNREADABLE` and sends nothing.
-- **A target that is already gone is refused.** The attack Lua runs in InGame and can still see a unit that the attack before it killed. It gets the "owner:unit id" keys GameCore found on the tile, and answers `ERR:TARGET_GONE` for a target that is not among them, before any order (`targetGoneError` in `attack_rules.lua`).
-- **For a district both the walls and the city's own HP are compared.** Until 2026-12-25 only the walls were, for a district that has any, so damage behind walls at 0 would have been reported as "Combat could not resolve".
+- **The attack landed when the target or the attacker differs** from before.
+- **A dead unit can still be returned by id, at x = -9999.** That counts as killed.
+- **For a district both the walls and the city's own HP are compared**, so damage behind walls at 0 is seen too.
 
 `GetMaxDamage` and `GetDamage` with `DefenseTypes.DISTRICT_OUTER` and `DISTRICT_GARRISON` work in GameCore (read on 2026-12-25 for all 19 city centers and encampments on the map, with and without walls). This section used to say that they exist only in InGame.
 
-Live-verified at T126 on 2026-12-25 (Maya at war with the human's Cree), through `execute_commands` after a server restart:
-
-- **`city_attack`** from Coba on a Horseman reported `enemy HP: 42 -> 23/100`; the game's popup said 19 damage.
-- **Two Hul'che on that Horseman in one batch.** The first reported `enemy HP: 23 -> KILLED`. The second got `TARGET_GONE`: InGame still showed the dead Horseman when the second command ran, so the gap does reach the next command of a batch.
-- **The refused unit could still act.** The same Hul'che then fired at another Horseman, `enemy HP: 100 -> 70/100`, 30 damage in the popup. Ordered again in the same batch it got `NO_MOVES`, so InGame had its moves up to date by then.
-
-Not yet seen live: a second attack on a target that survived the first (landed, or refused for movement and cancelled), a melee attack since this change, an attack on a district (walls standing or at 0), a captured city, and `COMBAT_STATE_UNREADABLE`.
+Not yet seen live in this form: any attack. Worth trying are two attacks on one target in a batch (the first kills it, or it survives), a melee attack that is refused for movement and cancelled, an attack on a district (walls standing or at 0), and a captured city.
 
 ### Diplomacy state
 
 After a diplomatic effect registers, such as a completed friendship, a GameCore read still returned the old state: `IsDiplomaticActionValid` true and `GetDiplomaticStateIndex` -1. The InGame read and the game UI showed validity flipped to false and both state indices at 1 (verified at T85).
 
-Read diplomacy outcomes through InGame, as `_await_diplo_ai_answer` and `build_diplo_effect_check` do. Same-frame staleness still applies in InGame, so re-read in a separate round-trip after about 0.5 s.
+Read diplomacy outcomes through InGame, as `diplo_session.await_ai_answer` and `build_diplo_effect_check` do. Same-frame staleness still applies in InGame, so re-read in a separate round-trip after about 0.5 s.
 
 ### InGame is behind while a popup holds the event queue
 
@@ -583,9 +582,9 @@ Reported by an agent and reproduced on 2026-12-24 on the same save (Cree P2, T66
 - **Which popups do it.** From the game's files, the users of `ExclusivePopupManager` are the wonder, natural wonder, era, project, natural disaster and corporation popups. `DiplomacyActionView` and `AdvisorPopup` take the same hold themselves. Only the wonder popup was tested here. `BoostUnlockedPopup` was open while InGame was up to date.
 - **Readable in both contexts:** gold and faith balance, the current research and its progress, a city's population and buildings, a unit's moves. They were equal once InGame had caught up. `GetCulturalProgress` and the city's `GetFood` are missing in GameCore, `CurrentlyBuilding` in InGame.
 
-**The fix.** `ui_sync.settle_ui` closes the popups and compares those values (`lua/sync_snapshot.lua`, run in both contexts) until they agree, for at most 5 seconds. After closing a popup it always looks once more. `wait_for_turn` runs it before it answers "Your turn", `get_full_game_state` before it reads; if they still differ, the state starts with a warning and the server logs the differences. It asks GameCore first in every round and does nothing when the seat is not on turn. It does not close a diplomacy screen; `wait_for_turn` runs `end_turn.clear_diplomacy` first for that (see "The agent's own built-in AI opens a leader screen at its turn start").
+**The fix.** `ui_sync.settle_ui` closes the popups, sends a marker and waits for its echo (see "A marker that shows when an order is done in both contexts"), for at most 5 seconds. `wait_for_turn` runs it before it answers "Your turn", `get_full_game_state` before it reads; without an echo the state starts with a warning and the server logs the reason. It asks GameCore first and does nothing when the seat is not on turn. Until 2027-01-02 it compared the values above in both contexts until they agreed (`lua/sync_snapshot.lua`). That comparison still runs once after the echo and only logs, because the echo has not been tried at a turn start; delete it when it has shown no difference there. It does not close a diplomacy screen; `wait_for_turn` runs `end_turn.clear_diplomacy` first for that (see "The agent's own built-in AI opens a leader screen at its turn start").
 
-**Verified live** the same day on the same save, through the tools: `wait_for_turn` was already waiting when the human passed the turn, and the first `get_full_game_state` after it had population 3 with the Granary, full moves, era score 47 and Drama and Poetry boosted, with no warning. In the middle of the turn, a unit move and a chop that grew a city also led to no warning. Not yet seen: the warning itself, the other popups that hold the queue, and a check right after an attack (InGame may show old moves for a moment, as it does old HP). A diplomacy screen open at the start of a turn was seen on 2026-12-25: the compared values were equal in both contexts all the same.
+**Verified live** on 2026-12-24 on the same save, in the earlier form that compared values, through the tools: `wait_for_turn` was already waiting when the human passed the turn, and the first `get_full_game_state` after it had population 3 with the Granary, full moves, era score 47 and Drama and Poetry boosted, with no warning. In the middle of the turn, a unit move and a chop that grew a city also led to no warning. Not yet seen: the warning itself, the other popups that hold the queue, and a check right after an attack (InGame may show old moves for a moment, as it does old HP). A diplomacy screen open at the start of a turn was seen on 2026-12-25: the compared values were equal in both contexts all the same.
 
 ## Game feedback: notifications, popups and floating text
 
@@ -792,7 +791,7 @@ A proposer-side `RequestSession` + two `AddResponse(sid, me, POSITIVE)` + `Close
 
 ### Proposals to built-in AI civs
 
-`build_send_diplo_action` routes the three response-able actions (friendship, delegation, embassy) to `build_send_diplo_proposal.lua`. It validates and then does only what the native UI button does: a bare `RequestSession`. The AI answers on later frames. Python polls the validity flip in `_await_diplo_ai_answer` and tears down the session and leader screen.
+`build_send_diplo_action` routes the three response-able actions (friendship, delegation, embassy) to `build_send_diplo_proposal.lua`. It validates and then does only what the native UI button does: a bare `RequestSession`. The AI answers on later frames. Python polls the validity flip in `diplo_session.await_ai_answer` and tears down the session and leader screen.
 
 Seen in a two-agent game on 2026-12-10:
 
@@ -801,7 +800,7 @@ Seen in a two-agent game on 2026-12-10:
 
 ### Completion recipe for managed targets
 
-`server._execute_diplo_agreement` runs this at accept time. The target must be the local player and it must be the target's turn.
+`diplo_session.execute_agreement` runs this at accept time. The target must be the local player and it must be the target's turn.
 
 1. Validate with `Players[from]:GetDiplomacy():IsDiplomaticActionValid(...)`. Cross-player reads work.
 2. Bare-close any stale session for the pair.
@@ -826,7 +825,7 @@ Details that matter:
 
 Raw hide events from InGame (`SetHide`, `HideLeaderScreen`, `ShowIngameUI`) hide the DiplomacyActionView but skip its teardown. The UI froze completely when this was tried: the bulk-hide counter went negative, and the NaturalWonderPopup trick did not release it.
 
-Only the DAV-context `Close()` global releases the input block. `handoff.build_dismiss_leader_screen_lua()` calls `pcall(Close)` first and must run in the DAV context. Denounces schedule a delayed dismiss through `game_state._cleanup_diplo_screen`. All view dismissal goes through this path; do not add raw-hide calls.
+Only the DAV-context `Close()` global releases the input block. `handoff.build_dismiss_leader_screen_lua()` calls `pcall(Close)` first and must run in the DAV context. After a denouncement or a deal `diplo_session.close_leader_screen` waits for the screen to come up and dismisses it this way. All view dismissal goes through this path; do not add raw-hide calls.
 
 ### Showing free text on the leader screen without a session
 
@@ -908,7 +907,7 @@ Seen live on 2026-12-25 (Russia human P0, Sumeria P1, T51 to T52), from `Lua.log
 - **The clean-up closes it.** One command batch closed the session and then the view, and the bulk-hide counter was back at 0.
 - **Not explained:** the human saw Gilgamesh's (P1's) portrait, while `ms_SelectedPlayerID` was 0 (Peter).
 
-**The fix.** `wait_for_turn` runs `clear_diplomacy` once the turn has started, before `settle_ui`. The screen can still show for a few seconds: the turn start is polled every 3 seconds, and the view is closed 2 seconds after its session.
+**The fix.** `wait_for_turn` runs `clear_diplomacy` once the turn has started, before `settle_ui`. The screen can still show for a few seconds: the turn start is polled every 3 seconds, and the view is closed half a second after its session.
 
 **Verified live** the same day at T53, in the middle of P1's turn: `DiplomacyManager.RequestSession(1, 0, "DIPLOMATIC_KUDO")` from InGame, with P1 local, gave the same empty "PETER SAYS:" screen, and `wait_for_turn` alone closed the session and the view, with the bulk-hide counter back at 0. Not yet seen: the fix on a kudo that the AI sends at a real turn change.
 
@@ -930,7 +929,6 @@ Observed:
 - **War.** `IsAtWarWith` turned true, no session was opened, and relations with the major civs did not change. Our envoys at the city-state dropped from 3 to 0.
 - **Peace.** Not yet verified: right after the declaration `CanMakePeaceWith` is false, and `propose_peace` reports that as `CANNOT_MAKE_PEACE`.
 - **Through the commands.** `levy_military` and `send_diplomatic_action` with `DECLARE_SURPRISE_WAR` were then run through `execute_commands` on a reloaded save and gave the same results, with the City-States and Units sections showing the levy and the war.
-- **Both requests land on a later round-trip**, like every player operation. `game_state` polls `city_state_status.lua` to confirm.
 - **`CanMakePeaceWith` is true while at peace**, so it only means something together with `IsAtWarWith`.
 - **`CanDeclareWarOn` is true for a city-state we are suzerain of.**
 - **Player 62 (free cities) is a non-major that is not a city-state.** It reports as already at war with us. The city-state code excludes ids 62 and 63.
@@ -945,7 +943,7 @@ The typed wars (formal, holy, ...) exist only as session strings, and the operat
 
 ### Governors in city-states and foreign capitals
 
-Read from the game's `GovernorAssignmentChooser.lua`, `GovernorSupport.lua` and governor data (Expansion2) on 2026-12-24. Used by `assign_governor.lua` and `governor_assignment_status.lua`. What was verified live is listed at the end of the section.
+Read from the game's `GovernorAssignmentChooser.lua`, `GovernorSupport.lua` and governor data (Expansion2) on 2026-12-24. Used by `assign_governor.lua`. What was verified live is listed at the end of the section.
 
 - **One operation for every target.** `PlayerOperations.ASSIGN_GOVERNOR` takes `PARAM_GOVERNOR_TYPE` (the `GameInfo.Governors` index), `PARAM_CITY_DEST` (city id) and `PARAM_PLAYER_ONE`, which is the *owner of the city*, not the player who gives the order. City ids repeat across players, so the owner is needed to tell them apart.
 - **Who can go abroad.** `governor:IsGovernCityState()` and `governor:CanAssignToMajorCiv()`, from the columns `Governors.AssignCityState` (Amani and Ibrahim) and `Governors_XP2.AssignToMajor` (Ibrahim).
@@ -1346,6 +1344,8 @@ Read from the game's `ProductionPanel.lua` (`GetData`) and `AdjacencyBonusSuppor
 - Units and plain buildings are also tested with `CanStartOperation(BUILD)`, which earlier code relied on for a building whose district is pillaged. Districts, wonders and projects are not, as the operation needs a tile for the first two.
 - A Trader beyond the trade route capacity is marked unstartable by our own count, as the engine accepts it and then silently drops it.
 
+Since 2027-01-02 `set_city_production` sends nothing when `CanStartOperation` with the request's own parameters fails. Before, it sent the order anyway, and a dropped item left the city with an empty queue. Not yet seen live: whether that check ever refuses something the game would build.
+
 Before this change the tables dropped units and buildings that failed `CanStartOperation` and did not test districts and projects at all.
 
 #### Placement tiles
@@ -1422,9 +1422,9 @@ Read from the game's `CityPanel.lua` (`SetYieldFocus`, `SetYieldIgnore`) on 2026
 
 - **`CityCommandTypes.SET_FOCUS` takes three parameters and is not a toggle.** `PARAM_YIELD_TYPE` is the yield's index, `PARAM_FLAGS` picks the list (0 favored, 1 ignored) and `PARAM_DATA0` puts the yield on that list (1) or takes it off (0).
 - **What went wrong before.** The command sent flags 1 for a favored yield and no `PARAM_DATA0`. At T67 it answered `FOCUS_SET` for four cities, while the game's UI showed no focus on any of them and no worked tile changed.
-- **The focus is read back** with `city:GetCitizens():IsFavoredYield(index)` and `IsDisfavoredYield(index)` on later round-trips, and the command answers `FOCUS_NOT_APPLIED` when it never becomes the requested one.
+- **The focus is read back** with `city:GetCitizens():IsFavoredYield(index)` and `IsDisfavoredYield(index)`, and the command answers `FOCUS_NOT_APPLIED` when it is not the requested one.
 - **The command sets the whole focus.** Its `yields` param gives any yields the state focused, normal or ignored, and a yield that is not listed becomes normal. The panel handles each yield on its own, so several can be focused or ignored at once.
-- **The result shows what the focus did**: the city's yields before and after, its growth and the tiles it works, from the same functions as the city list (`city_citizens.lua`). The command reads the city until two reads in a row agree, because the citizens might move later than the focus shows. Live-verified at T70 on 2026-12-25: four commands in one batch, two of them on the same city, reported their yields, growth and tiles without a warning, and a `get_full_game_state` afterwards had the same values for all three cities. Whether the citizens ever move later than the focus was not measured. Not yet seen: a city still changing after the last read, and one that cannot be read.
+- **The result shows what the focus did**: the city's yields before and after, its growth and the tiles it works, from the same functions as the city list (`city_citizens.lua`). Since 2027-01-02 it reads the city once, after the echo. Live-verified at T70 on 2026-12-25, when it read until two reads in a row agreed: four commands in one batch, two of them on the same city, reported their yields, growth and tiles without a warning, and a `get_full_game_state` afterwards had the same values for all three cities. Whether the citizens ever move later than the focus was not measured, so compare the result with the game state when testing this.
 
 Live-verified at T68 on 2026-12-25 (Cree, six cities), through `execute_commands` and `get_full_game_state`, with an earlier form of the command that set a single favored yield:
 

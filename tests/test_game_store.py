@@ -10,7 +10,7 @@ import pytest
 
 from civ_mcp import diary, game_store
 from civ_mcp.connection import LOCAL_PLAYER_EXPR
-from civ_mcp.game_state import GameState
+from helpers import make_game
 from civ_mcp.game_store import GameStore, load_store, save_store
 from civ_mcp.lua.game_key import (
     build_game_key_query,
@@ -237,7 +237,7 @@ class TestCivName:
             sent.append(lua)
             return ["CIVTYPE|CIVILIZATION_MAYA"]
 
-        gs = GameState(types.SimpleNamespace(execute_read=execute_read))
+        gs = make_game(types.SimpleNamespace(execute_read=execute_read))
         assert asyncio.run(gs.get_civ_name()) == "maya"
         # The text the connection replaces with the seat's player id.
         assert LOCAL_PLAYER_EXPR in sent[0]

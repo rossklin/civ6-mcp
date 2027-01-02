@@ -8,23 +8,21 @@ import asyncio
 import functools
 import inspect
 import itertools
-import json
 import logging
 import os
 import re
-import sys
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Annotated, Any, AsyncIterator, Awaitable, Callable, Optional
+from typing import Annotated, Any, AsyncIterator, Awaitable, Callable
 
 from pydantic import Field
 import mcp.types as mcp_types
 from mcp.server.fastmcp import Context, FastMCP
 
-from civ_mcp import handoff, seats as seats_mod
+from civ_mcp import diplo_session, handoff, seats as seats_mod
 from civ_mcp.diary import record_entry
 from civ_mcp.game_store import (
     drop_turns_after,
@@ -36,37 +34,30 @@ from civ_mcp import narrate as nr
 from civ_mcp.change_tracker import collect_changes
 from civ_mcp.connection import GameConnection, LuaError
 from civ_mcp.end_turn import clear_diplomacy
-from civ_mcp.game_state import GameState
+from civ_mcp.game_state import GameState, current_turn
 from civ_mcp.game_text import strip_markup
 from civ_mcp.handoff import HandoffConfig, HandoffKeeper, TurnOwnership
 from civ_mcp.logger import GameLogger
-from civ_mcp.lua._helpers import FreeText, _int
+from civ_mcp.lua._helpers import FreeText
 from civ_mcp.lua.tech import build_tech_civics_query
 from civ_mcp.lua.units import (
     build_combat_estimate_query,
     build_pathing_estimate_query,
     parse_combat_estimate,
 )
-from civ_mcp.command_executor import (
-    ParamError as _ParamError,
-    execute_commands as _execute_commands,
-    parse_resource_list,
-    sanitize_params as _sanitize_params,
-)
+from civ_mcp.command_executor import execute_commands as _execute_commands
+from civ_mcp.deals import deal_summary, item_text
 from civ_mcp.seats import Seat, SeatBusyError, SeatRegistry
+from civ_mcp.shared_state import SharedState
 from civ_mcp.spatial import SpatialTracker
 from civ_mcp.spectator import PopupWatcher
 from civ_mcp.telemetry import TelemetryEmitter
-from civ_mcp.ui_sync import settle_ui, stale_state_warning
+from civ_mcp.ui_sync import STALE_STATE_WARNING, settle_ui
 from civ_mcp.deal_mailbox import DealMailbox, PendingProposal, SerializedDealItem
 from civ_mcp.diplo_mailbox import DiploMailbox, PendingDiploProposal
 from civ_mcp.message_mailbox import Message, MessageMailbox
 from civ_mcp.lua.diplomacy import (
-    DIPLO_SESSION_STRING_MAP,
-    MULTI_TURN_DEAL_DURATION,
-    RESPONSEABLE_DIPLO_ACTIONS,
     SESSION_STRING_TO_ACTION,
-    build_trade_items_check,
     build_trade_options_query,
     deal_invalid_reason,
     format_trade_options,
@@ -86,17 +77,9 @@ class AppContext:
     # a call without a valid seat token resolves to (run_lua; seat_tool
     # refuses such a call to a seat tool).
     seats: SeatRegistry
-    handoff_config: HandoffConfig
+    # Who plays which civ and the mailboxes; every seat's GameState has it too.
+    shared: SharedState
     keeper: HandoffKeeper
-    # Deal mailbox — intercepts trades with managed civs so the built-in AI
-    # doesn't auto-answer them.
-    mailbox: DealMailbox
-    # Diplomacy mailbox — same idea for response-able diplo actions
-    # (friendship/delegation/embassy) to managed civs. See diplo_mailbox.py.
-    diplo_mailbox: DiploMailbox
-    # Message mailbox — free-text chat between managed players and the human.
-    # See message_mailbox.py and docs/managed-player-messaging.md.
-    message_mailbox: MessageMailbox
     # Shared by the three notify loops: their notifications expire at the end
     # of the turn, so they are sent only on the human's own turn.
     human_turn: handoff.HumanTurnWatch
@@ -147,17 +130,17 @@ def build_app_context() -> AppContext:
 
     logger = GameLogger(emitter)
     spatial = SpatialTracker(emitter)
-    gs = GameState(conn)
-    gs.spatial = spatial
-    log.info("Game logger session: %s", logger.session_id)
-
     # The human is always P0.
     cfg = HandoffConfig()
+    shared = SharedState(cfg)
+    gs = GameState(conn, cfg.human_id, shared)
+    gs.spatial = spatial
+    log.info("Game logger session: %s", logger.session_id)
 
     def _seat_factory(player_id: int) -> Seat:
         seat_emitter = _build_emitter(f"{emitter.run_id}_p{player_id}")
         emitters.append(seat_emitter)
-        return seats_mod.build_seat(player_id, conn, seat_emitter)
+        return seats_mod.build_seat(player_id, conn, shared, seat_emitter)
 
     registry = SeatRegistry(
         default=Seat(
@@ -180,25 +163,14 @@ def build_app_context() -> AppContext:
         popup_watcher=PopupWatcher(conn, cfg),
         spatial=spatial,
         seats=registry,
-        handoff_config=cfg,
+        shared=shared,
         keeper=HandoffKeeper(conn, cfg),
-        mailbox=DealMailbox(),
-        diplo_mailbox=DiploMailbox(),
-        message_mailbox=MessageMailbox(),
         human_turn=handoff.HumanTurnWatch(cfg),
         emitters=emitters,
     )
-    _sync_managed_ids(app)
     _register_game_events(app)
     app.keeper.add_reload_callback(lambda: _on_save_load(app))
     return app
-
-
-def _sync_managed_ids(app: AppContext) -> None:
-    """Give every seat's GameState the current managed set (the diplomacy
-    text hides these civs' attitude)."""
-    for seat in app.seats.all_seats():
-        seat.game.managed_ids = app.handoff_config.managed_ids
 
 
 def _forget_game_past(app: AppContext) -> None:
@@ -210,8 +182,8 @@ def _forget_game_past(app: AppContext) -> None:
     """
     for seat in app.seats.all_seats():
         seat.reset_after_save_load()
-    app.mailbox.clear()
-    app.diplo_mailbox.clear()
+    app.shared.deals.clear()
+    app.shared.diplo.clear()
     app.human_turn.reset()
 
 
@@ -224,7 +196,7 @@ def _on_save_load(app: AppContext) -> None:
 async def _refresh_after_save_load(app: AppContext) -> None:
     # The game store (diaries, chat messages) drops what is filed under the
     # loaded turn and later, and the loaded save may be another game.
-    await _attach_game_store(app.game, app.message_mailbox, after_load=True)
+    await _attach_game_store(app.game, app.shared.messages, after_load=True)
     app.roster = await handoff.get_roster(app.conn)
 
 
@@ -237,7 +209,8 @@ async def connect_game(app: AppContext) -> dict[str, str]:
     if app.connected:
         return app.keeper.last_report
     conn = app.conn
-    cfg = app.handoff_config
+    shared = app.shared
+    cfg = shared.config
     # The human may have loaded another save since the last Connect.
     _forget_game_past(app)
     own = await app.keeper.ensure_installed(force=True)
@@ -248,7 +221,7 @@ async def connect_game(app: AppContext) -> dict[str, str]:
         own.local_player,
         own.turn,
     )
-    await _attach_game_store(app.game, app.message_mailbox, after_load=False)
+    await _attach_game_store(app.game, shared.messages, after_load=False)
     app.roster = await handoff.get_roster(conn)
 
     await conn.start_deal_monitor()
@@ -257,20 +230,20 @@ async def connect_game(app: AppContext) -> dict[str, str]:
         # Notify the human about pending deals at turn start.
         asyncio.create_task(
             _deal_notify_loop(
-                conn, app.mailbox, cfg, notified_proposals, app.human_turn
+                conn, shared.deals, cfg, notified_proposals, app.human_turn
             ),
             name="deal-notify",
         ),
         # At the human's turn start, notify about pending agent→human diplo
         # proposals and drain answered human-proposed ones.
         asyncio.create_task(
-            _diplo_notify_loop(conn, app.diplo_mailbox, cfg, app.game, app.human_turn),
+            _diplo_notify_loop(conn, shared.diplo, cfg, app.human_turn),
             name="diplo-notify",
         ),
         # During the human's turn, send a clickable notification for chat
         # messages from agents that have none yet.
         asyncio.create_task(
-            _chat_notify_loop(conn, app.message_mailbox, cfg, app.human_turn),
+            _chat_notify_loop(conn, shared.messages, cfg, app.human_turn),
             name="chat-notify",
         ),
     ]
@@ -293,7 +266,7 @@ async def disconnect_game(app: AppContext) -> None:
     # Stopped first, so it cannot re-arm what is removed below.
     await app.keeper.stop()
     try:
-        await handoff.hand_back(app.conn, app.handoff_config)
+        await handoff.hand_back(app.conn, app.shared.config)
     except Exception:
         log.warning("Handoff teardown failed", exc_info=True)
     await handoff.uninstall_shims(app.conn)
@@ -326,7 +299,7 @@ async def set_player_managed(app: AppContext, player_id: int, managed: bool) -> 
     """
     if not app.connected:
         raise ValueError("Connect to the game first")
-    cfg = app.handoff_config
+    cfg = app.shared.config
     if managed:
         if player_id not in app.roster:
             raise ValueError(f"P{player_id} is not a major civ in this game")
@@ -339,11 +312,10 @@ async def set_player_managed(app: AppContext, player_id: int, managed: bool) -> 
         app.seats.remove(player_id)
         cfg.remove_agent(player_id)
         # Its proposals cannot be answered by anyone now.
-        for mb in (app.mailbox, app.diplo_mailbox):
+        for mb in (app.shared.deals, app.shared.diplo):
             for p in mb.all_pending():
                 if player_id in (p.from_player, p.to_player):
                     mb.expire(p.proposal_id)
-    _sync_managed_ids(app)
     log.info(
         "P%d is now %s; agent seats: %s",
         player_id,
@@ -374,11 +346,10 @@ def release_seat_by_operator(app: AppContext, player_id: int) -> bool:
 def _register_game_events(app: AppContext) -> None:
     """Route the deal and chat events the shims print to their handlers."""
     conn = app.conn
-    cfg = app.handoff_config
-    gs = app.game
-    mailbox = app.mailbox
-    diplo_mailbox = app.diplo_mailbox
-    message_mailbox = app.message_mailbox
+    cfg = app.shared.config
+    mailbox = app.shared.deals
+    diplo_mailbox = app.shared.diplo
+    message_mailbox = app.shared.messages
 
     def _on_deal_event(event_type: str, data: dict) -> None:
         if event_type == "proposed":
@@ -390,7 +361,7 @@ def _register_game_events(app: AppContext) -> None:
         elif event_type == "click":
             # Human clicked a deal notification.
             asyncio.ensure_future(
-                _handle_deal_notification_click(conn, mailbox, data, cfg, gs)
+                _handle_deal_notification_click(conn, mailbox, data, cfg)
             )
         elif event_type == "deal_responded":
             # Human accepted or declined a mailbox deal on the native
@@ -403,7 +374,7 @@ def _register_game_events(app: AppContext) -> None:
         elif event_type == "diplo_click":
             # Human clicked a diplo notification.
             asyncio.ensure_future(
-                _handle_diplo_notification_click(conn, diplo_mailbox, data, cfg, gs)
+                _handle_diplo_notification_click(conn, diplo_mailbox, data, cfg)
             )
         elif event_type == "diplo_responded":
             # Human answered a presented diplo proposal on the leader
@@ -425,7 +396,7 @@ def _register_game_events(app: AppContext) -> None:
         if event_type == "chat_send":
             # Human typed a message in the native chat panel.
             asyncio.ensure_future(
-                _handle_human_chat(conn, message_mailbox, data, cfg, gs)
+                _handle_human_chat(conn, message_mailbox, data, cfg)
             )
         elif event_type == "chat_click":
             # Human clicked a chat notification: show that civ's
@@ -768,7 +739,7 @@ async def _check_turn_gate(
         )
     if own.on_turn(seat.player_id):
         return None
-    whose = handoff.describe_ownership(own, app.handoff_config, seat.player_id)
+    whose = handoff.describe_ownership(own, app.shared.config, seat.player_id)
     if seat.waiting_for_turn > 0:
         # Agents send wait_for_turn and the next call in one message and then
         # read the two answers as "your turn, but refused" (seen in every
@@ -812,11 +783,6 @@ def _result_summary(result: str) -> str:
 # ---------------------------------------------------------------------------
 # Deal mailbox helpers
 # ---------------------------------------------------------------------------
-
-
-def _is_managed_target(player_id: int, cfg: HandoffConfig) -> bool:
-    """True if *player_id* is an agent-managed civ (not the human)."""
-    return player_id in cfg.managed_ids
 
 
 def _handle_human_deal_proposed(
@@ -901,14 +867,14 @@ def _drain_deal_answers(mailbox: DealMailbox, proposer_pid: int) -> list[str]:
             lines.append(
                 f"Your trade proposal {proposal.proposal_id} to "
                 f"P{proposal.to_player} "
-                f"({_deal_summary(proposal, for_proposer=True)}) could not go "
+                f"({deal_summary(proposal, for_proposer=True)}) could not go "
                 f"through and was cancelled: {proposal.invalid_reason}."
             )
         else:
             lines.append(
                 f"P{proposal.to_player} declined your trade proposal "
                 f"{proposal.proposal_id} "
-                f"({_deal_summary(proposal, for_proposer=True)})."
+                f"({deal_summary(proposal, for_proposer=True)})."
             )
     return lines
 
@@ -958,7 +924,6 @@ async def _handle_deal_notification_click(
     mailbox: DealMailbox,
     data: dict,
     cfg: HandoffConfig,
-    gs: GameState,
 ) -> None:
     """Callback: human clicked a deal notification in-game.
 
@@ -1071,22 +1036,6 @@ def _warn_if_notification_not_unique(lines: list[str], what: str) -> None:
             log.warning("%s: %s", what, line[len("MCP_TRACE|user_notification|") :])
 
 
-def _deal_summary(proposal: PendingProposal, for_proposer: bool = False) -> str:
-    """Both sides of a mailbox proposal in one line: what the reader gives and
-    what it gets, each item in the mailbox's own wording
-    (:func:`_format_mailbox_item`). The reader is the proposal's target, or
-    its proposer with *for_proposer*."""
-
-    def items(side: list[SerializedDealItem]) -> str:
-        texts = [_format_mailbox_item(it, indent="")[2:].strip() for it in side]
-        return ", ".join(texts) or "nothing"
-
-    give, get = proposal.items_from_target, proposal.items_from_proposer
-    if for_proposer:
-        give, get = get, give
-    return f"you give {items(give)}; you get {items(get)}"
-
-
 async def _send_deal_notifications(
     conn: GameConnection,
     mailbox: DealMailbox,
@@ -1099,7 +1048,7 @@ async def _send_deal_notifications(
     for proposal in pending:
         if proposal.proposal_id in notified:
             continue
-        offer_str = _deal_summary(proposal)
+        offer_str = deal_summary(proposal)
 
         # Get agent civ name.
         try:
@@ -1139,13 +1088,6 @@ async def _send_deal_notifications(
 # Diplo mailbox — human-side handlers (native leader-screen proposals)
 # ---------------------------------------------------------------------------
 
-# Human-readable labels for notification/chat summaries.
-_DIPLO_ACTION_LABELS: dict[str, str] = {
-    "DECLARE_FRIENDSHIP": "friendship",
-    "DIPLOMATIC_DELEGATION": "delegation",
-    "RESIDENT_EMBASSY": "embassy",
-}
-
 
 async def _push_chat(
     conn: GameConnection, from_pid: int, to_pid: int, text: str
@@ -1158,307 +1100,6 @@ async def _push_chat(
         )
     except Exception:
         log.debug("Chat push to human failed", exc_info=True)
-
-
-# ---------------------------------------------------------------------------
-# Diplo accept-time execution — the live-verified target-local completion
-# recipe (DIPLO_EXECUTION_PLAN.md §3). Engine state is stale same-frame and
-# the DiplomacyActionView adopts sessions asynchronously, so the steps need
-# real round-trips and delays between them; the timings are module-level so
-# tests can zero them out.
-# ---------------------------------------------------------------------------
-
-_DIPLO_ADOPT_POLL_INTERVAL = 0.3
-_DIPLO_ADOPT_TIMEOUT = 3.0
-_DIPLO_EFFECT_SETTLE = 0.5
-_DIPLO_TEARDOWN_SETTLE = 0.5
-
-
-def _diplo_line(lines: list[str], marker: str) -> str | None:
-    """First recipe response line starting with ``marker`` (""-safe)."""
-    return next((l for l in lines if l.startswith(marker)), None)
-
-
-def _diplo_err(lines: list[str], fallback: str) -> str:
-    """The ``ERR:`` payload of a failed recipe step, or ``fallback``."""
-    return next((l[4:] for l in lines if l.startswith("ERR:")), fallback)
-
-
-async def _diplo_action_is_valid(
-    conn: GameConnection, from_player: int, to_player: int, action_name: str
-) -> tuple[bool, str]:
-    """Recipe step 1: ``IsDiplomaticActionValid`` read as the *proposer* —
-    the proposer's diplomacy object owns the action's validity — from the
-    InGame context while the *target* is the local player."""
-    from civ_mcp.lua import diplomacy as diplo_lua
-
-    try:
-        lines = await conn.execute_write(
-            diplo_lua.build_check_diplo_action_validity(
-                to_player, action_name, acting_player_id=from_player
-            ),
-            perspective=False,
-        )
-    except Exception as e:
-        return False, f"validity check failed: {e}"
-    if any(l.startswith("OK|") for l in lines):
-        return True, ""
-    return False, f"action not valid: {_diplo_err(lines, 'no result')}"
-
-
-async def _diplo_recipe_prepare(
-    conn: GameConnection,
-    from_player: int,
-    to_player: int,
-    action_name: str,
-) -> tuple[bool, str, int]:
-    """Recipe steps 2–6: clear any stale shim flag, stale-close + open the
-    session, prime it, send the adoption nudge, then poll the view's
-    ``ms_ActiveSessionID`` until it adopts the session.
-
-    Must run while *to_player* is the local player.  Returns
-    ``(ok, reason, sid)``; ``sid`` is the session id once the open step
-    succeeded (also on later failures, so the caller can tear down), -1
-    before that.
-    """
-    from civ_mcp.lua import diplomacy as diplo_lua
-
-    enum_key = diplo_lua.DIPLO_ACTION_TO_ENUM.get(action_name)
-    if enum_key is None:
-        return False, f"{action_name} has no recipe mapping", -1
-    session_str = DIPLO_SESSION_STRING_MAP.get(action_name, action_name)
-
-    # A stale armed flag would make the shim report our own nudge (or any
-    # unrelated AddResponse) as the human's answer to an old proposal —
-    # always start clear.
-    try:
-        await conn.execute_in_named_state(
-            handoff.DIPLO_SHIM_STATE, handoff.build_clear_diplo_flag_lua()
-        )
-    except Exception:
-        log.debug("Diplo flag pre-clear failed", exc_info=True)
-
-    # Steps 2+3: stale-close + open (InGame context).
-    try:
-        lines = await conn.execute_write(
-            diplo_lua.build_diplo_open_step(from_player, to_player, session_str),
-            perspective=False,
-        )
-    except Exception as e:
-        return False, f"session open failed: {e}", -1
-    opened = _diplo_line(lines, "OK|OPENED|")
-    if opened is None:
-        return (
-            False,
-            f"session open failed: {_diplo_err(lines, 'no result')}",
-            -1,
-        )
-    sid = int(float(opened.split("|", 2)[2]))
-
-    # Step 4: prime via SendAction (applies nothing by itself — it lets the
-    # DiplomacyActionView adopt the session once nudged).
-    try:
-        lines = await conn.execute_write(
-            diplo_lua.build_diplo_prime_step(from_player, to_player, enum_key),
-            perspective=False,
-        )
-    except Exception as e:
-        return False, f"prime failed: {e}", sid
-    if _diplo_line(lines, "OK|PRIMED") is None:
-        return False, f"prime failed: {_diplo_err(lines, 'no result')}", sid
-
-    # Step 5: adoption nudge (DiplomacyActionView context). Does NOT complete
-    # the orphan session — it triggers the statement delivery the view
-    # adopts. The shim flag is clear, so this passes through unreported.
-    try:
-        lines = await conn.execute_in_named_state(
-            handoff.DIPLO_SHIM_STATE,
-            diplo_lua.build_diplo_response_step(sid, to_player),
-        )
-    except Exception as e:
-        return False, f"adoption nudge failed: {e}", sid
-    if _diplo_line(lines, "OK|RESPONSE_SENT") is None:
-        return (
-            False,
-            f"adoption nudge failed: {_diplo_err(lines, 'no result')}",
-            sid,
-        )
-
-    # Step 6: poll ms_ActiveSessionID (DAV context) until the view adopts.
-    deadline = time.monotonic() + _DIPLO_ADOPT_TIMEOUT
-    while True:
-        try:
-            lines = await conn.execute_in_named_state(
-                handoff.DIPLO_SHIM_STATE,
-                diplo_lua.build_diplo_adoption_check(sid),
-            )
-        except Exception as e:
-            return False, f"adoption poll failed: {e}", sid
-        adopted, state = diplo_lua.parse_diplo_adoption(lines)
-        if adopted:
-            break
-        if time.monotonic() >= deadline:
-            log.warning(
-                "Diplomacy view did not adopt session %s (P%d to P%d, %s) "
-                "within %.0fs; last state: %s",
-                sid,
-                from_player,
-                to_player,
-                action_name,
-                _DIPLO_ADOPT_TIMEOUT,
-                state or "not reported",
-            )
-            return (
-                False,
-                "diplomacy view did not adopt the session in time",
-                sid,
-            )
-        await asyncio.sleep(_DIPLO_ADOPT_POLL_INTERVAL)
-
-    return True, "", sid
-
-
-async def _diplo_recipe_teardown(
-    conn: GameConnection, from_player: int, to_player: int
-) -> str:
-    """Recipe step 9: bare ``CloseSession``, a pause, then dismiss the
-    leader screen — strictly separate round-trips (closing + hiding in the
-    same instant leaves a stale ``ms_ActiveSessionID`` that swallows the
-    next session's statement event; live-observed).
-
-    Best effort — returns a note describing anything that failed ("" when
-    clean), appended to the caller's result message.
-    """
-    from civ_mcp.lua import diplomacy as diplo_lua
-
-    notes: list[str] = []
-    try:
-        await conn.execute_write(
-            diplo_lua.build_diplo_close_step(from_player, to_player),
-            perspective=False,
-        )
-    except Exception:
-        notes.append("session close failed")
-    if _DIPLO_TEARDOWN_SETTLE > 0:
-        await asyncio.sleep(_DIPLO_TEARDOWN_SETTLE)
-    try:
-        # DAV context on purpose: the dismiss must go through the view's own
-        # Close() — raw hide events from the InGame context skip the
-        # teardown and froze the UI live (unbalanced bulk-hide bookkeeping).
-        lines = await conn.execute_in_named_state(
-            handoff.DIPLO_SHIM_STATE,
-            handoff.build_dismiss_leader_screen_lua(),
-        )
-        if _diplo_line(lines, "DIPLO_VIEW_DISMISSED") is None:
-            # Close() failed — the screen is deliberately left open for the
-            # human to close manually rather than risk the freeze.
-            notes.append(
-                f"leader screen dismiss failed: {_diplo_err(lines, 'no result')}"
-            )
-    except Exception:
-        notes.append("leader screen dismiss failed")
-    return "" if not notes else f" (teardown issues: {', '.join(notes)})"
-
-
-async def _execute_diplo_agreement(
-    gs: GameState,
-    conn: GameConnection,
-    from_player: int,
-    to_player: int,
-    action_name: str,
-) -> tuple[bool, str]:
-    """Execute an accepted diplo proposal target-local (recipe steps 1–9).
-
-    Must run while *to_player* is the local player — i.e. at accept time on
-    the target's turn, the only moment the engine accepts the completing
-    response.  Returns ``(ok, message)`` where ok is decided ONLY by the
-    step-8 verification flip (validity invalid-after, plus
-    ``HasDelegationAt`` for delegations) — never by an OK print, which is
-    what masked the old proposer-side flow's silent failure.
-    """
-    from civ_mcp.lua import diplomacy as diplo_lua
-
-    if action_name not in RESPONSEABLE_DIPLO_ACTIONS:
-        return False, f"{action_name} is not a response-able action"
-
-    # Step 1: pre-validate as the proposer.
-    ok, reason = await _diplo_action_is_valid(
-        conn, from_player, to_player, action_name
-    )
-    if not ok:
-        return False, reason
-
-    # Steps 2–6: open, prime, nudge, adoption poll.
-    ok, reason, sid = await _diplo_recipe_prepare(
-        conn, from_player, to_player, action_name
-    )
-    if not ok:
-        if sid >= 0:
-            reason += await _diplo_recipe_teardown(conn, from_player, to_player)
-        return False, reason
-
-    # Step 7: the completing response (DAV context, from the target).
-    try:
-        lines = await conn.execute_in_named_state(
-            handoff.DIPLO_SHIM_STATE,
-            diplo_lua.build_diplo_response_step(sid, to_player),
-        )
-    except Exception as e:
-        return (
-            False,
-            f"completing response failed: {e}"
-            + await _diplo_recipe_teardown(conn, from_player, to_player),
-        )
-    if _diplo_line(lines, "OK|RESPONSE_SENT") is None:
-        return (
-            False,
-            f"completing response failed: {_diplo_err(lines, 'no result')}"
-            + await _diplo_recipe_teardown(conn, from_player, to_player),
-        )
-
-    # Step 8: verify in a separate round-trip after the engine settles —
-    # same-frame reads are stale.
-    if _DIPLO_EFFECT_SETTLE > 0:
-        await asyncio.sleep(_DIPLO_EFFECT_SETTLE)
-    try:
-        lines = await conn.execute_write(
-            diplo_lua.build_diplo_effect_check(
-                from_player, to_player, action_name
-            ),
-            perspective=False,
-        )
-    except Exception as e:
-        return (
-            False,
-            f"effect check failed: {e}"
-            + await _diplo_recipe_teardown(conn, from_player, to_player),
-        )
-    valid: bool | None = None
-    has_del: bool | None = None
-    state_line = ""
-    for l in lines:
-        if l.startswith("VALID|"):
-            valid = l.split("|", 1)[1] == "true"
-        elif l.startswith("HAS_DELEGATION|"):
-            has_del = l.split("|", 1)[1] == "true"
-        elif l.startswith("STATE|"):
-            state_line = l
-    applied = valid is False and (
-        action_name != "DIPLOMATIC_DELEGATION" or has_del is True
-    )
-
-    # Step 9: teardown regardless of outcome (the human's screen shows the
-    # leader dialogue during agent turns and must return to the game).
-    note = await _diplo_recipe_teardown(conn, from_player, to_player)
-
-    if applied:
-        return True, f"effect verified as applied{note}"
-    detail = f"effect did not register (validity still {valid}"
-    if action_name == "DIPLOMATIC_DELEGATION":
-        detail += f", HasDelegationAt {has_del}"
-    if state_line:
-        detail += f", {state_line}"
-    return False, detail + ")" + note
 
 
 def _handle_human_diplo_proposed(
@@ -1499,7 +1140,7 @@ def _handle_human_diplo_proposed(
     # Echo a confirmation to the human's chat: the leader screen closed
     # without the usual AI reply dialogue, so the click needs a visible
     # outcome.
-    label = _DIPLO_ACTION_LABELS.get(action_name, action_name)
+    label = diplo_session.ACTION_LABELS.get(action_name, action_name)
     asyncio.ensure_future(
         _push_chat(
             conn,
@@ -1516,7 +1157,6 @@ async def _handle_diplo_notification_click(
     diplo_mb: DiploMailbox,
     data: dict,
     cfg: HandoffConfig,
-    gs: GameState,
 ) -> None:
     """Callback: human clicked a diplo notification in-game.
 
@@ -1535,8 +1175,6 @@ async def _handle_diplo_notification_click(
     human's answer.  The human cannot click before the dialogue presents,
     so there is no window where the real answer goes unreported.
     """
-    from civ_mcp.lua import diplomacy as diplo_lua
-
     proposal_id = data.get("proposal_id", "")
     proposal = diplo_mb.get(proposal_id)
     if proposal is None:
@@ -1547,13 +1185,13 @@ async def _handle_diplo_notification_click(
 
     human_pid = cfg.human_id
     agent_pid = proposal.from_player
-    label = _DIPLO_ACTION_LABELS.get(proposal.action_name, proposal.action_name)
+    label = diplo_session.ACTION_LABELS.get(proposal.action_name, proposal.action_name)
 
     # Step 1: pre-validate as the proposer.
-    ok, reason = await _diplo_action_is_valid(
+    refusal = await diplo_session.action_refusal(
         conn, agent_pid, human_pid, proposal.action_name
     )
-    if not ok:
+    if refusal:
         # Doomed proposal (became invalid since filing — already friends,
         # obsolete delegation, ...): drop it with a chat note instead of
         # presenting a dialogue the human cannot meaningfully answer (and
@@ -1564,19 +1202,19 @@ async def _handle_diplo_notification_click(
             agent_pid,
             human_pid,
             f"The {label} proposal from P{agent_pid} is no longer valid "
-            f"({reason}) and was withdrawn.",
+            f"({refusal}) and was withdrawn.",
         )
         return
 
     # Steps 2–6: open, prime, nudge, poll for adoption.
-    ok, reason, _sid = await _diplo_recipe_prepare(
+    ok, reason, _sid = await diplo_session.prepare(
         conn, agent_pid, human_pid, proposal.action_name
     )
     if not ok:
         # Transient failure (e.g. the view did not adopt in time): tear the
         # half-open session down and leave the proposal pending — the
         # notification re-sends at the next human slot.
-        await _diplo_recipe_teardown(conn, agent_pid, human_pid)
+        await diplo_session.teardown(conn, agent_pid, human_pid)
         log.warning(
             "Diplo presentation failed for %s: %s", proposal_id, reason
         )
@@ -1585,30 +1223,15 @@ async def _handle_diplo_notification_click(
     # Open-risk check (plan §4): the nudge must NOT have applied the effect
     # (live-verified not to, but if it ever auto-accepts, record the honest
     # state instead of presenting a dead dialogue).
-    try:
-        lines = await conn.execute_write(
-            diplo_lua.build_diplo_effect_check(
-                agent_pid, human_pid, proposal.action_name
-            ),
-            perspective=False,
-        )
-    except Exception:
-        lines = []
-    valid = next(
-        (
-            l.split("|", 1)[1] == "true"
-            for l in lines
-            if l.startswith("VALID|")
-        ),
-        None,
-    )
-    if valid is False:
+    if await diplo_session.effect_registered(
+        conn, agent_pid, human_pid, proposal.action_name
+    ):
         log.warning(
             "Diplo nudge auto-applied proposal %s — marking executed",
             proposal_id,
         )
         diplo_mb.mark_executed(proposal_id)
-        await _diplo_recipe_teardown(conn, agent_pid, human_pid)
+        await diplo_session.teardown(conn, agent_pid, human_pid)
         return
 
     # Arm the AddResponse wrapper now: the dialogue is on screen, and the
@@ -1620,7 +1243,7 @@ async def _handle_diplo_notification_click(
         )
     except Exception:
         log.warning("Diplo proposal flag arm failed", exc_info=True)
-        await _diplo_recipe_teardown(conn, agent_pid, human_pid)
+        await diplo_session.teardown(conn, agent_pid, human_pid)
         return
 
     log.info(
@@ -1654,7 +1277,6 @@ async def _diplo_notify_loop(
     conn: GameConnection,
     diplo_mb: DiploMailbox,
     cfg: HandoffConfig,
-    gs: GameState,
     human_turn: handoff.HumanTurnWatch,
     poll_interval: float = 5.0,
 ) -> None:
@@ -1693,7 +1315,9 @@ async def _send_diplo_notifications(
     human_pid = cfg.human_id
     pending = diplo_mb.get_pending_for(human_pid)
     for proposal in pending:
-        label = _DIPLO_ACTION_LABELS.get(proposal.action_name, proposal.action_name)
+        label = diplo_session.ACTION_LABELS.get(
+            proposal.action_name, proposal.action_name
+        )
         try:
             roster = await handoff.get_roster(conn, (proposal.from_player,))
             _, leader, _ = roster.get(
@@ -1734,14 +1358,16 @@ async def _drain_human_diplo_proposals(
     """Report human-proposed diplo proposals the target has answered.
 
     Accepted ones were already executed at accept time on the target's turn
-    (the target is the local player then — ``_execute_diplo_agreement``), so
+    (the target is the local player then, see diplo_session.py), so
     this drain is chat-report-only: no engine calls at the human's slot
     start, just the outcome the human cannot otherwise see (their click was
     intercepted before any AI reply dialogue existed).
     """
     human_pid = cfg.human_id
     for proposal in diplo_mb.get_drainable_by(human_pid):
-        label = _DIPLO_ACTION_LABELS.get(proposal.action_name, proposal.action_name)
+        label = diplo_session.ACTION_LABELS.get(
+            proposal.action_name, proposal.action_name
+        )
         if proposal.status == "executed":
             await _push_chat(
                 conn,
@@ -1772,26 +1398,6 @@ async def _drain_human_diplo_proposals(
 # ---------------------------------------------------------------------------
 # Managed-player messaging (chat)
 # ---------------------------------------------------------------------------
-
-
-async def _current_turn(conn: GameConnection) -> int:
-    """The current game turn (one round-trip). Chat is infrequent.
-
-    Raises if the game cannot be read: a message filed under a made-up turn
-    would be dropped or shown at the wrong time.
-    """
-    lines = await conn.execute_read(
-        "print(tostring(Game.GetCurrentGameTurn())) print('---END---')",
-        perspective=False,
-    )
-    for line in lines:
-        line = line.strip()
-        if line and not line.startswith("---"):
-            try:
-                return int(float(line))
-            except ValueError:
-                continue
-    raise RuntimeError(f"current turn query: no turn in {lines!r}")
 
 
 async def _attach_game_store(
@@ -1839,85 +1445,6 @@ async def _attach_game_store(
             dropped,
         )
     mb.bind(path, reload=True)
-
-
-async def _send_message(app, seat, params: dict) -> str:
-    """Post a chat message from the calling seat to a target player.
-
-    - Target is a managed civ: file in the mailbox only (the target agent reads
-      it in ``get_full_game_state`` next turn). No UI action.
-    - Target is the human: file in the mailbox AND render into the human's
-      native chat panel via ``OnChat`` in the ChatPanel state.
-    - Target is an unmanaged (built-in AI) civ: file for the log, but no agent
-      reads it.
-    """
-    mb = app.message_mailbox
-    target = params.get("other_player_id", -1)
-    # The agent's text arrives wrapped in FreeText (sanitize_params): it can
-    # only reach Lua through .quoted(); .raw() is for the non-Lua uses below.
-    text = params.get("text")
-    if (
-        not isinstance(target, int)
-        or target < 0
-        or not isinstance(text, FreeText)
-        or not text
-    ):
-        return "Error: other_player_id (int) and non-empty text are required"
-    # Optional leader animation for the human's leader screen. Checked
-    # against the fixed list, so it never reaches Lua as free text.
-    from civ_mcp.lua.leader_message import LEADER_ANIMATIONS
-
-    animation = params.get("animation", "")
-    if animation != "" and animation not in LEADER_ANIMATIONS:
-        return (
-            "Error: animation must be one of "
-            + ", ".join(LEADER_ANIMATIONS)
-            + " (or left out)"
-        )
-    preview = repr(text.raw()[:60])
-    agent_pid = seat.player_id
-    cfg = app.handoff_config
-    conn = app.game.conn
-    try:
-        turn = await _current_turn(conn)
-    except Exception:
-        log.warning("send_message: could not read the game turn", exc_info=True)
-        return "Error: could not read the game to file the message. Try again."
-
-    to_human = target == cfg.human_id
-    mb.post(Message(
-        from_player=agent_pid,
-        to_player=target,
-        text=text.raw(),
-        turn=turn,
-        direction="out",
-        # A message to the human also gets a notification and the leader
-        # screen (_chat_notify_loop, _handle_chat_notification_click).
-        notified=not to_human,
-        presented=not to_human,
-        animation=animation,
-    ))
-
-    if to_human:
-        try:
-            await conn.execute_in_named_state(
-                handoff.CHAT_SHIM_STATE,
-                handoff.build_send_chat_message_lua(agent_pid, target, text),
-            )
-        except Exception:
-            log.warning("Chat message push to human failed", exc_info=True)
-            return f"Posted to mailbox but UI push failed: {preview}"
-        # Record last sender so the human's reply routes back to this agent.
-        mb.set_last_inbound_sender(target, agent_pid)
-        return f"Message sent to human P{target}: {preview}"
-
-    if target in cfg.managed_ids:
-        return f"Message sent to P{target} (managed): {preview}"
-
-    return (
-        f"Message logged to P{target} (unmanaged AI — no agent reads it): "
-        f"{preview}"
-    )
 
 
 async def _leader_name(conn: GameConnection, pid: int) -> str:
@@ -2066,7 +1593,6 @@ async def _handle_human_chat(
     mb: MessageMailbox,
     data: dict,
     cfg: HandoffConfig,
-    gs: GameState,
 ) -> None:
     """Human typed a message in the native chat panel — route to the mailbox.
 
@@ -2091,7 +1617,7 @@ async def _handle_human_chat(
         if not text:
             return
         try:
-            turn = await _current_turn(conn)
+            turn = await current_turn(conn)
         except Exception:
             log.warning(
                 "Human chat: could not read the game turn, message %r not "
@@ -2370,16 +1896,15 @@ async def get_full_game_state(ctx: Context) -> str:
     gs = _get_game(ctx)
 
     async def _run():
-        app = _app(ctx)
         # The state is read in InGame, which a popup can keep in the past.
         # wait_for_turn has done this for the start of the turn; here it is
         # for popups and changes since then.
-        stale = await settle_ui(gs.conn, _get_seat(ctx).player_id)
+        up_to_date = await settle_ui(gs.conn, _get_seat(ctx).player_id)
         # What changed since this seat's last read, read before the state so
         # that the state is not older than the changes. On the first call of
         # a turn this covers the other players' turns and the rollover.
         changes = await collect_changes(gs)
-        text = await gs.get_full_game_state(app.handoff_config.managed_ids)
+        text = await gs.get_full_game_state()
         if changes.lines:
             text = (
                 "=== CHANGES SINCE YOUR LAST COMMAND ===\n"
@@ -2387,8 +1912,8 @@ async def get_full_game_state(ctx: Context) -> str:
                 + "\n\n"
                 + text
             )
-        if stale:
-            text = stale_state_warning(stale) + "\n\n" + text
+        if not up_to_date:
+            text = STALE_STATE_WARNING + "\n\n" + text
         status: TurnOwnership = await handoff.get_ownership(gs.conn)
         logger = _get_logger(ctx)
         if status is not None:
@@ -2405,7 +1930,7 @@ async def get_full_game_state(ctx: Context) -> str:
 
         # Append mailbox deals (managed civ proposals).
         try:
-            mailbox = _app(ctx).mailbox
+            mailbox = _app(ctx).shared.deals
             seat = _get_seat(ctx)
             pending = mailbox.get_pending_for(seat.player_id)
             sent = mailbox.get_sent_by(seat.player_id)
@@ -2417,11 +1942,11 @@ async def get_full_game_state(ctx: Context) -> str:
                     if p.items_from_proposer:
                         text += "\n  They offer:"
                         for item in p.items_from_proposer:
-                            text += _format_mailbox_item(item, indent="    ")
+                            text += f"\n    - {item_text(item)}"
                     if p.items_from_target:
                         text += "\n  They request:"
                         for item in p.items_from_target:
-                            text += _format_mailbox_item(item, indent="    ")
+                            text += f"\n    - {item_text(item)}"
                     text += "\n  Use execute_commands with action='respond_to_trade'"
                     text += (
                         f" (other_player_id={p.from_player}, "
@@ -2435,8 +1960,7 @@ async def get_full_game_state(ctx: Context) -> str:
 
         # Append diplo mailbox (response-able actions to managed civs).
         try:
-            app = _app(ctx)
-            diplo_mb = app.diplo_mailbox
+            diplo_mb = _app(ctx).shared.diplo
             seat = _get_seat(ctx)
             incoming = diplo_mb.get_pending_for(seat.player_id)
             outgoing = diplo_mb.get_sent_by(seat.player_id)
@@ -2479,8 +2003,7 @@ async def get_full_game_state(ctx: Context) -> str:
 
         # Append chat messages (managed-player messaging).
         try:
-            app = _app(ctx)
-            mb = app.message_mailbox
+            mb = _app(ctx).shared.messages
             seat = _get_seat(ctx)
             msgs = mb.for_player(seat.player_id, limit=50)
             if msgs:
@@ -2513,378 +2036,18 @@ async def execute_commands(ctx: Context, commands_json: str) -> str:
     See the agent_reference for the full specification of each command.
     """
     gs = _get_game(ctx)
-    app = _app(ctx)
-    seat = _get_seat(ctx)
 
     async def _run():
-        # Parse once to check for mailbox-aware trade commands.
-        try:
-            commands: list[dict] = json.loads(commands_json)
-        except json.JSONDecodeError as e:
-            return f"Invalid JSON: {e}"
-        if not isinstance(commands, list):
-            return "Error: commands_json must be a JSON array."
-
-        # Whitelist of actions documented in this tool's doc comment. Any
-        # command whose action is not in this set aborts the whole batch —
-        # nothing executes — so an unknown/typo'd action can never reach the
-        # engine.
-        _ALLOWED_ACTIONS = frozenset({
-            # Units.  Everything beyond move/attack/skip goes through the
-            # generic unit_action command (fortify, heal, sleep, alert,
-            # automate, delete, formations, promote, upgrade, builder ops,
-            # spread religion, trader teleport, spy travel/missions, ...).
-            "move_unit", "attack_unit", "unit_action",
-            "skip_unit", "skip_remaining_units",
-            # Settling & cities
-            "found_city", "resolve_city_capture", "set_city_production",
-            "purchase_item", "set_city_focus",
-            "purchase_tile", "city_attack",
-            # Map tacks (district planning markers)
-            "place_map_tack", "remove_map_tack",
-            # Research & civics
-            "set_research", "set_civic",
-            # Diplomacy & trade.  No diplomacy_respond/get_diplomacy_sessions
-            # or engine respond_to_deal: AI-initiated diplomacy toward an
-            # agent is auto-resolved by end_turn (_auto_clear_diplomacy) —
-            # silent decline/dismiss; wars arrive as notifications.
-            "send_diplomatic_action", "propose_peace",
-            "form_alliance", "propose_trade",
-            "respond_to_trade", "respond_to_diplo_action",
-            # Messaging (managed-player chat)
-            "send_message",
-            # Governance
-            "set_policies", "change_government", "appoint_governor",
-            "assign_governor", "promote_governor", "send_envoy",
-            # No dedication command: the built-in AI chooses for an agent's civ
-            # before the agent gets its turn (engine notes, "Dedications").
-            "levy_military",
-            # Religion & Great People
-            "choose_pantheon", "found_religion", "recruit_great_person",
-            "patronize_great_person", "reject_great_person",
-            # Great works
-            "move_great_work", "choose_artifact",
-            # Trade routes
-            "make_trade_route",
-            # No World Congress commands: agents do not vote (end_turn.py).
-        })
-        if not all(isinstance(cmd, dict) for cmd in commands):
-            return (
-                "Error: refusing to execute commands — every command must be "
-                'an object like {"action": ..., "params": {...}}.'
-            )
-        unknown = sorted(
-            {str(cmd.get("action", "")) for cmd in commands}
-            - _ALLOWED_ACTIONS
-        )
-        if unknown:
-            return (
-                "Error: refusing to execute commands — unknown action(s): "
-                + ", ".join(unknown)
-                + ". Only actions listed in the execute_commands doc "
-                "comment are permitted."
-            )
-
-        # Validate every command's params before anything runs. Params are
-        # untyped JSON and end up interpolated into Lua source, both by the
-        # routing below and by the builders behind the executor, so a value
-        # that is not plain data aborts the whole batch (see
-        # command_executor.sanitize_params).
-        for cmd in commands:
-            try:
-                cmd["params"] = _sanitize_params(
-                    cmd.get("action", ""), cmd.get("params", {})
-                )
-            except _ParamError as e:
-                log.warning("execute_commands rejected a parameter: %s", e)
-                return (
-                    "Error: refusing to execute commands — invalid "
-                    f"parameter: {e}. Nothing was executed."
-                )
-
-        results: list[str] = []
-        remaining: list[dict] = []
-        for cmd in commands:
-            action = cmd.get("action", "")
-            params = cmd.get("params", {})
-            if action == "send_message":
-                # Managed-player chat — never reaches the engine or the
-                # executor.
-                result = await _send_message(app, seat, params)
-                results.append(f"send_message: {result}")
-                continue
-            if action == "propose_trade":
-                target = params.get("other_player_id", -1)
-                if (target == -1):
-                    results.append(
-                        "propose_trade: other_player_id is required in params"
-                    )
-                    continue
-
-                # First verify no peace or alliance items are present (those are handled by propose_peace/form_alliance).
-                if(params.get("offer_peace") or params.get("offer_alliance")):
-                    results.append(
-                        "propose_trade: peace/alliance items are not allowed in propose_trade; use propose_peace/form_alliance instead."
-                    )
-                    continue
-
-                # Open Borders requires the Early Empire civic on the party
-                # granting it (offer_open_borders → proposer grants;
-                # request_open_borders → target grants). The mailbox
-                # forced-deal path bypasses the engine's own validation, so
-                # guard here to avoid filing/executing a deal that the engine
-                # path would otherwise accept. Covers both the mailbox target
-                # and the engine target within this block.
-                ob_err = await _check_open_borders_civics(
-                    gs, seat.player_id, target, params
-                )
-                if ob_err:
-                    results.append(f"propose_trade: {ob_err}")
-                    continue
-
-                # Resources, cities, great works, ...: resolved against the
-                # engine's tradeable items (both targets).
-                item_err, resolved = await _check_trade_items(
-                    gs, seat.player_id, target, params
-                )
-                if item_err:
-                    results.append(f"propose_trade: {item_err}")
-                    continue
-
-                if target in app.handoff_config.managed_ids:
-                    # Managed target — route through mailbox.
-                    result = await _mailbox_propose_trade(
-                        app, seat, target, params, resolved
-                    )
-                    results.append(f"propose_trade: {result}")
-                    continue
-                # Non-managed target — convert flat params and pass to engine.
-                offer_items, request_items = _engine_trade_items(params, resolved)
-                converted = {
-                    "other_player_id": target,
-                    "offer_items": offer_items,
-                    "request_items": request_items,
-                }
-                cmd["params"] = converted
-                remaining.append(cmd)
-                continue
-            elif action in ("propose_peace", "form_alliance"):
-                target = params.get("other_player_id", -1)
-                kind = "MAKE_PEACE" if action == "propose_peace" else "ALLIANCE"
-                alliance_type = params.get("alliance_type")
-                if kind == "ALLIANCE" and not alliance_type:
-                    results.append(
-                        "form_alliance: alliance_type is required "
-                        "(MILITARY|RESEARCH|CULTURAL|ECONOMIC|RELIGIOUS)"
-                    )
-                    continue
-                if params.get("offer_peace") or params.get("offer_alliance"):
-                    results.append(
-                        f"{action}: offer_peace/offer_alliance are not "
-                        "params; the command itself adds the agreement."
-                    )
-                    continue
-                # The trade items that may come with the proposal get the
-                # same checks as in propose_trade, for either target.
-                ob_err = await _check_open_borders_civics(
-                    gs, seat.player_id, target, params
-                )
-                if ob_err:
-                    results.append(f"{action}: {ob_err}")
-                    continue
-                item_err, resolved = await _check_trade_items(
-                    gs, seat.player_id, target, params
-                )
-                if item_err:
-                    results.append(f"{action}: {item_err}")
-                    continue
-
-                if target in app.handoff_config.managed_ids:
-                    # Managed target — the default AI would auto-answer a
-                    # peace/alliance proposal inside SendWorkingDeal, so route
-                    # through the deal mailbox instead.  Check eligibility
-                    # first (same guards the engine path uses), then convert
-                    # to a propose_trade mailbox filing.
-                    ok, reason = await _check_proposal_eligibility(
-                        gs, target, kind
-                    )
-                    if not ok:
-                        results.append(f"{action}: {reason}")
-                        continue
-                    if kind == "MAKE_PEACE":
-                        params["offer_peace"] = True
-                    else:
-                        params["offer_alliance"] = alliance_type
-                        params.pop("alliance_type", None)
-                    result = await _mailbox_propose_trade(
-                        app, seat, target, params, resolved
-                    )
-                    results.append(f"{action}: {result}")
-                    continue
-
-                # Unmanaged target — the built-in AI answers. The trade items
-                # go with the peace/alliance agreement in the same deal.
-                offer_items, request_items = _engine_trade_items(params, resolved)
-                cmd_params: dict = {
-                    "other_player_id": target,
-                    "offer_items": offer_items,
-                    "request_items": request_items,
-                }
-                if kind == "ALLIANCE":
-                    cmd_params["alliance_type"] = alliance_type
-                remaining.append({"action": action, "params": cmd_params})
-                continue
-            elif action == "send_diplomatic_action":
-                target = params.get("other_player_id", -1)
-                # The diplo action arrives under either key: the documented
-                # engine kwarg `action` or the mailbox convention
-                # `action_name`. Read both so a mailbox-eligible proposal
-                # can never leak to the engine path (where the target's
-                # built-in AI would auto-answer it).
-                action_name = params.get("action_name") or params.get("action") or ""
-                # Only response-able actions (friendship/delegation/embassy)
-                # to a managed target (another agent or the human) are
-                # mailbox-routed. One-way actions (denounce, war
-                # declarations) always go to the engine, and so do
-                # response-able actions to non-managed (built-in AI) civs —
-                # the AI responding is the correct behaviour there.
-                if (
-                    target in app.handoff_config.managed_ids
-                    and action_name in RESPONSEABLE_DIPLO_ACTIONS
-                ):
-                    if target == app.handoff_config.human_id:
-                        # Agent→human: pre-check validity so the human is
-                        # never asked to answer a doomed proposal (already
-                        # friends, obsolete delegation, ...). Managed-agent
-                        # targets skip this — parity with the existing flow,
-                        # and the accept-time recipe re-validates before
-                        # executing anyway.
-                        ok, reason = await _check_diplo_action_validity(
-                            gs, target, action_name
-                        )
-                        if not ok:
-                            results.append(
-                                f"send_diplomatic_action: {action_name} to "
-                                f"P{target} is not valid: {reason}"
-                            )
-                            continue
-                    result = await _mailbox_propose_diplo(
-                        app, seat, target, action_name
-                    )
-                    results.append(f"send_diplomatic_action: {result}")
-                    continue
-                # Non-managed target or one-way action — engine path.
-                remaining.append(cmd)
-                continue
-            elif action == "respond_to_trade":
-                # Answers a deal-mailbox proposal and nothing else.  The
-                # engine executor has no such command (AI-initiated deals are
-                # resolved by end_turn), so a call without a matching proposal
-                # is answered here and never passed on.
-                target = params.get("other_player_id", -1)
-                accept = params.get("accept", False)
-                if isinstance(accept, str):
-                    accept = accept.lower() in ("true", "yes", "1", "accept")
-                mailbox = app.mailbox
-                proposal, error = _pick_proposal(
-                    mailbox.get_pending_for(seat.player_id),
-                    target,
-                    params.get("proposal_id"),
-                    kind="trade",
-                    section="DEAL MAILBOX",
-                    describe=_deal_summary,
-                )
-                if proposal is None:
-                    result = error
-                elif accept:
-                    result = await _execute_mailbox_deal(
-                        gs, mailbox, proposal, seat.player_id
-                    )
-                else:
-                    mailbox.reject(proposal.proposal_id)
-                    result = f"Deal from P{target} rejected."
-                results.append(f"respond_to_trade: {result}")
-                continue
-            elif action == "respond_to_diplo_action":
-                # Like respond_to_trade: only ever answers a mailbox proposal.
-                target = params.get("other_player_id", -1)
-                accept = params.get("accept", False)
-                if isinstance(accept, str):
-                    accept = accept.lower() in ("true", "yes", "1", "accept")
-                diplo_mb = app.diplo_mailbox
-                proposal, error = _pick_proposal(
-                    diplo_mb.get_pending_for(seat.player_id),
-                    target,
-                    params.get("proposal_id"),
-                    kind="diplomacy",
-                    section="DIPLOMACY MAILBOX",
-                    describe=lambda p: p.action_name,
-                )
-                if proposal is not None:
-                    label = _DIPLO_ACTION_LABELS.get(
-                        proposal.action_name, proposal.action_name
-                    )
-                    if accept:
-                        # Record the decision, then execute the agreed
-                        # action right here: this seat IS the target and
-                        # is on its turn, so the target-local recipe can
-                        # run immediately (DIPLO_EXECUTION_PLAN.md §4).
-                        # ok comes only from the verification flip —
-                        # never from an OK print.
-                        diplo_mb.accept(proposal.proposal_id)
-                        try:
-                            ok, msg = await _execute_diplo_agreement(
-                                gs,
-                                gs.conn,
-                                proposal.from_player,
-                                seat.player_id,
-                                proposal.action_name,
-                            )
-                        except Exception as e:  # pragma: no cover
-                            ok, msg = False, f"execution error: {e}"
-                        if ok:
-                            diplo_mb.mark_executed(proposal.proposal_id)
-                            result = (
-                                f"Accepted P{target}'s {label} proposal "
-                                f"— took effect ({msg})."
-                            )
-                        else:
-                            # Honest failure: no retry loops, the
-                            # proposer simply never hears "took effect".
-                            diplo_mb.remove(proposal.proposal_id)
-                            result = (
-                                f"Error: accepted P{target}'s {label} "
-                                f"proposal but it did not take effect: "
-                                f"{msg}. The proposal was dropped."
-                            )
-                    else:
-                        diplo_mb.reject(proposal.proposal_id)
-                        result = (
-                            f"Rejected P{target}'s "
-                            f"{proposal.action_name} proposal."
-                        )
-                    results.append(f"respond_to_diplo_action: {result}")
-                    continue
-                results.append(f"respond_to_diplo_action: {error}")
-                continue
-            remaining.append(cmd)
-
-        # Pass remaining commands to the executor.
-        if remaining:
-            rem_json = json.dumps(remaining)
-            rest_result = await _execute_commands(gs, rem_json)
-            results = results + rest_result
-
-        return "\n".join(results) if results else "No commands to execute."
+        return "\n".join(await _execute_commands(gs, commands_json))
 
     result = await _logged(ctx, "execute_commands", {}, _run)
     # Dismiss any popups the batch produced — once, shortly after the batch
     # (never per command). The fire-time guard no-ops unless a managed
     # agent is on the clock.
-    app.popup_watcher.schedule_post_batch_dismiss()
+    _app(ctx).popup_watcher.schedule_post_batch_dismiss()
     # Over-budget turns get a yellow card appended — a warning only, the
     # commands above were executed regardless.
-    warning = await _turn_timer_warning(seat, gs.conn)
+    warning = await _turn_timer_warning(_get_seat(ctx), gs.conn)
     if warning:
         result += warning
     return result
@@ -2953,7 +2116,7 @@ async def get_seats(ctx: Context) -> str:
     app = _app(ctx)
     if not app.connected:
         return f"No seats yet: {_NOT_CONNECTED}"
-    cfg = app.handoff_config
+    cfg = app.shared.config
     registry = app.seats
     conn = app.game.conn
     roster = await handoff.get_roster(conn, cfg.managed_ids)
@@ -3039,7 +2202,7 @@ async def claim_seat(ctx: Context, player_id: int) -> str:
         "Whoever holds it plays this civ, so give it only to the agent that "
         "plays this seat. It is valid until the seat is released or the "
         "server restarts; a lost token cannot be recovered.\n"
-        f"{handoff.describe_ownership(own, app.handoff_config, player_id)}\n"
+        f"{handoff.describe_ownership(own, app.shared.config, player_id)}\n"
         "The tools that read or play the game work only on its turn. Use "
         "wait_for_turn() to block until it is on the clock."
     )
@@ -3074,7 +2237,7 @@ async def get_turn_status(ctx: Context) -> str:
     app = _app(ctx)
     seat = _get_seat(ctx)
     own = await handoff.try_ownership(app.game.conn)
-    text = handoff.describe_ownership(own, app.handoff_config, seat.player_id)
+    text = handoff.describe_ownership(own, app.shared.config, seat.player_id)
     if own.local_player is None:
         return (
             f"{text} The game may not have a save loaded yet — ask the human, "
@@ -3119,17 +2282,17 @@ async def wait_for_turn(ctx: Context, timeout_seconds: float = 90.0) -> str:
         # hold the events it waits for, so this comes first.
         await clear_diplomacy(seat.game)
         # The turn has started in GameCore. Close the popups of the
-        # rollover and let InGame catch up before the agent is told. What
-        # still differs is logged and does not hold the agent back:
+        # rollover and let InGame catch up before the agent is told. If it
+        # does not, that is logged and does not hold the agent back:
         # get_full_game_state checks again and warns.
         await settle_ui(seat.game.conn, seat.player_id)
         # Proposals this seat sent that have been answered. Report-only: the
         # accepted ones were executed when they were accepted. Each answer is
         # reported once, so only a turn that has started may use it up.
-        diplo = await _drain_diplo_proposals(app.diplo_mailbox, seat.player_id)
+        diplo = await _drain_diplo_proposals(app.shared.diplo, seat.player_id)
         if diplo:
             report += "\n\n=== DIPLOMACY RESOLVED ===\n" + "\n".join(diplo)
-        deals = _drain_deal_answers(app.mailbox, seat.player_id)
+        deals = _drain_deal_answers(app.shared.deals, seat.player_id)
         if deals:
             report += "\n\n=== TRADE PROPOSALS ANSWERED ===\n" + "\n".join(deals)
         return report
@@ -3142,7 +2305,7 @@ async def wait_for_turn(ctx: Context, timeout_seconds: float = 90.0) -> str:
                 started, report = await handoff.wait_for_turn(
                     seat.game,
                     seat,
-                    app.handoff_config,
+                    app.shared.config,
                     max(0.0, deadline - time.monotonic()),
                 )
                 if not started:
@@ -3698,129 +2861,13 @@ def build_http_server():
     return uvicorn.Server(config)
 
 
-def _pick_proposal[P: (PendingProposal, PendingDiploProposal)](
-    pending: list[P],
-    from_player: int,
-    proposal_id: str | int | None,
-    *,
-    kind: str,
-    section: str,
-    describe: Callable[[P], str],
-) -> tuple[P | None, str]:
-    """The proposal from *from_player* that an agent is answering, or None
-    and the reason there is no single match.
-
-    ``pending`` is what awaits the agent's answer in either mailbox. Without
-    a ``proposal_id`` the player's only proposal is meant; with several, none
-    is picked, because answering the wrong one cannot be undone.
-    """
-    candidates = [p for p in pending if p.from_player == from_player]
-    if not candidates:
-        return None, (
-            f"No pending {kind} proposal from P{from_player}. Pending "
-            f"proposals are listed under {section} in get_full_game_state; "
-            "one that was already answered cannot be answered again."
-        )
-    if proposal_id in (None, ""):
-        if len(candidates) == 1:
-            return candidates[0], ""
-        problem = (
-            f"P{from_player} has {len(candidates)} pending {kind} proposals, "
-            "so proposal_id is required"
-        )
-    else:
-        # An ID made only of digits may arrive as a JSON number.
-        wanted = str(proposal_id)
-        for p in candidates:
-            if p.proposal_id == wanted:
-                return p, ""
-        problem = (
-            f"No pending {kind} proposal {wanted} from P{from_player}"
-        )
-    log.warning("Proposal not answered: %s", problem)
-    listing = "".join(
-        f"\n  - proposal_id {p.proposal_id}: {describe(p)}" for p in candidates
-    )
-    return None, (
-        f"Error: {problem}. Nothing was answered. Pending from "
-        f"P{from_player}:{listing}"
-    )
-
-
-async def _mailbox_propose_trade(
-    app, seat, target: int, params: dict, resolved: dict[str, list[dict]]
-) -> str:
-    """Build a PendingProposal from flat params and file it in the mailbox.
-
-    ``resolved`` comes from :func:`_check_trade_items`.
-    """
-    mailbox = app.mailbox
-    agent_pid = seat.player_id
-    offer_items, request_items = _parse_trade_params(params, resolved)
-    proposer_items = [SerializedDealItem.from_params(it, agent_pid) for it in offer_items]
-    target_items = [SerializedDealItem.from_params(it, target) for it in request_items]
-
-    proposal = PendingProposal(
-        from_player=agent_pid,
-        to_player=target,
-        items_from_proposer=proposer_items,
-        items_from_target=target_items,
-        proposed_by="agent",
-    )
-    proposal_id = mailbox.propose(proposal)
-    return (
-        f"Trade proposed to P{target} — awaiting response. "
-        f"Proposal: {proposal_id}"
-    )
-
-
-async def _mailbox_propose_diplo(
-    app, seat, target: int, action_name: str
-) -> str:
-    """File a response-able diplo action to a managed civ or the human in the
-    diplo mailbox.
-
-    The action is NOT sent to the engine here.  Opening a session would let the
-    target's built-in AI auto-respond: during this turn only the proposer is
-    human-type, so every other player (managed, human, or not) is AI to the
-    engine and answers a freshly-opened session within seconds.
-
-    Managed-agent target: the agent records accept/reject on its own turn;
-    an accepted proposal is executed right then, target-local
-    (``_execute_diplo_agreement`` — the accepting agent is the local player
-    at that moment), and the outcome is reported in the accepting agent's
-    tool output.  The session is opened from the proposer, so the action's
-    direction (delegation/embassy belong to the proposer) is correct.
-
-    Human target: the human is notified at their next slot start; the
-    notification click opens a primed synthetic session (recipe steps 1–6)
-    whose native dialogue the human answers — a POSITIVE answer applies the
-    effect in-engine immediately and the proposer's drain only reports it
-    (status ``executed``).
-    """
-    diplo_mb = app.diplo_mailbox
-    agent_pid = seat.player_id
-    proposal = PendingDiploProposal(
-        from_player=agent_pid,
-        to_player=target,
-        action_name=action_name,
-        proposed_by="agent",
-    )
-    proposal_id = diplo_mb.propose(proposal)
-    return (
-        f"{action_name} proposed to P{target} — awaiting response. "
-        f"Proposal: {proposal_id}"
-    )
-
-
 async def _drain_diplo_proposals(
     diplo_mb: DiploMailbox, proposer_pid: int
 ) -> list[str]:
     """Report diplo proposals the proposer filed that have been answered.
 
     Execution happens at accept time on the *target's* turn
-    (``_execute_diplo_agreement`` — the old proposer-side execution via
-    ``send_diplomatic_action`` silently failed and is gone), so this drain is
+    (``GameState.respond_to_diplo_action``), so this drain is
     report-only: ``executed`` → the effect registered (recipe verification
     flip, or the human's own click on the native leader screen);
     ``rejected`` → declined; a lingering ``accepted`` means the accept-time
@@ -3848,455 +2895,3 @@ async def _drain_diplo_proposals(
             )
         diplo_mb.remove(proposal.proposal_id)
     return lines
-
-
-def _parse_trade_params(
-    params: dict, resolved: dict[str, list[dict]] | None = None
-) -> tuple[list[dict], list[dict]]:
-    """Parse flat trade params into (offer_items, request_items) lists.
-
-    ``resolved`` holds the items :func:`_check_trade_items` resolved against
-    the engine (resources, cities, great works, captives, war and research
-    agreements), under ``"offer"`` and ``"request"``; the simple items
-    (gold, favor, open borders, peace, alliance) are built here.
-    """
-    resolved = resolved or {}
-    offer_items: list[dict] = list(resolved.get("offer", []))
-    request_items: list[dict] = list(resolved.get("request", []))
-
-    offer_gold = params.get("offer_gold", 0)
-    offer_gpt = params.get("offer_gold_per_turn", 0)
-    offer_favor = params.get("offer_favor", 0)
-    offer_ob = params.get("offer_open_borders", False)
-    offer_peace = params.get("offer_peace", False)
-    offer_alliance = params.get("offer_alliance", "")
-    req_gold = params.get("request_gold", 0)
-    req_gpt = params.get("request_gold_per_turn", 0)
-    req_favor = params.get("request_favor", 0)
-    req_ob = params.get("request_open_borders", False)
-
-    if offer_gold > 0:
-        offer_items.append({"type": "GOLD", "amount": offer_gold, "duration": 0})
-    if offer_gpt > 0:
-        offer_items.append(
-            {"type": "GOLD", "amount": offer_gpt, "duration": MULTI_TURN_DEAL_DURATION}
-        )
-    if offer_favor > 0:
-        offer_items.append({"type": "FAVOR", "amount": offer_favor})
-    if offer_ob:
-        offer_items.append({"type": "AGREEMENT", "subtype": "OPEN_BORDERS"})
-    if offer_peace:
-        offer_items.append({"type": "AGREEMENT", "subtype": "MAKE_PEACE"})
-        request_items.append({"type": "AGREEMENT", "subtype": "MAKE_PEACE"})
-    if offer_alliance:
-        offer_items.append(
-            {"type": "AGREEMENT", "subtype": "ALLIANCE", "alliance_type": offer_alliance.upper()}
-        )
-        request_items.append(
-            {"type": "AGREEMENT", "subtype": "ALLIANCE", "alliance_type": offer_alliance.upper()}
-        )
-    if req_gold > 0:
-        request_items.append({"type": "GOLD", "amount": req_gold, "duration": 0})
-    if req_gpt > 0:
-        request_items.append(
-            {"type": "GOLD", "amount": req_gpt, "duration": MULTI_TURN_DEAL_DURATION}
-        )
-    if req_favor > 0:
-        request_items.append({"type": "FAVOR", "amount": req_favor})
-    if req_ob:
-        request_items.append({"type": "AGREEMENT", "subtype": "OPEN_BORDERS"})
-
-    return offer_items, request_items
-
-
-def _engine_trade_items(
-    params: dict, resolved: dict[str, list[dict]]
-) -> tuple[list[dict], list[dict]]:
-    """:func:`_parse_trade_params` for a deal the executor sends to a built-in
-    AI civ: the items without their label.
-
-    The label is display text for the mailbox and no deal is built from it.
-    The executor validates these items like any agent input, and would refuse
-    the label for its spaces and brackets.
-    """
-    offer_items, request_items = (
-        [{k: v for k, v in item.items() if k != "label"} for item in items]
-        for items in _parse_trade_params(params, resolved)
-    )
-    return offer_items, request_items
-
-
-def _trade_item_refs(
-    params: dict, proposer_pid: int, target_pid: int
-) -> list[tuple[str, dict, dict]]:
-    """The items of a deal's flat params that are resolved against the
-    engine, as ``(side, ref, meta)``: ``side`` is ``"offer"`` or
-    ``"request"``, ``ref`` the :func:`build_trade_items_check` entry, ``meta``
-    what the agent gave beyond it (a resource amount)."""
-    refs: list[tuple[str, dict, dict]] = []
-    for side, giver, receiver in (
-        ("offer", proposer_pid, target_pid),
-        ("request", target_pid, proposer_pid),
-    ):
-        base = {"from": giver, "to": receiver}
-        for name, amount in parse_resource_list(params.get(f"{side}_resources", "") or ""):
-            refs.append((side, {"kind": "RESOURCE", **base, "name": name}, {"amount": amount}))
-        for owner, city_id in params.get(f"{side}_cities", None) or []:
-            refs.append((side, {"kind": "CITY", **base, "owner": owner, "id": city_id}, {}))
-        for index in params.get(f"{side}_great_works", None) or []:
-            refs.append((side, {"kind": "GREATWORK", **base, "id": index}, {}))
-        for captive in params.get(f"{side}_captives", None) or []:
-            refs.append((side, {"kind": "CAPTIVE", **base, "id": captive}, {}))
-        war_target = params.get(f"{side}_third_party_war", None)
-        if war_target is not None:
-            refs.append(
-                (side, {"kind": "AGREEMENT", **base, "sub": "THIRD_PARTY_WAR", "value": war_target}, {})
-            )
-        # Both sides commit to a joint war, so each side gets the item.
-        joint_war = params.get("joint_war_target", None)
-        if joint_war is not None:
-            refs.append(
-                (side, {"kind": "AGREEMENT", **base, "sub": "JOINT_WAR", "value": joint_war}, {})
-            )
-    tech = params.get("research_agreement_tech", "")
-    if tech:
-        refs.append(
-            (
-                "offer",
-                {"kind": "AGREEMENT", "from": proposer_pid, "to": target_pid,
-                 "sub": "RESEARCH_AGREEMENT", "tech": tech},
-                {},
-            )
-        )
-    return refs
-
-
-def _resource_item(ref: dict, meta: dict, parts: list[str]) -> tuple[str | None, dict | None]:
-    """The deal item for a resource the check resolved (``REF|i|RES|...``),
-    or the error for the agent.
-
-    The engine trades an accumulating (strategic) resource as a lump sum of a
-    given amount and any other (luxury) resource as one copy for 30 turns, so
-    a strategic entry must carry an amount (``RESOURCE_IRON:20``), a luxury
-    entry must not, and the giver must have enough to give.
-    """
-    name, amount, giver, receiver = ref["name"], meta["amount"], ref["from"], ref["to"]
-    lump, res_class, max_amount, valid = parts[0] == "1", parts[1], _int(parts[2]), parts[3] == "1"
-    if max_amount <= 0:
-        kind = "bonus resources cannot be traded" if res_class == "RESOURCECLASS_BONUS" else "none to trade"
-        return f"P{giver} has no {name} to trade ({kind}).", None
-    if lump and amount is None:
-        return (
-            f"{name} is a strategic resource, traded as a one-off amount: give the "
-            f"amount, e.g. {name}:{max(1, min(max_amount, 10))} (P{giver} can give "
-            f"up to {max_amount}).",
-            None,
-        )
-    if not lump and amount is not None:
-        return (
-            f"{name} is traded as one copy for {MULTI_TURN_DEAL_DURATION} turns: "
-            f"give it without an amount ({name}).",
-            None,
-        )
-    if lump and amount > max_amount:
-        return f"P{giver} can give at most {max_amount} {name}, not {amount}.", None
-    if not valid:
-        return (
-            f"P{receiver} cannot take {name} now (the game reports no room under its cap).",
-            None,
-        )
-    if lump:
-        return None, {"type": "RESOURCE", "name": name, "amount": amount, "duration": 0}
-    return None, {
-        "type": "RESOURCE", "name": name, "amount": 1, "duration": MULTI_TURN_DEAL_DURATION,
-    }
-
-
-def _resolved_item(ref: dict, parts: list[str]) -> dict:
-    """The deal item for a city, great work, captive or agreement the check
-    resolved (``REF|i|OK|<subtype>|<value>|<war type>|<duration>|<text>``),
-    with the engine's values."""
-    subtype, value, war_type, duration = (_int(p) for p in parts[:4])
-    label = "|".join(parts[4:])
-    kind = ref["kind"]
-    if kind == "CITY":
-        return {"type": "CITY", "subtype": subtype, "value_type": value, "label": label}
-    if kind == "GREATWORK":
-        return {"type": "GREAT_WORK", "subtype": subtype, "value_type": value, "label": label}
-    if kind == "CAPTIVE":
-        return {"type": "CAPTIVE", "value_type": value, "label": label}
-    return {
-        "type": "AGREEMENT", "subtype": ref["sub"], "value_type": value,
-        "war_type": war_type, "duration": duration, "label": label,
-    }
-
-
-async def _check_trade_items(
-    gs: GameState, proposer_pid: int, target_pid: int, params: dict
-) -> tuple[str | None, dict[str, list[dict]]]:
-    """Resolve the items of a deal's flat params against the live game.
-
-    Resources, cities, great works, captives and war/research agreements are
-    matched against the engine's possible deal items (trade_items_check.lua),
-    which also gives the values their deal items need (a city's subtype, a
-    great work's type, a war's WarType). Runs before routing, so a mailbox
-    proposal is refused when it is made rather than when it is accepted.
-
-    Returns ``(error, items)``: an error message for the agent, or *None* and
-    the deal items for :func:`_parse_trade_params` under ``"offer"`` and
-    ``"request"``.
-    """
-    refs = _trade_item_refs(params, proposer_pid, target_pid)
-    if not refs:
-        return None, {}
-    try:
-        lines = await gs.conn.execute_write(
-            build_trade_items_check([ref for _, ref, _ in refs])
-        )
-    except Exception as e:
-        log.warning("Trade item check failed", exc_info=True)
-        return f"trade item check failed: {e}", {}
-
-    results: dict[int, list[str]] = {}
-    for line in lines:
-        parts = line.split("|")
-        if parts[0] == "REF" and len(parts) >= 3:
-            results[_int(parts[1])] = parts[2:]
-
-    errors: list[str] = []
-    items: dict[str, list[dict]] = {"offer": [], "request": []}
-    for i, (side, ref, meta) in enumerate(refs):
-        result = results.get(i)
-        if result is None:
-            log.warning("Trade item check gave no result for %s: %s", ref, lines)
-            errors.append(f"the trade item check gave no result for {ref}.")
-        elif result[0] == "RES":
-            error, item = _resource_item(ref, meta, result[1:])
-            if error:
-                errors.append(error)
-            else:
-                items[side].append(item)
-        elif result[0] == "OK":
-            items[side].append(_resolved_item(ref, result[1:]))
-        elif result[0] == "ERR":
-            log.warning("Trade item check failed for %s: %s", ref, result)
-            errors.append(f"could not read the tradeable items from the game ({'|'.join(result[1:])}).")
-        else:  # NO
-            errors.append("|".join(result[1:]) + ".")
-    if errors:
-        # A joint war is checked for both sides, usually with the same reason.
-        return " ".join(dict.fromkeys(errors)), {}
-    return None, items
-
-
-async def _check_open_borders_civics(
-    gs: GameState, proposer_pid: int, target_pid: int, params: dict
-) -> str | None:
-    """Guard: parties granting Open Borders must have the Early Empire civic.
-
-    Open Borders is unlocked by the Early Empire civic, and the party
-    *granting* it is the one that must have it: ``offer_open_borders`` → the
-    proposer grants; ``request_open_borders`` → the target grants.  Returns an
-    error message for the first violating party, or *None* when the deal is
-    allowed (or contains no Open Borders items).
-    """
-    offer_ob = bool(params.get("offer_open_borders", False))
-    request_ob = bool(params.get("request_open_borders", False))
-    if not offer_ob and not request_ob:
-        return None
-
-    # HasCivic is GameCore-safe, so execute_read suffices. One round-trip
-    # checks both parties; output: EE|<proposer_pid>=0|<target_pid>=1
-    lua = (
-        'local ee = GameInfo.Civics["CIVIC_EARLY_EMPIRE"] '
-        "local eeIdx = ee and ee.Index or -1 "
-        "local function hasEE(pid) "
-        '  if pid < 0 or not Players[pid] or not Players[pid]:IsAlive() then return false end '
-        "  if eeIdx < 0 then return false end "
-        "  local ok, res = pcall(function() return Players[pid]:GetCulture():HasCivic(eeIdx) end) "
-        "  return ok and res == true "
-        "end "
-        f'print("EE|{proposer_pid}=" .. (hasEE({proposer_pid}) and "1" or "0") '
-        f'  .. "|{target_pid}=" .. (hasEE({target_pid}) and "1" or "0")) '
-        'print("---END---")'
-    )
-    try:
-        lines = await gs.conn.execute_read(lua)
-    except Exception as e:
-        return f"Open Borders civic check failed: {e}"
-
-    proposer_has: bool | None = None
-    target_has: bool | None = None
-    for line in lines:
-        if line.startswith("EE|"):
-            for field in line[3:].split("|"):
-                if "=" in field:
-                    pid_s, val = field.split("=", 1)
-                    try:
-                        pid = int(pid_s)
-                    except ValueError:
-                        continue
-                    has = val == "1"
-                    if pid == proposer_pid:
-                        proposer_has = has
-                    elif pid == target_pid:
-                        target_has = has
-            break
-
-    if proposer_has is None or target_has is None:
-        return (
-            "Open Borders requires the Early Empire civic, but the civic "
-            "status check returned no result."
-        )
-    if offer_ob and not proposer_has:
-        return (
-            "Open Borders requires the Early Empire civic, which you "
-            f"(P{proposer_pid}) do not have."
-        )
-    if request_ob and not target_has:
-        return (
-            "Open Borders requires the Early Empire civic, which "
-            f"P{target_pid} does not have."
-        )
-    return None
-
-
-async def _check_diplo_action_validity(
-    gs: GameState, other_player_id: int, action_name: str
-) -> tuple[bool, str]:
-    """Run ``IsDiplomaticActionValid`` for a response-able diplo action
-    against the live game.
-
-    Returns ``(True, "")`` if the action is valid, otherwise
-    ``(False, "<reason>")`` — the ``ERR:INVALID|...`` string the Lua guard
-    bailed with (or a connection error message).  Used to gate mailbox
-    filing of agent→human proposals, so the human is never asked to answer
-    a doomed proposal (already friends, delegation obsolete after
-    Diplomatic Service, ...).
-    """
-    from civ_mcp.lua import diplomacy as diplo_lua
-
-    lua = diplo_lua.build_check_diplo_action_validity(
-        other_player_id, action_name
-    )
-    try:
-        lines = await gs.conn.execute_write(lua, perspective=False)
-    except Exception as e:
-        return False, f"validity check failed: {e}"
-    for line in lines:
-        if line.startswith("OK|"):
-            return True, ""
-        if line.startswith("ERR:"):
-            return False, line[4:]
-    return False, "validity check returned no result"
-
-
-async def _check_proposal_eligibility(
-    gs: GameState, other_player_id: int, kind: str
-) -> tuple[bool, str]:
-    """Run the peace/alliance eligibility guard against the live game.
-
-    Returns ``(True, "")`` if the proposal is allowed, otherwise
-    ``(False, "<reason>")`` where ``<reason>`` is the ``ERR:REASON|...``
-    string the Lua guard bailed with (or a connection error message).
-    """
-    from civ_mcp.lua import diplomacy as diplo_lua
-
-    lua = diplo_lua.build_check_proposal_eligibility(other_player_id, kind)
-    try:
-        lines = await gs.conn.execute_write(lua, perspective=False)
-    except Exception as e:
-        return False, f"eligibility check failed: {e}"
-    for line in lines:
-        if line.startswith("OK|"):
-            return True, ""
-        if line.startswith("ERR:"):
-            # Strip the leading "ERR:" for a cleaner message.
-            return False, line[4:]
-    return False, "eligibility check returned no result"
-
-
-async def _execute_mailbox_deal(
-    gs: GameState, mailbox: DealMailbox, proposal: PendingProposal, accepter_pid: int
-) -> str:
-    """Execute a mailbox proposal via the forced-deal primitive."""
-    # Determine who the accepter is relative to the proposal.
-    # If the accepter is the original proposer's target, the deal is
-    # accepted as-is.  If the accepter is the proposer themselves...
-    # that shouldn't happen (they can't accept their own proposal).
-    from civ_mcp.lua import diplomacy as diplo_lua
-
-    lua = handoff.build_execute_deal_lua(proposal, accepter_pid)
-    # Take the proposal before the first await: an accept that arrives while
-    # this one is executing must not run the deal a second time.
-    if mailbox.begin_execution(proposal.proposal_id) is None:
-        log.warning(
-            "Proposal %s was accepted twice; the second accept was ignored",
-            proposal.proposal_id,
-        )
-        return (
-            f"Proposal {proposal.proposal_id} is no longer pending: it has "
-            "already been answered or is being executed."
-        )
-    try:
-        lines = await gs.conn.execute_write(lua, perspective=False)
-        log_deal_warnings(lines)
-    except Exception as e:
-        log.warning(
-            "Execution of proposal %s failed; it stays pending",
-            proposal.proposal_id,
-            exc_info=True,
-        )
-        mailbox.abort_execution(proposal.proposal_id)
-        return f"Deal execution failed: {e}"
-    reason = deal_invalid_reason(lines)
-    if reason is not None:
-        mailbox.invalidate(proposal.proposal_id, reason)
-        return (
-            f"The deal can no longer go through and was cancelled: {reason}. "
-            f"P{proposal.from_player} will be told."
-        )
-    result = next((l for l in lines if l.startswith("DEAL_EXECUTED|")), None)
-    if result is None:
-        log.warning(
-            "Execution of proposal %s gave no result; it stays pending: %s",
-            proposal.proposal_id,
-            lines,
-        )
-        mailbox.abort_execution(proposal.proposal_id)
-        return f"Deal execution failed: {' '.join(lines) or 'no output'}"
-    mailbox.accept(proposal.proposal_id)
-    return (
-        f"Deal accepted and executed: {result}\n"
-        f"Proposal {proposal.proposal_id} resolved."
-    )
-
-def _format_mailbox_item(item: SerializedDealItem, indent: str = "  ") -> str:
-    """One-line summary of a mailbox deal item.
-
-    The label, when the item has one, is the shared deal item text
-    (``mcpItemText`` in deal_helpers.lua): the deal shim sets it on items the
-    human built, and the trade item check on cities, great works, captives and
-    agreements an agent named. Other items are described from their fields.
-    """
-    if item.label:
-        return f"{indent}- {item.label}\n"
-    t = item.item_type.upper()
-    if t == "GOLD":
-        if item.duration > 0:
-            return f"{indent}- {item.amount} Gold per turn ({item.duration} turns)\n"
-        return f"{indent}- {item.amount} Gold\n"
-    if t == "RESOURCE":
-        base = item.name or f"Resource (id={item.value_type})"
-        if item.duration > 0:
-            # Luxury: copies for a number of turns.
-            copies = f" x{item.amount}" if item.amount != 1 else ""
-            return f"{indent}- {base}{copies} ({item.duration} turns)\n"
-        # Strategic: a one-off amount.
-        return f"{indent}- {item.amount} {base}\n"
-    if t == "FAVOR":
-        return f"{indent}- {item.amount} Diplomatic Favor\n"
-    if t == "AGREEMENT":
-        return f"{indent}- Agreement ({item.subtype})\n"
-    log.warning("Mailbox item without a label: %s", item)
-    return f"{indent}- {t} (value={item.value_type}, amount={item.amount})\n"

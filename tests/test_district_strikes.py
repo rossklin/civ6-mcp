@@ -55,7 +55,6 @@ class TestSharedStrikeRules:
             assert lua.count("CityManager.GetCommandTargets(") == 1
             assert lua.count("CombatManager.SimulateAttackInto(") == 1
             assert "__" not in lua
-            assert lua.rstrip().endswith('print("---END---")')
         for template in ("district_strikes.lua", "city_attack.lua"):
             text = load_lua_template(template)
             assert "GetCommandTargets" not in text
@@ -99,7 +98,7 @@ class TestCityAttackCommand:
     def test_district_tile_selects_an_encampment(self):
         lua = lq.build_city_attack(3, 11, 13, 9, 14)
         assert "local dx, dy = 9, 14" in lua
-        assert "ERR:NO_STRIKE_DISTRICT" in lua
+        assert "NO_STRIKE_DISTRICT|" in lua
 
     def test_district_tile_needs_both_coordinates(self):
         with pytest.raises(ValueError):
@@ -109,20 +108,19 @@ class TestCityAttackCommand:
         lua = lq.build_city_attack(3, 11, 13)
         order = lua.index("CityManager.RequestCommand(")
         for err in (
-            "ERR:CITY_NOT_FOUND",
-            "ERR:NOT_VISIBLE",
-            "ERR:DISTRICT_TARGET",
-            "ERR:NOT_MILITARY",
-            "ERR:NOT_AT_WAR",
-            "ERR:NO_ENEMY",
-            "ERR:NOT_A_TARGET",
-            "ERR:NO_WALLS",
-            "ERR:NO_TARGETS",
-            "ERR:CANNOT_ATTACK",
+            "mcpOwnCity(cityId)",
+            "NOT_VISIBLE|",
+            "DISTRICT_TARGET|",
+            "NOT_MILITARY|",
+            "NOT_AT_WAR|",
+            "NO_ENEMY|",
+            "NOT_A_TARGET|",
+            "NO_WALLS|",
+            "NO_TARGETS|",
+            "CANNOT_ATTACK|",
         ):
             assert lua.index(err) < order
-        assert "pCity:GetID() ~= cityId" in lua
-        assert "OK:CITY_RANGE_ATTACK|" in lua
+        assert "CITY_RANGE_ATTACK|" in lua
 
     def test_game_state_refuses_half_a_district_tile(self):
         from civ_mcp.game_state import GameState
@@ -138,72 +136,16 @@ class TestCityAttackCommand:
         out = asyncio.run(gs.city_attack(3, 11, 13, district_x=9))
         assert out.startswith("Error: BAD_PARAMS")
 
-    def _strike(self, read_replies):
-        """Run city_attack against a fake connection; returns (text, conn)."""
-        from civ_mcp.game_state import GameState
-
-        class Conn:
-            def __init__(self):
-                self.reads: list[str] = []
-                self.writes = 0
-
-            async def execute_write(self, lua):
-                self.writes += 1
-                return ["OK:CITY_RANGE_ATTACK|Ur -> UNIT_SCOUT@14,11|est_damage:48"]
-
-            async def execute_read(self, lua):
-                self.reads.append(lua)
-                return read_replies[min(len(self.reads), len(read_replies)) - 1]
-
-        gs = GameState.__new__(GameState)
-        gs.conn = Conn()
-        return asyncio.run(gs.city_attack(3, 14, 11)), gs.conn
-
-    def test_outcome_is_read_from_gamecore_without_an_attacker(self, monkeypatch):
-        """InGame shows the new HP a moment late, so the target is read in
-        GameCore with the query attack_unit uses: once before the order, then
-        polled until the HP changes."""
-        import civ_mcp.game_state as game_state
-
-        async def no_sleep(_):
-            return None
-
-        monkeypatch.setattr(game_state.asyncio, "sleep", no_sleep)
-
-        def scout(hp):
-            return ["ATTACKER|none", f"TARGET|MILITARY|UNIT_SCOUT|0|5|{hp}|100|0|0|0"]
-
-        text, conn = self._strike([scout(70), scout(70), scout(18)])
-        assert text.endswith("Post-combat: enemy HP: 70 -> 18/100")
-        assert "your" not in text
-        # One order, the rest are GameCore reads
-        assert conn.writes == 1 and len(conn.reads) == 3
-        assert "local attackerId = nil" in conn.reads[0]
-        assert "__" not in conn.reads[0]
-
-        text, _ = self._strike([scout(18), ["ATTACKER|none"]])
-        assert text.endswith("Post-combat: enemy HP: 18 -> KILLED")
-
-        text, conn = self._strike([scout(70)])
-        assert len(conn.reads) == 5
-        assert "has not changed (70/100)" in text
-
-        # Without the state before it, no strike is ordered
-        text, conn = self._strike([["ERR:DISTRICT_LOOKUP|boom"]])
-        assert text.startswith("Error: COMBAT_STATE_UNREADABLE")
-        assert conn.writes == 0
-
-    def test_outcome_query_still_checks_a_unit_attackers_id(self):
-        lua = lq.build_attack_outcome_query(7, 12, 4)
-        assert "local attackerId = 7" in lua
-        assert "attacker:GetID() ~= attackerId" in lua
+    def test_strike_and_attack_word_the_outcome_the_same(self):
+        for lua in (lq.build_city_attack(3, 11, 13), lq.build_attack_unit(7, 11, 13)):
+            assert "attackTargetOutcome(before.target)" in lua
 
     def test_executor_accepts_the_optional_district_params(self):
-        from civ_mcp.command_executor import _bind_to_signature
+        from civ_mcp.commands import bind_params
         from civ_mcp.game_state import GameState
 
-        bound = _bind_to_signature(
-            GameState.city_attack,
+        bound = bind_params(
+            GameState.__new__(GameState).city_attack,
             {"city_id": 3, "target_x": 11, "target_y": 13, "district_x": 9, "district_y": 14},
         )
         assert bound["district_x"] == 9 and bound["district_y"] == 14

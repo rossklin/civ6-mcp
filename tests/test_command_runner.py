@@ -9,9 +9,15 @@ import pytest
 from civ_mcp import command_executor, command_runner, handoff
 from civ_mcp import lua as lq
 from civ_mcp.change_tracker import Changes
-from civ_mcp.command_runner import CommandSyncError, run_command
+from civ_mcp.command_runner import CommandSyncError, await_echo, run_command, sync
+from civ_mcp.commands import command
 from civ_mcp.game_state import GameState
-from civ_mcp.lua.command_sync import build_command_report, build_command_start
+from civ_mcp.lua.command_sync import (
+    build_command_report,
+    build_command_start,
+    build_no_command,
+)
+from helpers import make_game
 
 _COMMAND = "local function start() end local function report(before) end"
 
@@ -26,11 +32,14 @@ class _Conn:
 
     async def execute_write(self, lua):
         self.sent.append(lua)
-        return self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+        reply = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
 
 
 def _gs(*replies) -> GameState:
-    return GameState(_Conn(*replies))
+    return make_game(_Conn(*replies))
 
 
 @pytest.fixture
@@ -100,6 +109,64 @@ class TestRunCommand:
         with pytest.raises(CommandSyncError):
             asyncio.run(run_command(_gs(*replies), _COMMAND))
 
+    def test_a_follow_up_order_is_waited_for_too(self, cleared):
+        gs = _gs(["SENT|4"], ["SENT|5"], ["ERR|ATTACK_NOT_MADE|Cancelled."])
+        result = asyncio.run(run_command(gs, _COMMAND))
+        assert result == "Error: ATTACK_NOT_MADE|Cancelled."
+        assert gs.conn.sent[1:] == [build_command_report(4), build_command_report(5)]
+
+    def test_endless_follow_up_orders_are_stopped(self, cleared):
+        with pytest.raises(CommandSyncError, match="TOO_MANY_ROUNDS"):
+            asyncio.run(run_command(_gs(["SENT|1"]), _COMMAND))
+
+    def test_a_failed_report_query_is_asked_again(self, cleared, monkeypatch):
+        """The order is out: a lost reply must not pass for a failed command."""
+        monkeypatch.setattr(command_runner, "SYNC_TIMEOUT_SECONDS", 5)
+        gs = _gs(["SENT|1"], ConnectionError("gone"), ["OK|done"])
+        assert asyncio.run(run_command(gs, _COMMAND)) == "done"
+        assert cleared == []
+
+    def test_a_caller_that_holds_the_lock(self, cleared):
+        gs = _gs(["SENT|1"], ["WAIT|true"], ["OK|done"])
+
+        async def as_end_turn_does():
+            async with gs.conn.end_turn_lock:
+                return await asyncio.wait_for(
+                    run_command(gs, _COMMAND, lock_held=True), 5
+                )
+
+        assert asyncio.run(as_end_turn_does()) == "done"
+        assert cleared == ["popups", "diplomacy"]
+
+
+class TestSync:
+    def test_waits_for_the_echo(self, cleared):
+        gs = _gs(["SENT|3"], ["OK|"])
+        asyncio.run(sync(gs))
+        assert gs.conn.sent == [
+            build_command_start(build_no_command()),
+            build_command_report(3),
+        ]
+
+    @pytest.mark.parametrize("replies", [(["SENT|1"], ["WAIT|true"]), (["FAIL|x"],)])
+    def test_raises_without_an_echo(self, cleared, replies):
+        with pytest.raises(CommandSyncError):
+            asyncio.run(sync(_gs(*replies)))
+
+    @pytest.mark.parametrize(
+        ("replies", "why"),
+        [
+            ((["SENT|1"], ["OK|"]), ""),
+            ((["SENT|1"], ["WAIT|true"]), "marker reached in GameCore: true"),
+            ((["FAIL|boom"],), "FAIL boom"),
+            (([],), "no usable reply"),
+        ],
+    )
+    def test_await_echo_says_why_and_closes_nothing(self, cleared, replies, why):
+        result = asyncio.run(await_echo(_Conn(*replies), 0))
+        assert (why in result) if why else result == ""
+        assert cleared == []
+
 
 class TestBatch:
     def _run(self, monkeypatch, replies, commands):
@@ -145,6 +212,45 @@ class TestBatch:
         )
         assert out == ["move_unit: Error: NO_MOVES|x", "move_unit: MOVING_TO|8,5"]
 
+    _PEACE = {"action": "propose_peace", "params": {"other_player_id": 3}}
+
+    def _peace_sent(self, monkeypatch):
+        @command(sync_after=True)
+        async def propose_peace(self, other_player_id: int) -> str:
+            return "PROPOSED"
+
+        monkeypatch.setattr(GameState, "propose_peace", propose_peace)
+
+    def test_other_commands_are_synced_by_the_executor(self, cleared, monkeypatch):
+        self._peace_sent(monkeypatch)
+        gs, out = self._run(
+            monkeypatch,
+            [["SENT|1"], ["OK|"], ["SENT|2"], ["OK|MOVING_TO|6,5"]],
+            [self._PEACE, self._MOVES[0]],
+        )
+        assert out == ["propose_peace: PROPOSED", "move_unit: MOVING_TO|6,5"]
+        assert gs.conn.sent[0] == build_command_start(build_no_command())
+
+    def test_a_lost_sync_after_another_command_stops_the_batch(
+        self, cleared, monkeypatch
+    ):
+        self._peace_sent(monkeypatch)
+        _, out = self._run(
+            monkeypatch, [["SENT|1"], ["WAIT|true"]], [self._PEACE, *self._MOVES]
+        )
+        assert out[0] == "propose_peace: PROPOSED"
+        assert out[1].startswith("propose_peace: Error: SYNC_TIMEOUT|")
+        assert out[2].endswith("move_unit, move_unit")
+
+    def test_a_stopped_batch_files_no_proposal(self, cleared, monkeypatch):
+        """Mailbox commands keep their place in the batch."""
+        trade = {"action": "propose_trade", "params": {"other_player_id": 0, "offer_gold": 5}}
+        gs, out = self._run(
+            monkeypatch, [["SENT|1"], ["WAIT|true"]], [self._MOVES[0], trade]
+        )
+        assert out[1].endswith(": propose_trade")
+        assert gs.shared.deals.pending_count == 0
+
 
 class TestScripts:
     def test_scripts_are_complete(self):
@@ -153,10 +259,6 @@ class TestScripts:
             left = lua.replace("__MCP_command", "")
             assert "__" not in left
             assert lua.rstrip().endswith('print("---END---")')
-
-    def test_the_command_does_not_print(self):
-        """report() runs from a later script, where its prints are dropped."""
-        assert "print(" not in lq.build_move_unit(7, 1, 2)
 
     def test_install_needs_both_listeners(self):
         class Conn:

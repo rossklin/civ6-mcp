@@ -55,7 +55,7 @@ Example:
         {"action": "set_city_production", "params": {"city_id": 3, "item_type": "UNIT", "item_name": "UNIT_SETTLER"}},
         {"action": "set_research", "params": {"tech_name": "TECH_IRON_WORKING"}}]
 
-Commands execute in order. Movement/attack commands return positions and combat results inline. After the last command the batch lists what it changed as a whole: newly revealed tiles, hostile units (barbarians and civs you are at war with) that came into view or went out of view, neutral units (everyone else's, including city-states and allies) that came into view, civilizations and city-states met, new units of yours (with their ids), units no longer on the map, HP changes of your units, cities founded, lost, grown or shrunk, and techs and civics completed. A unit standing on a newly revealed tile is shown in that tile's line only. A foreign unit seen only midway through a batch is not listed, so you can call this tool multiple times per turn to scout first, then act on what you learn. Prefer fewer, larger batches where possible.
+The whole batch is checked before anything runs: if one command has an unknown action, or an unknown, missing or malformed param, nothing is executed and the result names every problem. Correct those and send the batch again. Commands execute in order, and each one starts only when the game shows the result of the one before. Movement/attack commands return positions and combat results inline. After the last command the batch lists what it changed as a whole: newly revealed tiles, hostile units (barbarians and civs you are at war with) that came into view or went out of view, neutral units (everyone else's, including city-states and allies) that came into view, civilizations and city-states met, new units of yours (with their ids), units no longer on the map, HP changes of your units, cities founded, lost, grown or shrunk, and techs and civics completed. A unit standing on a newly revealed tile is shown in that tile's line only. A foreign unit seen only midway through a batch is not listed, so you can call this tool multiple times per turn to scout first, then act on what you learn. Prefer fewer, larger batches where possible.
 
 Conventions:
     - Coordinates: ``target_x``/``target_y`` are map tiles.
@@ -129,7 +129,7 @@ Messaging (managed-player chat; see MESSAGES in state):
 - Optional `"animation"` for a message to the human: how your leader acts on the leader screen. A mood (`HAPPY`, `NEUTRAL`, `UNHAPPY`) joined to `IDLE` (just the pose), `POSITIVE` (an approving gesture) or `NEGATIVE` (a disapproving gesture), for example `{"action": "send_message", "params": {"other_player_id": 0, "text": "Stay out of my jungle.", "animation": "UNHAPPY_NEGATIVE"}}`. Left out, the leader stands in the pose that matches the game's own relationship mood.
 
 Governance:
-- `{"action": "set_policies", "params": {"assignments": {"<slot_index>": "POLICY_TYPE"}}}` — assignments maps EVERY slot of your current government to the policy to place in it (slot indices and types are in the Policies section of game state). A government is only valid with all slots filled, so the assignment must be complete: all slots are refilled in one atomic change and there is no partial update. Setting policies is free immediately after completing a civic or changing government.
+- `{"action": "set_policies", "params": {"assignments": {"<slot_index>": "POLICY_TYPE"}}}` — assignments maps EVERY slot of your current government to the policy to place in it (slot indices and types are in the Policies section of game state). A government is only valid with all slots filled, so the assignment must be complete: all slots are refilled in one atomic change and there is no partial update. Setting policies is free immediately after completing a civic or changing government. At other times it costs gold; if you cannot pay, nothing is changed and the result names the price.
 - `{"action": "change_government", "params": {"government_type": "GOVERNMENT_OLIGARCHY"}}` — unlocked governments with their slot layouts and bonuses are listed in the Policies section. The result reports the new government's slots (cards carried over from the old government and which slots are EMPTY); follow up with `set_policies` to fill every slot.
 - `{"action": "appoint_governor", "params": {"governor_type": "GOVERNOR_THE_CARDINAL"}}`
 - `{"action": "assign_governor", "params": {"governor_type": "GOVERNOR_THE_CARDINAL", "city_id": 3}}` — assign a governor to one of your cities. A governor already in the city is replaced. Some governors can also go abroad; the Governors section says which. Give exactly one target:
@@ -209,14 +209,13 @@ Command output:
 - A notification can be out of date within a batch. For example "Choose a Technology" can appear after `found_city` although `set_research` is in the same batch. If the command that resolves it reports success, ignore the notification.
 - `STOPPED_MID_PATH (moves exhausted)` means the unit ran out of movement points or hit a blocker before it reached the target. This can happen even if the unit has movement points left, if the points are not sufficient to enter the next tile.
 - `SYNC_TIMEOUT` means that an order was sent but the game did not show its result in time. The rest of the batch is then not run, and is listed after `NOT RUN`. Call `get_full_game_state` to see what happened before you give more orders.
-- `moves_left:N` at the end of a move's output is the unit's movement points after the move.
+- `moves_left:N` in the output of a unit's command is its movement points afterwards, and `charges_left:N` its build or spread charges. `unit_action` shows them only when they changed.
 - The attacker's position is not reported after a melee kill, because the attacker always moves to the target's tile.
 - A formation move reports the position of one unit only. All units of a formation are by definition on the same tile.
-- `skip_remaining_units` reports how many units it fortified, healed and skipped, not which ones.
+- `skip_remaining_units` reports how many units it fortified, healed and skipped, not which ones. It gives the ids of units that still need orders afterwards.
 - When one of your units dies, the report does not say what killed it.
 - A tribal village gives one random reward out of many: gold, faith, XP, era score, a tech or civic boost, population, a unit and others. What the `game:` lines show is the whole reward, also when it is only XP and era score.
 - The population reward of a tribal village is reported at the tile of the unit that entered the village, and the city that grew is not named. The population goes to your nearest city.
-- Command output for actions related to diplomacy, trade and messages is ordered separately from other actions.
 - `send_message` confirmation is truncated, the whole message is still sent.
 
 Unit actions:
@@ -472,7 +471,7 @@ Do not use `WebFetch` or web search to look up rules. It would cause a blocking 
 - Attacking consumes all remaining movement.
 - Attacking a target that is too far away will cause your unit to move towards it, expending all movement without completing the attack.
 - If your unit is next to the target but has too few movement points left to enter its tile, the attack does not happen: `attack_unit` says so and cancels the order. The unit keeps its remaining movement points.
-- `TARGET_GONE` means an earlier attack already killed that target or captured that city. Nothing was ordered, so the unit can still act.
+- `NO_ENEMY` for a target you attacked earlier in the same batch means that the earlier attack already killed it. Nothing was ordered, so the unit can still act.
 - Ranged attacks don't take damage; melee attacks do
 - Forests/mountains block ranged LOS — targets with blocked LOS are filtered from attack lists
 - Fortified units: +4 defense

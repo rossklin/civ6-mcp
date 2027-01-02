@@ -1,10 +1,9 @@
--- Declare war on a player and leave the session open for the animation.
+-- Declare war on a player and leave the session open.
 --
 -- Wars validate via CanDeclareWarOn (not IsDiplomaticActionValid) and the
--- session is deliberately NOT closed in this chunk: the declaration leader
--- animation plays first. Python schedules the close + the DAV-context
--- Close() dismiss ~8s later (game_state._cleanup_war_diplomacy:
--- build_war_close_session, then handoff.build_dismiss_leader_screen_lua).
+-- session is deliberately NOT closed in this chunk: Python closes it and the
+-- leader screen as soon as the screen is up
+-- (diplo_session.end_war_declaration).
 --
 -- One-way statements (denounce) have their own template
 -- (build_send_diplo_statement.lua — same-chunk close + sweep); response-able
@@ -41,8 +40,7 @@ local sid = DiplomacyManager.FindOpenSessionID(me, target)
 if sid and sid >= 0 then
     DiplomacyManager.AddResponse(sid, me, "POSITIVE")
     DiplomacyManager.AddResponse(sid, me, "POSITIVE")
-    -- No CloseSession: the session stays open so the leader animation
-    -- plays; Python closes it later (see the header).
+    -- No CloseSession: Python closes it later (see the header).
 end
 local name = Locale.Lookup(PlayerConfigurations[target]:GetCivilizationShortDescription())
 print("OK:WAR_DECLARED|" .. action .. " on " .. name .. " — now at war")

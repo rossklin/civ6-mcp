@@ -8,7 +8,8 @@ import asyncio
 import json
 import types
 
-from civ_mcp.command_executor import sanitize_params
+from civ_mcp import diplo_session
+from civ_mcp.commands import bind_params
 from civ_mcp.game_state import GameState
 from civ_mcp.lua.diplomacy import (
     PEACE_COMMAND,
@@ -21,6 +22,7 @@ from civ_mcp.lua.diplomacy import (
     build_propose_trade,
     format_deal_answer,
 )
+from helpers import make_game
 
 GOLD_5 = [{"type": "GOLD", "amount": 5, "duration": 0}]
 
@@ -139,15 +141,18 @@ class TestProposeDealPolling:
         assert len(scripts) == 1
 
 
-def _form_alliance(outputs):
-    gs = types.SimpleNamespace(
-        conn=_ScriptedConn(outputs),
-        DEAL_ANSWER_POLLS=3,
-        DEAL_ANSWER_POLL_INTERVAL=0,
-        _cleanup_diplo_screen=lambda: asyncio.sleep(0),
-    )
-    gs._propose_deal = lambda *a: GameState._propose_deal(gs, *a)
-    return asyncio.run(GameState.form_alliance(gs, 1, "RESEARCH"))
+def _form_alliance(monkeypatch, outputs):
+    closed: list[str] = []
+
+    async def close_leader_screen(conn):
+        closed.append("screen")
+
+    monkeypatch.setattr(diplo_session, "close_leader_screen", close_leader_screen)
+    monkeypatch.setattr(GameState, "DEAL_ANSWER_POLLS", 3)
+    monkeypatch.setattr(GameState, "DEAL_ANSWER_POLL_INTERVAL", 0)
+    result = asyncio.run(make_game(_ScriptedConn(outputs)).form_alliance(2, "RESEARCH"))
+    assert closed == ["screen"]
+    return result
 
 
 class TestAllianceCheck:
@@ -155,17 +160,19 @@ class TestAllianceCheck:
 
     ACCEPTED = ["DEAL_ANSWER|ACCEPTED|2|1|Maya"]
 
-    def test_polled_until_formed(self):
+    def test_polled_until_formed(self, monkeypatch):
         result = _form_alliance(
+            monkeypatch,
             [["DEAL_SENT"], self.ACCEPTED,
              ["ALLIANCE_NOT_FORMED|diplomatic state 1"],
              ["ALLIANCE_FORMED|ALLIANCE_RESEARCH"]]
         )
         assert result.endswith("Alliance formed: ALLIANCE_RESEARCH.")
 
-    def test_never_formed_is_reported(self):
+    def test_never_formed_is_reported(self, monkeypatch):
         not_formed = ["ALLIANCE_NOT_FORMED|diplomatic state 1"]
         result = _form_alliance(
+            monkeypatch,
             [["DEAL_SENT"], self.ACCEPTED, not_formed, not_formed, not_formed]
         )
         assert "does not show as formed" in result
@@ -222,7 +229,7 @@ class TestFormatDealAnswer:
             },
         }
         # The command passes the param validation as it stands.
-        sanitize_params("propose_trade", command["params"])
+        bind_params(make_game(None).propose_trade, command["params"])
 
     def test_counter_offer_strategic_amount_and_unsupported_items(self):
         items = [
@@ -245,7 +252,7 @@ class TestFormatDealAnswer:
         assert command["params"]["request_cities"] == [[3, 393221]]
         assert command["params"]["request_great_works"] == [4]
         assert command["params"]["request_third_party_war"] == 0
-        sanitize_params("propose_trade", command["params"])
+        bind_params(make_game(None).propose_trade, command["params"])
 
     def test_alliance_counter_offer_is_a_form_alliance_command(self):
         items = [

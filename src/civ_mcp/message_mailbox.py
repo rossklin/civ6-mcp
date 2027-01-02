@@ -82,8 +82,8 @@ def _message_from_dict(data: object) -> Message | None:
 class MessageMailbox:
     """Ordered chat log keyed by ``message_id``.
 
-    Lives on the shared :class:`AppContext` alongside :class:`DealMailbox` —
-    messages span seats (human <-> agent, agent <-> agent).
+    Every seat uses the same one (:class:`~civ_mcp.shared_state.SharedState`),
+    because messages span seats (human <-> agent, agent <-> agent).
 
     Unbound, it keeps messages in memory only. :meth:`bind` ties it to the
     store file of the current game.

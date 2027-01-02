@@ -8,99 +8,79 @@ tracker.
 
 import asyncio
 
+import pytest
+
 from civ_mcp import end_turn
 from civ_mcp.lua.models import DiplomacySession, PendingDeal
+from helpers import make_game
+
+ROME = DiplomacySession(2, "Rome", "Trajan")
 
 
 class _FakeConn:
-    """Dispatches execute_write by builder signature."""
+    """Takes the EXIT of a session."""
 
-    def __init__(self, sessions=None):
-        self._sessions = sessions or []
+    def __init__(self):
+        self.closed = 0
 
     async def execute_write(self, lua, timeout=5.0, perspective=True):
-        if 'print("SESSION|"' in lua:
-            if not self._sessions:
-                return ["NONE"]
-            return [
-                f"SESSION|{s.other_player_id}|{s.other_civ_name}|"
-                f"{s.other_leader_name}"
-                for s in self._sessions
-            ]
-        if "CloseSession" in lua and "AddResponse" not in lua:
-            # build_diplomacy_respond EXIT path
-            return ["OK:SESSION_CLOSED", "---END---"]
-        return []
+        assert "CloseSession" in lua and '"EXIT" == "EXIT"' in lua
+        self.closed += 1
+        return ["OK:SESSION_CLOSED", "---END---"]
 
 
 class _FakeGS:
-    def __init__(self, sessions=None, deals=None):
-        self.conn = _FakeConn(sessions)
-        self._deals = deals or []
+    def __init__(self, sessions=(), deals=()):
+        self.conn = _FakeConn()
+        self._sessions = list(sessions)
+        self._deals = list(deals)
         self.declined: list[int] = []
-        self.cleanup_scheduled = False
 
     async def get_pending_deals(self):
-        return list(self._deals)
+        return self._deals
 
     async def get_diplomacy_sessions(self):
-        return list(self.conn._sessions)
+        return self._sessions
 
     async def respond_to_deal(self, other_player_id, accept):
         assert accept is False
         self.declined.append(other_player_id)
         return f"OK:DEAL_REJECTED|P{other_player_id}"
 
-    async def _cleanup_diplo_screen(self):
-        self.cleanup_scheduled = True
 
+@pytest.fixture
+def screens(monkeypatch):
+    """Records when the leader screen is closed."""
+    closed: list[int] = []
 
-def _run(gs):
-    async def go():
-        result = await end_turn._auto_clear_diplomacy(gs)
-        await asyncio.sleep(0)  # let the scheduled cleanup task run
-        return result
+    async def close(conn):
+        closed.append(conn.closed)
 
-    return asyncio.run(go())
+    monkeypatch.setattr(end_turn, "close_leader_screen", close)
+    return closed
 
 
 class TestSilentResolve:
-    def test_pending_deal_declined_and_session_closed(self):
-        gs = _FakeGS(
-            sessions=[DiplomacySession(3, "Brazil", "Pedro II")],
-            deals=[
-                PendingDeal(
-                    other_player_id=3,
-                    other_player_name="Brazil",
-                    other_leader_name="Pedro II",
-                )
-            ],
+    def test_pending_deal_declined_and_session_closed(self, screens):
+        deal = PendingDeal(
+            other_player_id=3, other_player_name="Brazil", other_leader_name="Pedro II"
         )
-        assert _run(gs) is True
+        gs = _FakeGS([DiplomacySession(3, "Brazil", "Pedro II")], [deal])
+        assert asyncio.run(end_turn._auto_clear_diplomacy(gs)) is True
         assert gs.declined == [3]
-        assert gs.cleanup_scheduled  # view dismissal was scheduled
+        assert screens == [1]  # after the session
 
-    def test_open_session_is_closed(self):
-        gs = _FakeGS(sessions=[DiplomacySession(2, "Rome", "Trajan")])
-        assert _run(gs) is True
-        assert gs.cleanup_scheduled
-
-    def test_nothing_pending(self):
-        gs = _FakeGS()
-        assert _run(gs) is False
-        assert not gs.cleanup_scheduled
+    def test_nothing_pending(self, screens):
+        assert asyncio.run(end_turn._auto_clear_diplomacy(_FakeGS())) is False
+        assert screens == []
 
 
 class TestClearDiplomacy:
-    def test_sessions_are_closed(self):
-        gs = _FakeGS(sessions=[DiplomacySession(2, "Rome", "Trajan")])
-
-        async def go():
-            await end_turn.clear_diplomacy(gs)
-            await asyncio.sleep(0)  # let the scheduled cleanup task run
-
-        asyncio.run(go())
-        assert gs.cleanup_scheduled is True
+    def test_sessions_are_closed(self, screens):
+        gs = _FakeGS([ROME])
+        asyncio.run(end_turn.clear_diplomacy(gs))
+        assert gs.conn.closed == 1
+        assert screens == [1]
 
     def test_a_failure_is_swallowed(self):
         class _Broken:
@@ -110,9 +90,7 @@ class TestClearDiplomacy:
 
 
 def test_reset_after_save_load_drops_the_pending_notes():
-    from civ_mcp.game_state import GameState
-
-    gs = GameState(object())
+    gs = make_game(object())
     gs._change_notes = ["World Congress: from the abandoned timeline"]
     gs.reset_after_save_load()
     assert gs._change_notes == []

@@ -1,25 +1,22 @@
-"""Tests for peace/alliance mailbox routing and the deal-item serialisation fixes.
+"""Tests for the deal commands (propose_trade, propose_peace, form_alliance).
 
 Covers:
   - ``build_check_proposal_eligibility`` / ``_eligibility_guard_lua`` (the
-    shared guard that ``build_propose_peace`` and ``build_form_alliance`` now
-    embed, so the mailbox routing check and the engine path cannot drift).
-  - ``_parse_trade_params`` producing MAKE_PEACE / ALLIANCE agreement items.
+    shared guard that ``build_propose_peace`` and ``build_form_alliance``
+    embed, so the mailbox check and the engine path cannot drift).
   - ``_lua_add_deal_item`` handling both subtype encodings (agent enum name
     vs. human int), alliance value-type resolution, and resource index
     resolution by name.
-  - ``_check_proposal_eligibility`` parsing the Lua guard's output.
-  - ``execute_commands`` routing propose_peace / form_alliance to the deal
-    mailbox for managed targets and to the engine for unmanaged targets.
+  - which deals go to the mailbox (managed civs) and which to the engine.
 """
 
 import asyncio
-import json
-import types
+import re
 
 import pytest
 
-from civ_mcp import server, seats as seats_mod
+from civ_mcp import server
+from civ_mcp.commands import ParamError, bind_params
 from civ_mcp.connection import _parse_mcpdeal_line
 from civ_mcp.deal_mailbox import DealMailbox, SerializedDealItem
 from civ_mcp.handoff import HandoffConfig, build_execute_deal_lua
@@ -29,9 +26,8 @@ from civ_mcp.lua.diplomacy import (
     build_check_proposal_eligibility,
     build_form_alliance,
     build_propose_peace,
-    build_propose_trade,
 )
-from civ_mcp.seats import Seat, SeatRegistry
+from helpers import make_game
 
 
 # ---------------------------------------------------------------------------
@@ -122,56 +118,6 @@ class TestBuildersReuseGuard:
         assert "SetSubType(DealAgreementTypes.ALLIANCE)" in lua
         assert "ai:SetValueType(r.Index)" in lua
         assert 'GameInfo.Alliances["ALLIANCE_MILITARY"]' in lua
-
-
-# ---------------------------------------------------------------------------
-# _parse_trade_params
-# ---------------------------------------------------------------------------
-
-
-class TestParseTradeParamsPeaceAlliance:
-    def test_offer_peace_produces_peace_agreement(self):
-        offer, request = server._parse_trade_params(
-            {"other_player_id": 0, "offer_peace": True}
-        )
-        assert offer == [{"type": "AGREEMENT", "subtype": "MAKE_PEACE"}]
-        assert request == [{"type": "AGREEMENT", "subtype": "MAKE_PEACE"}]
-
-    def test_offer_peace_false_omitted(self):
-        offer, _ = server._parse_trade_params({"offer_peace": False})
-        assert offer == []
-
-    def test_offer_alliance_produces_alliance_item_with_type(self):
-        offer, request = server._parse_trade_params(
-            {"other_player_id": 0, "offer_alliance": "military"}
-        )
-        assert offer == [
-            {"type": "AGREEMENT", "subtype": "ALLIANCE", "alliance_type": "MILITARY"}
-        ]
-        assert request == [
-            {"type": "AGREEMENT", "subtype": "ALLIANCE", "alliance_type": "MILITARY"}
-        ]
-
-    def test_offer_alliance_uppercases_type(self):
-        offer, _ = server._parse_trade_params({"offer_alliance": "Research"})
-        assert offer[0]["alliance_type"] == "RESEARCH"
-
-    def test_peace_and_alliance_are_offer_only(self):
-        """Both are mutual agreements and should be present on both sides of the deal."""
-        offer, request = server._parse_trade_params(
-            {"offer_peace": True, "offer_alliance": "cultural"}
-        )
-        assert all(it["type"] == "AGREEMENT" for it in offer)
-        assert len(offer) == 2
-        assert all(it["type"] == "AGREEMENT" for it in request)
-        assert len(request) == 2
-
-    def test_open_borders_still_supported(self):
-        offer, request = server._parse_trade_params(
-            {"offer_open_borders": True, "request_open_borders": True}
-        )
-        assert offer == [{"type": "AGREEMENT", "subtype": "OPEN_BORDERS"}]
-        assert request == [{"type": "AGREEMENT", "subtype": "OPEN_BORDERS"}]
 
 
 # ---------------------------------------------------------------------------
@@ -392,376 +338,140 @@ class TestLuaAddDealItemOtherTypes:
 
 
 # ---------------------------------------------------------------------------
-# _check_proposal_eligibility
+# The deal commands: to the mailbox or to the engine
 # ---------------------------------------------------------------------------
 
 
-class _FakeConn:
-    def __init__(self, lines):
-        self._lines = lines
-
-    async def execute_write(self, lua, perspective=False):
-        return self._lines
-
-
-class TestCheckProposalEligibility:
-    def test_ok(self):
-        gs = types.SimpleNamespace(
-            conn=_FakeConn(["OK|MAKE_PEACE", "---END---"])
-        )
-        ok, reason = asyncio.run(
-            server._check_proposal_eligibility(gs, 3, "MAKE_PEACE")
-        )
-        assert ok is True
-        assert reason == ""
-
-    def test_err_strips_prefix(self):
-        gs = types.SimpleNamespace(
-            conn=_FakeConn(["ERR:NOT_AT_WAR|Not at war with player 3", "---END---"])
-        )
-        ok, reason = asyncio.run(
-            server._check_proposal_eligibility(gs, 3, "MAKE_PEACE")
-        )
-        assert ok is False
-        assert reason == "NOT_AT_WAR|Not at war with player 3"
-
-    def test_no_result_treated_as_failure(self):
-        gs = types.SimpleNamespace(conn=_FakeConn(["---END---"]))
-        ok, reason = asyncio.run(
-            server._check_proposal_eligibility(gs, 3, "MAKE_PEACE")
-        )
-        assert ok is False
-        assert "no result" in reason
-
-    def test_connection_error_treated_as_failure(self):
-        class _BoomConn:
-            async def execute_write(self, lua, perspective=False):
-                raise ConnectionError("tuner gone")
-
-        gs = types.SimpleNamespace(conn=_BoomConn())
-        ok, reason = asyncio.run(
-            server._check_proposal_eligibility(gs, 3, "MAKE_PEACE")
-        )
-        assert ok is False
-        assert "eligibility check failed" in reason
-
-
-# ---------------------------------------------------------------------------
-# execute_commands routing
-# ---------------------------------------------------------------------------
-
-
-async def _passthrough_logged(ctx, name, params, fn, **kw):
-    """Bypass turn-gating/logging so the inner _run is exercised directly."""
-    return await fn()
-
-
-async def _elig_ok(gs, target, kind):
-    return True, ""
-
-
-def _elig_bad_factory(reason):
-    async def _bad(gs, target, kind):
-        return False, reason
-
-    return _bad
-
-
-def _make_ctx(agent_id=1, human_id=0, agent_ids=(1,), game=None):
-    """A minimal MCP Context whose app carries a real HandoffConfig + mailbox.
-
-    The agent ``agent_id`` claims its seat so ``_get_seat`` returns it.
-    """
-    def factory(pid):
-        return Seat(
-            player_id=pid,
-            game=game or types.SimpleNamespace(conn=object()),
-            logger=types.SimpleNamespace(),
-            spatial=types.SimpleNamespace(),
-        )
-
-    cfg = HandoffConfig(human_id=human_id, agent_ids=agent_ids)
-    reg = SeatRegistry(default=factory(human_id), agent_ids=agent_ids,
-                       human_id=human_id, factory=factory)
-    app = types.SimpleNamespace(
-        seats=reg, handoff_config=cfg, mailbox=object(),
-        popup_watcher=types.SimpleNamespace(
-            schedule_post_batch_dismiss=lambda: None,
-            schedule_turn_start_dismiss=lambda: None,
-        ),
-    )
-    ctx = types.SimpleNamespace(
-        request_context=types.SimpleNamespace(lifespan_context=app),
-        session=types.SimpleNamespace(),
-    )
-    seat, msg = reg.claim(agent_id)
-    assert seat is not None, msg
-    seats_mod.set_seat_token(seat.token)
-    return ctx, app
-
-
-def _patch(monkeypatch, elig=_elig_ok):
-    """Patch execute_commands' collaborators. Returns (mailed, executed)
-    lists that the fakes append to."""
-    mailed = []
-    executed = []
-
-    async def fake_mailbox(app, seat, target, params, lump_resources):
-        mailed.append((target, dict(params)))
-        return f"mailed-{target}"
-
-    async def fake_exec(gs, js):
-        executed.append(js)
-        return ["engine-ok"]
-
-    monkeypatch.setattr(server, "_logged", _passthrough_logged)
-    monkeypatch.setattr(server, "_check_proposal_eligibility", elig)
-    monkeypatch.setattr(server, "_mailbox_propose_trade", fake_mailbox)
-    monkeypatch.setattr(server, "_execute_commands", fake_exec)
-    return mailed, executed
-
-
-class TestExecuteCommandsPeaceAllianceRouting:
-    def test_propose_peace_to_managed_routes_to_mailbox(self, monkeypatch):
-        ctx, _ = _make_ctx()
-        mailed, executed = _patch(monkeypatch)
-        cmds = [{"action": "propose_peace", "params": {"other_player_id": 0}}]
-
-        result = asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
-
-        assert mailed == [(0, {"other_player_id": 0, "offer_peace": True})]
-        assert executed == []
-        assert "propose_peace:" in result
-        assert "mailed-0" in result
-
-    def test_propose_peace_to_unmanaged_falls_through_to_engine(self, monkeypatch):
-        ctx, _ = _make_ctx()
-        mailed, executed = _patch(monkeypatch)
-        # Player 2 is not in managed_ids (0, 1).
-        cmds = [{"action": "propose_peace", "params": {"other_player_id": 2}}]
-
-        asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
-
-        assert mailed == []
-        assert len(executed) == 1
-        # The command is forwarded unchanged to the engine.
-        forwarded = json.loads(executed[0])
-        assert forwarded[0]["action"] == "propose_peace"
-        assert forwarded[0]["params"]["other_player_id"] == 2
-
-    def test_propose_peace_ineligible_does_not_mail(self, monkeypatch):
-        ctx, _ = _make_ctx()
-        mailed, executed = _patch(monkeypatch, elig=_elig_bad_factory("NOT_AT_WAR|x"))
-        cmds = [{"action": "propose_peace", "params": {"other_player_id": 0}}]
-
-        result = asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
-
-        assert mailed == []
-        assert executed == []
-        assert "NOT_AT_WAR|x" in result
-
-    def test_form_alliance_to_managed_routes_to_mailbox(self, monkeypatch):
-        ctx, _ = _make_ctx()
-        mailed, executed = _patch(monkeypatch)
-        cmds = [{"action": "form_alliance",
-                 "params": {"other_player_id": 0, "alliance_type": "military"}}]
-
-        result = asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
-
-        assert mailed == [(0, {"other_player_id": 0, "offer_alliance": "military"})]
-        assert executed == []
-        assert "form_alliance:" in result
-
-    def test_form_alliance_missing_type_errors(self, monkeypatch):
-        ctx, _ = _make_ctx()
-        mailed, executed = _patch(monkeypatch)
-        cmds = [{"action": "form_alliance", "params": {"other_player_id": 0}}]
-
-        result = asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
-
-        assert mailed == []
-        assert executed == []
-        assert "alliance_type is required" in result
-
-    def test_form_alliance_ineligible_does_not_mail(self, monkeypatch):
-        ctx, _ = _make_ctx()
-        mailed, executed = _patch(
-            monkeypatch, elig=_elig_bad_factory("NOT_FRIENDS|Must be declared friends first")
-        )
-        cmds = [{"action": "form_alliance",
-                 "params": {"other_player_id": 0, "alliance_type": "RESEARCH"}}]
-
-        result = asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
-
-        assert mailed == []
-        assert executed == []
-        assert "NOT_FRIENDS" in result
-
-    def test_form_alliance_to_unmanaged_falls_through(self, monkeypatch):
-        ctx, _ = _make_ctx()
-        mailed, executed = _patch(monkeypatch)
-        cmds = [{"action": "form_alliance",
-                 "params": {"other_player_id": 2, "alliance_type": "CULTURAL"}}]
-
-        asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
-
-        assert mailed == []
-        assert len(executed) == 1
-        forwarded = json.loads(executed[0])
-        assert forwarded[0]["action"] == "form_alliance"
-        assert forwarded[0]["params"]["alliance_type"] == "CULTURAL"
-
-    def test_trade_items_reach_the_engine_for_an_ai_civ(self, monkeypatch):
-        """Peace and alliance proposals to a built-in AI civ keep their trade
-        items (they were stripped before)."""
-        ctx, _ = _make_ctx()
-        mailed, executed = _patch(monkeypatch)
-        cmds = [
-            {"action": "propose_peace",
-             "params": {"other_player_id": 2, "offer_gold": 100}},
-            {"action": "form_alliance",
-             "params": {"other_player_id": 2, "alliance_type": "MILITARY",
-                        "request_gold_per_turn": 3}},
-        ]
-
-        asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
-
-        assert mailed == []
-        peace, alliance = json.loads(executed[0])
-        assert peace["params"] == {
-            "other_player_id": 2,
-            "offer_items": [{"type": "GOLD", "amount": 100, "duration": 0}],
-            "request_items": [],
-        }
-        assert alliance["params"]["alliance_type"] == "MILITARY"
-        assert alliance["params"]["request_items"] == [
-            {"type": "GOLD", "amount": 3, "duration": 30}
-        ]
-
-    def test_peace_does_not_take_offer_peace_param(self, monkeypatch):
-        ctx, _ = _make_ctx()
-        mailed, executed = _patch(monkeypatch)
-        cmds = [{"action": "propose_peace",
-                 "params": {"other_player_id": 2, "offer_alliance": "MILITARY"}}]
-
-        result = asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
-
-        assert mailed == [] and executed == []
-        assert "not params" in result
-
-    def test_propose_trade_managed_still_routes_to_mailbox(self, monkeypatch):
-        """Regression: the existing propose_trade managed branch is unchanged."""
-        ctx, _ = _make_ctx()
-        mailed, executed = _patch(monkeypatch)
-        cmds = [{"action": "propose_trade",
-                 "params": {"other_player_id": 0, "offer_gold": 50}}]
-
-        asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
-
-        assert mailed and mailed[0][0] == 0
-        assert mailed[0][1].get("offer_gold") == 50
-        assert executed == []
-
-    def test_propose_trade_unmanaged_converts_params_for_engine(self, monkeypatch):
-        """Regression: propose_trade to an unmanaged civ is converted from flat
-        params into offer_items/request_items before hitting the executor."""
-        ctx, _ = _make_ctx()
-        mailed, executed = _patch(monkeypatch)
-        cmds = [{"action": "propose_trade",
-                 "params": {"other_player_id": 2, "offer_gold": 50}}]
-
-        asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
-
-        assert mailed == []
-        assert len(executed) == 1
-        forwarded = json.loads(executed[0])
-        params = forwarded[0]["params"]
-        assert params["other_player_id"] == 2
-        assert any(it["type"] == "GOLD" and it["amount"] == 50 for it in params["offer_items"])
-
-    def test_mixed_batch_mailbox_and_engine(self, monkeypatch):
-        """A peace proposal to a managed civ and a unit move in one batch:
-        the peace goes to the mailbox, the move goes to the executor."""
-        ctx, _ = _make_ctx()
-        mailed, executed = _patch(monkeypatch)
-        cmds = [
-            {"action": "propose_peace", "params": {"other_player_id": 0}},
-            {"action": "skip_unit", "params": {"unit_id": 3}},
-        ]
-
-        result = asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
-
-        assert mailed == [(0, {"other_player_id": 0, "offer_peace": True})]
-        assert len(executed) == 1
-        forwarded = json.loads(executed[0])
-        assert forwarded[0]["action"] == "skip_unit"
-        assert "propose_peace:" in result
-        assert "engine-ok" in result
-
-    def test_propose_trade_does_not_accept_peace_or_alliance_items(self, monkeypatch):
-        """Regression: propose_trade is not allowed to carry peace/alliance
-        items, which are now handled by propose_peace/form_alliance."""
-        ctx, _ = _make_ctx()
-        mailed, executed = _patch(monkeypatch)
-        cmds = [
-            {"action": "propose_trade",
-             "params": {"other_player_id": 0, "offer_peace": True}},
-            {"action": "propose_trade",
-             "params": {"other_player_id": 0, "offer_alliance": "military"}},
-        ]
-
-        result = asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
-
-        assert mailed == []
-        assert executed == []
-        assert "peace/alliance items are not allowed in propose_trade" in result
-
-
-class _TradeItemConn:
-    """Answers the trade item check with ``ref_line``; any other read (the
-    change tracker's) fails, and the batch runs without it."""
-
-    def __init__(self, ref_line):
+class _DealConn:
+    """Plays the game's answers to what a deal command asks, and records the
+    deals sent to the engine, which refuses them (so nothing is polled)."""
+
+    def __init__(self, ref_line="", eligibility="OK|yes", early_empire=(0, 1, 2)):
         self.ref_line = ref_line
+        self.eligibility = eligibility
+        self.early_empire = early_empire
+        self.sent: list[str] = []
 
     async def execute_write(self, lua, perspective=True):
-        if "local refs = " not in lua:
-            raise RuntimeError("not the trade item check")
-        return [self.ref_line, "---END---"]
+        if "local refs = " in lua:
+            return [self.ref_line]
+        if "SendWorkingDeal(DealProposalAction.PROPOSED" in lua:
+            self.sent.append(lua)
+            return ["ERR:REFUSED|by the test"]
+        if 'print("OK|' in lua:
+            return [self.eligibility] if self.eligibility else []
+        assert "KIND|" in lua, lua
+        return ["KIND|MAJOR"]
+
+    async def execute_read(self, lua, perspective=True):
+        assert "CIVIC_EARLY_EMPIRE" in lua
+        asked = [int(pid) for pid in re.findall(r"hasEE\((\d+)\)", lua)]
+        return ["EE|" + "|".join(f"{p}={int(p in self.early_empire)}" for p in asked)]
 
 
-class _DealGame:
-    """Stand-in for GameState: builds the real deal Lua from what reaches it."""
+def _propose(action, target, conn=None, **params):
+    """Run a deal command of P1 (the human is P0, both are managed); its
+    result, the mailbox's proposals and the deals sent to the engine."""
+    gs = make_game(conn or _DealConn())
+    method = getattr(gs, action)
+    args = bind_params(method, {"other_player_id": target, **params})
+    result = asyncio.run(method(**args))
+    return result, gs.shared.deals.all_pending(), gs.conn.sent
 
-    def __init__(self, ref_line):
-        self.conn = _TradeItemConn(ref_line)
-        self.sent: list[str] = []
-        self._change_notes: list[str] = []
-        self._congress_due_turn = None
 
-    async def propose_trade(
-        self, other_player_id: int, offer_items: list[dict], request_items: list[dict]
-    ) -> str:
-        self.sent.append(build_propose_trade(other_player_id, offer_items, request_items))
-        return "SENT"
+_ALLIANCE = {"alliance_type": "military"}
 
-    async def propose_peace(
-        self, other_player_id: int, offer_items: list[dict], request_items: list[dict]
-    ) -> str:
-        self.sent.append(build_propose_peace(other_player_id, offer_items, request_items))
-        return "SENT"
 
-    async def form_alliance(
-        self,
-        other_player_id: int,
-        alliance_type: str,
-        offer_items: list[dict],
-        request_items: list[dict],
-    ) -> str:
-        self.sent.append(
-            build_form_alliance(other_player_id, alliance_type, offer_items, request_items)
+class TestDealsWithAManagedCiv:
+    @pytest.mark.parametrize(
+        ("action", "extra", "agreement"),
+        [
+            ("propose_trade", {}, []),
+            ("propose_peace", {}, [("MAKE_PEACE", "")]),
+            ("form_alliance", _ALLIANCE, [("ALLIANCE", "MILITARY")]),
+        ],
+    )
+    def test_are_filed_in_the_mailbox(self, action, extra, agreement):
+        """Peace and an alliance are items both sides give."""
+        result, (p,), sent = _propose(action, 0, offer_gold=50, **extra)
+        assert "awaiting response" in result and p.proposal_id in result
+        assert (p.from_player, p.to_player, p.proposed_by) == (1, 0, "agent")
+        gold, *ours = p.items_from_proposer
+        assert (gold.item_type, gold.amount, gold.from_player_id) == ("GOLD", 50, 1)
+        for items in (ours, p.items_from_target):
+            assert [(i.subtype, i.alliance_type) for i in items] == agreement
+        assert sent == []
+
+    @pytest.mark.parametrize(
+        ("eligibility", "reason"),
+        [("ERR:NOT_AT_WAR|x", "Error: NOT_AT_WAR|x"), ("", "no result")],
+    )
+    def test_what_is_not_possible_is_not_filed(self, eligibility, reason):
+        for action, extra in (("propose_peace", {}), ("form_alliance", _ALLIANCE)):
+            conn = _DealConn(eligibility=eligibility)
+            result, filed, sent = _propose(action, 0, conn, **extra)
+            assert reason in result
+            assert filed == [] and sent == []
+
+    def test_open_borders_as_a_diplomatic_action(self):
+        """It went to the engine, where the built-in AI answered for the
+        player."""
+        gs = make_game(_DealConn())
+        asyncio.run(gs.send_diplomatic_action(0, "open_borders"))
+        (p,) = gs.shared.deals.all_pending()
+        for items in (p.items_from_proposer, p.items_from_target):
+            assert [i.subtype for i in items] == ["OPEN_BORDERS"]
+        assert gs.conn.sent == []
+
+
+class TestDealsWithABuiltInAI:
+    @pytest.mark.parametrize(
+        ("action", "extra", "lua"),
+        [
+            ("propose_trade", {}, "Cannot trade while at war"),
+            ("propose_peace", {}, "DealAgreementTypes.MAKE_PEACE"),
+            ("form_alliance", _ALLIANCE, 'GameInfo.Alliances["ALLIANCE_MILITARY"]'),
+        ],
+    )
+    def test_are_sent_to_the_engine_with_their_items(self, action, extra, lua):
+        result, filed, (sent,) = _propose(
+            action, 2, offer_gold=100, request_gold_per_turn=3, **extra
         )
-        return "SENT"
+        assert result == "Error: REFUSED|by the test"
+        assert filed == []
+        assert lua in sent
+        assert "AddItemOfType(DealItemTypes.GOLD, me)" in sent
+        assert "AddItemOfType(DealItemTypes.GOLD, target)" in sent
+
+
+class TestTermsAreRefused:
+    def test_unknown_alliance_type(self):
+        result, filed, sent = _propose("form_alliance", 0, alliance_type="MILTARY")
+        assert "alliance_type must be one of MILITARY" in result
+        assert filed == [] and sent == []
+
+    @pytest.mark.parametrize("target", [0, 2])
+    def test_open_borders_without_the_civic(self, target):
+        """A mailbox deal is forced through without the engine's checks."""
+        conn = _DealConn(early_empire=(1,))
+        result, filed, sent = _propose("propose_trade", target, conn, request_open_borders=True)
+        assert result.startswith("Error: Open Borders requires the Early Empire civic")
+        assert f"P{target} does not have" in result
+        assert filed == [] and sent == []
+        # Only the side that grants it needs the civic
+        _, filed, sent = _propose("propose_trade", target, conn, offer_open_borders=True)
+        assert len(filed) + len(sent) == 1
+
+    @pytest.mark.parametrize(
+        ("action", "param"),
+        [
+            ("propose_trade", "offer_peace"), ("propose_trade", "offer_alliance"),
+            ("propose_peace", "offer_peace"), ("propose_trade", "offer_golds"),
+        ],
+    )
+    def test_params_that_are_not_terms(self, action, param):
+        with pytest.raises(ParamError, match=f"unknown parameter '{param}'"):
+            _propose(action, 0, **{param: 1})
 
 
 _GREAT_WORK_REF = (
@@ -769,11 +479,7 @@ _GREAT_WORK_REF = (
 )
 
 
-class TestResolvedItemsPassTheExecutor:
-    """The items the server resolves go through the executor's validation too.
-    Their label (spaces, brackets) made it refuse every such proposal to a
-    built-in AI civ. Nothing between the tool and the Lua is faked here."""
-
+class TestResolvedItemsReachTheDeal:
     @pytest.mark.parametrize(
         "action, extra",
         [
@@ -817,76 +523,13 @@ class TestResolvedItemsPassTheExecutor:
             ),
         ],
     )
-    def test_item_reaches_the_deal(
-        self, monkeypatch, action, extra, item, ref_line, expected
-    ):
-        monkeypatch.setattr(server, "_logged", _passthrough_logged)
-        game = _DealGame(ref_line)
-        ctx, _ = _make_ctx(game=game)
-        cmds = [{"action": action, "params": {"other_player_id": 4, **extra, **item}}]
+    def test_item_reaches_the_deal(self, action, extra, item, ref_line, expected):
+        _, _, (sent,) = _propose(action, 4, _DealConn(ref_line), **extra, **item)
+        assert expected in sent
 
-        result = asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
-
-        assert f"{action}: SENT" in result
-        assert len(game.sent) == 1
-        assert expected in game.sent[0]
-
-    def test_mailbox_items_keep_their_label(self, monkeypatch):
-        monkeypatch.setattr(server, "_logged", _passthrough_logged)
-        ctx, app = _make_ctx(game=_DealGame(_GREAT_WORK_REF))
-        app.mailbox = DealMailbox()
-        cmds = [{"action": "propose_trade",
-                 "params": {"other_player_id": 0, "request_great_works": [0]}}]
-
-        asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
-
-        (proposal,) = app.mailbox.get_pending_for(0)
+    def test_mailbox_items_keep_their_label(self):
+        _, (proposal,), _ = _propose(
+            "propose_trade", 0, _DealConn(_GREAT_WORK_REF), request_great_works=[0]
+        )
         (item,) = proposal.items_from_target
         assert item.label == "great work The Art of War [index 0] from P4"
-
-
-class TestExecuteCommandsParamValidation:
-    """Params are validated for the whole batch before any routing: they are
-    untyped JSON that ends up interpolated into Lua source."""
-
-    def test_lua_in_a_param_aborts_the_whole_batch(self, monkeypatch):
-        ctx, _ = _make_ctx()
-        mailed, executed = _patch(monkeypatch)
-        cmds = [
-            {"action": "propose_peace", "params": {"other_player_id": 0}},
-            {"action": "set_research",
-             "params": {"tech_name": 'TECH_X" end print("pwned") --'}},
-        ]
-
-        result = asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
-
-        assert mailed == []
-        assert executed == []
-        assert "invalid parameter" in result
-        assert "Nothing was executed" in result
-
-    def test_lua_in_a_routing_player_id_is_rejected(self, monkeypatch):
-        """other_player_id is read by the routing itself (and interpolated
-        into the Open Borders civic check) before any signature check."""
-        ctx, _ = _make_ctx()
-        mailed, executed = _patch(monkeypatch)
-        cmds = [
-            {"action": "propose_trade",
-             "params": {"other_player_id": "0) print(1) --",
-                        "offer_open_borders": True}},
-        ]
-
-        result = asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
-
-        assert mailed == []
-        assert executed == []
-        assert "invalid parameter" in result
-
-    def test_non_object_command_is_rejected(self, monkeypatch):
-        ctx, _ = _make_ctx()
-        mailed, executed = _patch(monkeypatch)
-
-        result = asyncio.run(server.execute_commands(ctx, json.dumps(["end_turn"])))
-
-        assert executed == []
-        assert "every command must be an object" in result

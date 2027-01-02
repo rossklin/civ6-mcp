@@ -12,6 +12,7 @@ import json
 from civ_mcp import command_executor, lua as lq
 from civ_mcp.change_tracker import collect_feedback
 from civ_mcp.command_executor import execute_commands
+from civ_mcp.commands import command
 from civ_mcp.lua._helpers import SENTINEL
 
 
@@ -37,6 +38,7 @@ class _FakeGame:
         self._change_notes: list[str] = []
         self._congress_due_turn = None
 
+    @command
     async def unit_action(self, unit_id: int, unit_action: str) -> str:
         return f"ACTION|{unit_action} done"
 
@@ -326,9 +328,7 @@ def test_batch_runs_without_feedback_when_the_log_is_unreachable(monkeypatch):
     assert gs.conn.reads == 1  # asked once, then stopped
 
 
-def test_no_settle_read_when_no_command_ran(monkeypatch):
-    monkeypatch.setattr(command_executor, "_FEEDBACK_SETTLE_SECONDS", 0)
-    gs = _FakeGame([["FX_SEQ|10"]])
-    out = _run(gs, [{"action": "no_such_command", "params": {}}])
-    assert "UNKNOWN" in out
-    assert gs.conn.reads == 1
+def test_a_refused_batch_does_not_read_the_log():
+    gs = _FakeGame([])
+    assert "nothing was executed" in _run(gs, [{"action": "no_such_command"}])
+    assert gs.conn.reads == 0

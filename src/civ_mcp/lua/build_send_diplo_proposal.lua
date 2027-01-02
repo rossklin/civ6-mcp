@@ -12,10 +12,10 @@
 -- flow this template replaced (live-verified failure; see
 -- DIPLO_EXECUTION_PLAN.md §1).
 --
--- Python (GameState._await_diplo_ai_answer) polls the validity-flip oracle
+-- Python (diplo_session.await_ai_answer) polls the validity-flip oracle
 -- for the AI's answer, then tears the session + the popped leader screen
 -- down. Response-able proposals to MANAGED civs never reach this template
--- — server routing files them in the diplo mailbox and the target-local
+-- — GameState files them in the diplo mailbox and the target-local
 -- recipe executes them at accept time.
 --
 -- This file is a TEMPLATE loaded by build_send_diplo_action() in diplomacy.py.

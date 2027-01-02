@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
 
 from civ_mcp.lua._helpers import (
     SENTINEL,
-    _bail,
     _int,
     load_lua_template,
+    lua_command_common,
     lua_game_text,
     lua_quote,
 )
@@ -49,12 +48,14 @@ def build_set_policies(assignments: dict[int, str]) -> str:
     (ERR:MISSING_SLOT); slot indices and types for the current government
     come from the Policies section (policies.lua).
 
-    The template (set_policies.lua) holds all the Lua — structural checks,
-    per-slot pre-checks (CanSlotPolicy OR currently-active-in-any-slot: the
-    engine's CanSlotPolicy rejects any active policy, but this batch clears
-    every slot, so moving an already-slotted card is legal), and the
-    commit. This builder only normalizes input and injects the
-    {slot, PolicyType} pairs.
+    The template (set_policies.lua), a command for
+    :func:`civ_mcp.command_runner.run_command`, holds all the Lua —
+    structural checks, per-slot pre-checks (CanSlotPolicy OR
+    currently-active-in-any-slot: the engine's CanSlotPolicy rejects any
+    active policy, but this batch clears every slot, so moving an
+    already-slotted card is legal), the price of unlocking, the commit and
+    the read of the slots afterwards. This builder only normalizes input and
+    injects the {slot, PolicyType} pairs.
     """
     try:
         slot_map = {int(k): str(v).upper() for k, v in assignments.items()}
@@ -72,11 +73,7 @@ def build_set_policies(assignments: dict[int, str]) -> str:
         raise ValueError(f"each policy fills one slot only: {', '.join(dupes)}")
 
     pairs = ", ".join(f"{{{k}, {lua_quote(v)}}}" for k, v in sorted(slot_map.items()))
-    return (
-        load_lua_template("set_policies.lua")
-        .replace("__MCP_ASSIGNMENTS__", pairs)
-        .replace("__MCP_SENTINEL_TAG__", SENTINEL)
-    )
+    return load_lua_template("set_policies.lua").replace("__MCP_ASSIGNMENTS__", pairs)
 
 
 def build_governors_query(include_unappointed: bool = False) -> str:
@@ -98,113 +95,43 @@ def build_governors_query(include_unappointed: bool = False) -> str:
 
 
 def build_appoint_governor(governor_type: str) -> str:
-    """Appoint a new governor (InGame context)."""
-    return f"""
-local me = Game.GetLocalPlayer()
-local pGovs = Players[me]:GetGovernors()
-if not pGovs:CanAppoint() then {_bail("ERR:CANNOT_APPOINT|No governor points available")} end
-local gov = GameInfo.Governors["{governor_type}"]
-if gov == nil then {_bail(f"ERR:GOVERNOR_NOT_FOUND|{governor_type}")} end
-if PlayerOperations.APPOINT_GOVERNOR == nil then {_bail("ERR:API_MISSING|PlayerOperations.APPOINT_GOVERNOR is nil")} end
-if PlayerOperations.PARAM_GOVERNOR_TYPE == nil then {_bail("ERR:API_MISSING|PlayerOperations.PARAM_GOVERNOR_TYPE is nil")} end
-local prePts = pGovs:GetGovernorPointsSpent()
-local params = {{}}
-params[PlayerOperations.PARAM_GOVERNOR_TYPE] = gov.Index
-UI.RequestPlayerOperation(me, PlayerOperations.APPOINT_GOVERNOR, params)
-local postPts = pGovs:GetGovernorPointsSpent()
-if postPts > prePts then
-    print("OK:APPOINTED|" .. Locale.Lookup(gov.Name) .. " (" .. Locale.Lookup(gov.Title) .. ")")
-else
-    print("OK:APPOINT_REQUESTED|" .. Locale.Lookup(gov.Name) .. " — check the Governors section of the game state")
-end
-print("{SENTINEL}")
-"""
+    """The appoint_governor command, for
+    :func:`civ_mcp.command_runner.run_command` (``appoint_governor.lua``)."""
+    return load_lua_template("appoint_governor.lua").replace(
+        "__MCP_GOVERNOR_TYPE__", lua_quote(governor_type.upper())
+    )
 
 
 GOVERNOR_TARGET_KINDS = ("OWN_CITY", "CITY_STATE", "MAJOR_CIV")
 
 
 def build_assign_governor(governor_type: str, target_kind: str, target_id: int) -> str:
-    """Assign a governor to a city (InGame context, ``assign_governor.lua``).
+    """The assign_governor command, for
+    :func:`civ_mcp.command_runner.run_command` (``assign_governor.lua``).
 
     ``target_id`` is a city id for ``OWN_CITY`` and a player id for
-    ``CITY_STATE`` (its city) and ``MAJOR_CIV`` (its capital). The request's
-    effect is confirmed with :func:`build_governor_assignment_status` on a
-    later round-trip.
+    ``CITY_STATE`` (its city) and ``MAJOR_CIV`` (its capital).
     """
     if target_kind not in GOVERNOR_TARGET_KINDS:
         raise ValueError(f"Unknown governor target kind: {target_kind!r}")
     return (
         load_lua_template("assign_governor.lua")
         .replace("__LUA_GAME_TEXT__", lua_game_text())
-        .replace("__MCP_GOVERNOR_TYPE__", lua_quote(governor_type))
+        .replace("__LUA_COMMAND_COMMON__", lua_command_common())
+        .replace("__MCP_GOVERNOR_TYPE__", lua_quote(governor_type.upper()))
         .replace("__MCP_TARGET_KIND__", target_kind)
         .replace("__MCP_TARGET_ID__", str(int(target_id)))
-        .replace("__MCP_SENTINEL_TAG__", SENTINEL)
-    )
-
-
-def build_governor_assignment_status(
-    governor_type: str, city_owner: int, city_id: int
-) -> str:
-    """Is the governor in this city now, and how long until it is established
-    (InGame context, ``governor_assignment_status.lua``)."""
-    return (
-        load_lua_template("governor_assignment_status.lua")
-        .replace("__LUA_GAME_TEXT__", lua_game_text())
-        .replace("__MCP_GOVERNOR_TYPE__", lua_quote(governor_type))
-        .replace("__MCP_CITY_OWNER__", str(int(city_owner)))
-        .replace("__MCP_CITY_ID__", str(int(city_id)))
-        .replace("__MCP_SENTINEL_TAG__", SENTINEL)
     )
 
 
 def build_promote_governor(governor_type: str, promotion_type: str) -> str:
-    """Promote a governor with a new ability (InGame context).
-
-    Uses PROMOTE_GOVERNOR operation (NOT APPOINT_GOVERNOR).
-    Both governor and promotion use .Index (NOT .Hash).
-    Source: GovernorDetailsPanel.lua — SetVoid1(m_GovernorIndex), SetVoid2(kPromotion.Index)
-    """
-    return f"""
-local me = Game.GetLocalPlayer()
-local pGovs = Players[me]:GetGovernors()
-local gov = GameInfo.Governors["{governor_type}"]
-if gov == nil then {_bail(f"ERR:GOVERNOR_NOT_FOUND|{governor_type}")} end
-if not pGovs:HasGovernor(gov.Hash) then {_bail(f"ERR:NOT_APPOINTED|{governor_type} not appointed")} end
-local promo = GameInfo.GovernorPromotions["{promotion_type}"]
-if promo == nil then {_bail(f"ERR:PROMOTION_NOT_FOUND|{promotion_type}")} end
-local g = pGovs:GetGovernor(gov.Hash)
--- Check HasPromotion BEFORE CanPromoteGovernor so the agent gets
--- a specific "already earned" error instead of a generic "can't promote"
-if g:HasPromotion(promo.Index) then {_bail(f"ERR:ALREADY_PROMOTED|{promotion_type} already earned")} end
-local pts = pGovs:GetGovernorPoints() - pGovs:GetGovernorPointsSpent()
-if pts <= 0 then {_bail("ERR:CANNOT_PROMOTE|No governor points available (0 remaining)")} end
-if not pGovs:CanPromoteGovernor(gov.Hash) then {_bail("ERR:CANNOT_PROMOTE|Governor has no available promotions")} end
--- Check prerequisites (OR-based: need at least one satisfied)
-local prereqs = {{}}
-for row in GameInfo.GovernorPromotionPrereqs() do
-    if row.GovernorPromotionType == "{promotion_type}" then
-        table.insert(prereqs, row.PrereqGovernorPromotion)
-    end
-end
-if #prereqs > 0 then
-    local anyMet = false
-    local names = {{}}
-    for _, reqType in ipairs(prereqs) do
-        local reqRow = GameInfo.GovernorPromotions[reqType]
-        if reqRow and g:HasPromotion(reqRow.Index) then anyMet = true; break end
-        if reqRow then table.insert(names, Locale.Lookup(reqRow.Name)) end
-    end
-    if not anyMet then print("ERR:PREREQ_NOT_MET|{promotion_type} requires one of: " .. table.concat(names, ", ")); print("{SENTINEL}"); return end
-end
-local params = {{}}
-params[PlayerOperations.PARAM_GOVERNOR_TYPE] = gov.Index
-params[PlayerOperations.PARAM_GOVERNOR_PROMOTION_TYPE] = promo.Index
-UI.RequestPlayerOperation(me, PlayerOperations.PROMOTE_GOVERNOR, params)
-print("OK:PROMOTED|" .. Locale.Lookup(gov.Name) .. " with " .. Locale.Lookup(promo.Name))
-print("{SENTINEL}")
-"""
+    """The promote_governor command, for
+    :func:`civ_mcp.command_runner.run_command` (``promote_governor.lua``)."""
+    return (
+        load_lua_template("promote_governor.lua")
+        .replace("__MCP_GOVERNOR_TYPE__", lua_quote(governor_type.upper()))
+        .replace("__MCP_PROMOTION_TYPE__", lua_quote(promotion_type.upper()))
+    )
 
 
 def build_city_states_query(only_player_ids: list[int] | None = None) -> str:
@@ -226,93 +153,44 @@ def build_city_states_query(only_player_ids: list[int] | None = None) -> str:
     )
 
 
-CITY_STATE_OPS = ("KIND", "LEVY", "WAR", "PEACE")
+def build_player_kind_query(player_id: int) -> str:
+    """InGame context: is this player a major civ, a city-state or neither
+    (``player_kind.lua``)."""
+    return (
+        load_lua_template("player_kind.lua")
+        .replace("__MCP_PLAYER_ID__", str(int(player_id)))
+        .replace("__MCP_SENTINEL_TAG__", SENTINEL)
+    )
+
+
+CITY_STATE_OPS = ("LEVY", "WAR", "PEACE")
 
 
 def build_city_state_op(player_id: int, op: str) -> str:
-    """InGame context: one city-state operation, or a player classification.
+    """A city-state operation, for :func:`civ_mcp.command_runner.run_command`.
 
-    ``op`` is ``KIND`` (is this player a major civ, a city-state or neither),
-    ``LEVY`` (levy its military), ``WAR`` (declare war) or ``PEACE`` (make
-    peace). City-states take plain player operations, not diplomacy
-    sessions; see ``city_state_op.lua`` for the operations and the output
-    lines. The request's effect is confirmed with
-    :func:`build_city_state_status` on a later round-trip.
+    ``op`` is ``LEVY`` (levy its military), ``WAR`` (declare war) or
+    ``PEACE`` (make peace). City-states take plain player operations, not
+    diplomacy sessions; see ``city_state_op.lua``. Check first with
+    :func:`build_player_kind_query` that the player is a city-state.
     """
     if op not in CITY_STATE_OPS:
         raise ValueError(f"Unknown city-state op: {op!r}")
     return (
         load_lua_template("city_state_op.lua")
+        .replace("__LUA_COMMAND_COMMON__", lua_command_common())
         .replace("__MCP_PLAYER_ID__", str(int(player_id)))
         .replace("__MCP_OP__", op)
-        .replace("__MCP_SENTINEL_TAG__", SENTINEL)
     )
-
-
-def build_city_state_status(player_id: int) -> str:
-    """InGame context: war state, levy state and levied units for one
-    city-state (``city_state_status.lua``)."""
-    return (
-        load_lua_template("city_state_status.lua")
-        .replace("__MCP_PLAYER_ID__", str(int(player_id)))
-        .replace("__MCP_SENTINEL_TAG__", SENTINEL)
-    )
-
-
-@dataclass
-class CityStateState:
-    """Parsed output of :func:`build_city_state_status`."""
-
-    at_war: bool = False
-    levy_counter: int = -1  # -1 = no levy running
-    levy_limit: int = 0
-    gold: int = 0
-    # (unit id, unit type, x, y) of our units levied from the city-state
-    levied_units: list[tuple[int, str, int, int]] = field(default_factory=list)
-    error: str = ""
-    seen: bool = False  # a CSSTATE line was parsed
-
-
-def parse_city_state_status(lines: list[str]) -> CityStateState:
-    state = CityStateState()
-    for line in lines:
-        parts = line.split("|")
-        try:
-            if line.startswith("CSSTATE|") and len(parts) >= 5:
-                state.at_war = parts[1] == "1"
-                state.levy_counter = int(float(parts[2]))
-                state.levy_limit = int(float(parts[3]))
-                state.gold = int(float(parts[4]))
-                state.seen = True
-            elif line.startswith("LEVIED|") and len(parts) >= 5:
-                state.levied_units.append(
-                    (int(parts[1]), parts[2], int(parts[3]), int(parts[4]))
-                )
-            elif line.startswith("ERR:"):
-                state.error = line[4:]
-        except ValueError:
-            log.warning("parse_city_state_status: malformed line: %s", line)
-    return state
 
 
 def build_send_envoy(city_state_player_id: int) -> str:
-    """Send an envoy to a city-state (InGame context)."""
-    return f"""
-local me = Game.GetLocalPlayer()
-local pInfluence = Players[me]:GetInfluence()
-if pInfluence:GetTokensToGive() <= 0 then {_bail("ERR:NO_ENVOYS|No envoy tokens available")} end
-if not pInfluence:CanGiveTokensToPlayer({city_state_player_id}) then
-    {_bail(f"ERR:CANNOT_SEND|Cannot send envoy to player {city_state_player_id}")}
-end
-local params = {{}}
-params[PlayerOperations.PARAM_PLAYER_ONE] = {city_state_player_id}
-params[PlayerOperations.PARAM_FLAGS] = 0
-UI.RequestPlayerOperation(me, PlayerOperations.GIVE_INFLUENCE_TOKEN, params)
-local cfg = PlayerConfigurations[{city_state_player_id}]
-local name = cfg and Locale.Lookup(cfg:GetPlayerName()) or "Unknown"
-print("OK:ENVOY_SENT|" .. name)
-print("{SENTINEL}")
-"""
+    """The send_envoy command, for :func:`civ_mcp.command_runner.run_command`
+    (``send_envoy.lua``)."""
+    return load_lua_template("send_envoy.lua").replace(
+        "__MCP_PLAYER_ID__", str(int(city_state_player_id))
+    )
+
 
 def build_dedications_query() -> str:
     """Era age and dedications as ready-to-show text (InGame context).
@@ -331,19 +209,11 @@ def build_dedications_query() -> str:
 
 
 def build_change_government(gov_type: str) -> str:
-    """Switch government type (InGame context)."""
-    return f"""
-local me = Game.GetLocalPlayer()
-local pCulture = Players[me]:GetCulture()
-local row = GameInfo.Governments["{gov_type}"]
-if row == nil then {_bail(f"ERR:GOV_NOT_FOUND|{gov_type}")} end
-if not pCulture:IsGovernmentUnlocked(row.Index) then {_bail(f"ERR:GOV_LOCKED|{gov_type} is not unlocked")} end
-if row.Index == pCulture:GetCurrentGovernment() then {_bail(f"ERR:ALREADY_CURRENT|{gov_type} is already your government")} end
-pCulture:SetGovernmentChangeConsidered(true)
-pCulture:RequestChangeGovernment(row.Index)
-print("OK:GOVERNMENT_CHANGED|{gov_type}|" .. Locale.Lookup(row.Name))
-print("{SENTINEL}")
-"""
+    """The change_government command, for
+    :func:`civ_mcp.command_runner.run_command` (``change_government.lua``)."""
+    return load_lua_template("change_government.lua").replace(
+        "__MCP_GOVERNMENT__", lua_quote(gov_type.upper())
+    )
 
 
 def _parse_other_envoys(raw: str) -> list[tuple[str, int]] | None:

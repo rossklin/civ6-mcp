@@ -551,7 +551,7 @@ class TestExecuteDealLua:
         # ...and deliberately NO raw hide events: they skip the
         # DiplomacyActionView teardown and can freeze the UI (live-observed).
         # View dismissal is the delayed DAV-context Close() (see
-        # GameState._cleanup_diplo_screen), never part of the builder.
+        # diplo_session.close_leader_screen), never part of the builder.
         assert "DiplomacyActionView_ShowIngameUI" not in lua
         assert "HideLeaderScreen" not in lua
 

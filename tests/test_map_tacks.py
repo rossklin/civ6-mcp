@@ -12,7 +12,8 @@ import re
 
 import pytest
 
-from civ_mcp.command_executor import ParamError, sanitize_params
+from civ_mcp.commands import ParamError, bind_params
+from civ_mcp.game_state import GameState
 from civ_mcp.lua._helpers import SENTINEL
 from civ_mcp.lua.map_tacks import (
     build_map_tack_create,
@@ -70,10 +71,9 @@ def test_tack_type_is_quoted_not_spliced() -> None:
 
 
 def test_executor_rejects_non_identifier_tack_type() -> None:
-    with pytest.raises(ParamError):
-        sanitize_params(
-            "place_map_tack", {"x": 1, "y": 2, "tack_type": 'X" print(1) --'}
-        )
+    method = GameState.__new__(GameState).place_map_tack
+    with pytest.raises(ParamError, match="tack_type"):
+        bind_params(method, {"x": 1, "y": 2, "tack_type": 'X" print(1) --'})
 
 
 def test_only_create_step_creates_a_pin() -> None:

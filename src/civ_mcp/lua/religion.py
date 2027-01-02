@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 
-from civ_mcp.lua._helpers import SENTINEL, _bail, load_lua_template, lua_game_text
+from civ_mcp.lua._helpers import SENTINEL, load_lua_template, lua_game_text, lua_quote
 from civ_mcp.lua.models import (
     BeliefInfo,
     CityReligionInfo,
@@ -75,19 +75,11 @@ print("{SENTINEL}")
 
 
 def build_choose_pantheon(belief_type: str) -> str:
-    """Found a pantheon with the specified belief (InGame context)."""
-    return f"""
-local me = Game.GetLocalPlayer()
-local pReligion = Players[me]:GetReligion()
-if pReligion:GetPantheon() >= 0 then {_bail("ERR:ALREADY_HAS_PANTHEON|You already have a pantheon")} end
-local belief = GameInfo.Beliefs["{belief_type}"]
-if belief == nil then {_bail(f"ERR:BELIEF_NOT_FOUND|{belief_type}")} end
-local params = {{}}
-params[PlayerOperations.PARAM_BELIEF_TYPE] = belief.Hash
-UI.RequestPlayerOperation(me, PlayerOperations.FOUND_PANTHEON, params)
-print("OK:PANTHEON_FOUNDED|" .. Locale.Lookup(belief.Name))
-print("{SENTINEL}")
-"""
+    """The choose_pantheon command, for
+    :func:`civ_mcp.command_runner.run_command` (``choose_pantheon.lua``)."""
+    return load_lua_template("choose_pantheon.lua").replace(
+        "__MCP_BELIEF__", lua_quote(belief_type.upper())
+    )
 
 
 def build_religion_beliefs_query() -> str:
@@ -217,77 +209,18 @@ def parse_religion_beliefs_response(lines: list[str]) -> ReligionFoundingStatus:
 def build_found_religion(
     religion_type: str, follower_belief: str, founder_belief: str
 ) -> str:
-    """Found a religion with chosen name and beliefs (InGame context).
+    """The found_religion command, for
+    :func:`civ_mcp.command_runner.run_command` (``found_religion.lua``).
 
-    Covers the whole flow in one command: first the Great Prophet's
-    unit-level UNITOPERATION_FOUND_RELIGION request (what the game sends
-    when the prophet's Found Religion button is pressed — the prophet must
-    be on a completed Holy Site with movement), then the PlayerOperations
-    that pick the religion and its two beliefs (the requests the game's
-    own ReligionScreen sends on confirm). Complete the founding in a single
-    call: the prophet check refuses if the operation was already requested
-    earlier this turn.
+    Covers the whole flow: the Great Prophet's unit operation (it must be on a
+    completed Holy Site with movement), then the religion and its two beliefs.
     """
-    return f"""
-local me = Game.GetLocalPlayer()
-local pRel = Players[me]:GetReligion()
-if pRel:GetReligionTypeCreated() >= 0 then
-    {_bail("ERR:ALREADY_FOUNDED|You already have a religion")}
-end
-local relRow = GameInfo.Religions["{religion_type}"]
-if not relRow then {_bail(f"ERR:RELIGION_NOT_FOUND|{religion_type}")} end
-local follower = GameInfo.Beliefs["{follower_belief}"]
-if not follower then {_bail(f"ERR:BELIEF_NOT_FOUND|{follower_belief}")} end
-local founder = GameInfo.Beliefs["{founder_belief}"]
-if not founder then {_bail(f"ERR:BELIEF_NOT_FOUND|{founder_belief}")} end
-
--- Step 0: activate the Great Prophet (unit-level FOUND_RELIGION). Find an
--- owned prophet whose operation can start now — same validation the old
--- activate_great_person prophet branch used.
-local frOp = GameInfo.UnitOperations["UNITOPERATION_FOUND_RELIGION"]
-if not frOp then {_bail("ERR:CANNOT_FOUND|UNITOPERATION_FOUND_RELIGION not found in GameInfo")} end
-local prophet = nil
-for _, pu in Players[me]:GetUnits():Members() do
-    local px = pu:GetX()
-    if px ~= -9999 then
-        local pe = GameInfo.Units[pu:GetType()]
-        if pe and pe.UnitType == "UNIT_GREAT_PROPHET" then
-            local fp = {{}}
-            fp[UnitOperationTypes.PARAM_X] = px
-            fp[UnitOperationTypes.PARAM_Y] = pu:GetY()
-            local okP, canP = pcall(function()
-                return UnitManager.CanStartOperation(pu, frOp.Hash, nil, fp, true)
-            end)
-            if okP and canP then prophet = pu; break end
-        end
-    end
-end
-if prophet == nil then
-    {_bail("ERR:NO_PROPHET_READY|No Great Prophet on a completed Holy Site with movement remaining. Move the prophet onto a Holy Site, then call found_religion in the same turn.")}
-end
-local fparams = {{}}
-fparams[UnitOperationTypes.PARAM_X] = prophet:GetX()
-fparams[UnitOperationTypes.PARAM_Y] = prophet:GetY()
-UnitManager.RequestOperation(prophet, frOp.Hash, fparams)
-
--- Step 1: Found religion with chosen type
-local params = {{}}
-params[PlayerOperations.PARAM_RELIGION_TYPE] = relRow.Hash
-UI.RequestPlayerOperation(me, PlayerOperations.FOUND_RELIGION, params)
-
--- Step 2: Add follower belief
-local p2 = {{}}
-p2[PlayerOperations.PARAM_BELIEF_TYPE] = follower.Hash
-UI.RequestPlayerOperation(me, PlayerOperations.ADD_BELIEF, p2)
-
--- Step 3: Add founder belief
-local p3 = {{}}
-p3[PlayerOperations.PARAM_BELIEF_TYPE] = founder.Hash
-UI.RequestPlayerOperation(me, PlayerOperations.ADD_BELIEF, p3)
-
-print("OK:RELIGION_FOUNDED|" .. Locale.Lookup(relRow.Name) .. "|" .. Locale.Lookup(follower.Name) .. "|" .. Locale.Lookup(founder.Name))
-print("{SENTINEL}")
-"""
+    return (
+        load_lua_template("found_religion.lua")
+        .replace("__MCP_RELIGION__", lua_quote(religion_type.upper()))
+        .replace("__MCP_FOLLOWER__", lua_quote(follower_belief.upper()))
+        .replace("__MCP_FOUNDER__", lua_quote(founder_belief.upper()))
+    )
 
 
 def parse_pantheon_status_response(lines: list[str]) -> PantheonStatus:

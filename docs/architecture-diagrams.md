@@ -295,7 +295,7 @@ print("---END---")
 
 Every action follows this pattern: look up the entity, validate preconditions, execute, report result. The `_bail()` helper in `lua_queries.py` generates the `print("ERR:...")/print("---END---")/return` error pattern so that failures are always cleanly reported back to the agent.
 
-**Asynchronous operations**: `RequestOperation` doesn't complete immediately. Moving a unit queues pathfinding — the unit's position updates on the next frame. Founding a city creates the city on the next frame. The response from a move tells you the *target*, not the unit's actual position. For critical operations like founding cities, the code does a second round-trip to GameCore to verify the action took effect.
+**Asynchronous operations**: `RequestOperation` doesn't complete immediately. Moving a unit queues pathfinding — the unit's position updates on the next frame. Founding a city creates the city on the next frame. Every command therefore runs through `command_runner.run_command`, which waits until the game shows the result of the order and then reports it (see "A marker that shows when an order is done in both contexts" in [engine-and-project-notes.md](engine-and-project-notes.md)).
 
 ---
 

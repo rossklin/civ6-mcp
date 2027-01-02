@@ -102,15 +102,21 @@ class TestUnitIdCheck:
         )
 
         for lua in (
-            build_move_unit(7, 1, 2),
-            build_attack_unit(7, 1, 2),
-            build_unit_action(7, "UNITOPERATION_FORTIFY"),
             build_pathing_estimate_query(7, 1, 2),
             build_combat_estimate_query(7, 1, 2),
         ):
             assert "unit:GetID() ~= 7" in lua
             assert "You have no unit with id 7" in lua
             assert "__" not in lua.replace("__civmcp", "")
+        # The commands share one lookup (command_common.lua)
+        for lua in (
+            build_move_unit(7, 1, 2),
+            build_attack_unit(7, 1, 2),
+            build_unit_action(7, "UNITOPERATION_FORTIFY"),
+        ):
+            assert "unit:GetID() ~= unitId" in lua
+            assert "local unitId = 7" in lua
+            assert "mcpOwnUnit(unitId)" in lua
 
     def test_pathing_estimate_ends_with_sentinel(self):
         from civ_mcp.lua.units import build_pathing_estimate_query
@@ -255,38 +261,7 @@ class TestSharedBeliefHelpers:
         assert "mcpTakenBeliefs()" in build_religion_beliefs_query()
 
 
-class TestCityStateOps:
-    def test_op_template_is_filled(self):
-        import pytest
-
-        from civ_mcp.lua.governance import (
-            build_city_state_op,
-            build_city_state_status,
-        )
-
-        for op in ("KIND", "LEVY", "WAR", "PEACE"):
-            lua = build_city_state_op(4, op)
-            assert "local target = 4" in lua
-            assert f'local op = "{op}"' in lua
-            assert "__MCP_" not in lua
-        assert "__MCP_" not in build_city_state_status(4)
-        with pytest.raises(ValueError):
-            build_city_state_op(4, "RAZE")
-
-    def test_status_parse(self):
-        from civ_mcp.lua.governance import parse_city_state_status
-
-        state = parse_city_state_status(
-            [
-                "CSSTATE|0|0|15|124",
-                "LEVIED|2293782|UNIT_ARCHER|16|10",
-                "LEVIED|bad|UNIT_WARRIOR|1|2",
-            ]
-        )
-        assert state.seen and not state.at_war
-        assert (state.levy_counter, state.levy_limit, state.gold) == (0, 15, 124)
-        assert state.levied_units == [(2293782, "UNIT_ARCHER", 16, 10)]
-
+class TestCityStates:
     def test_city_states_section_shows_levy_and_war(self):
         from civ_mcp.lua.governance import parse_city_states_response
 
@@ -336,100 +311,6 @@ class TestCityStateOps:
         ]
         assert nalanda.quests == []
         assert "malformed quest line" in caplog.text
-
-    class _Conn:
-        """Answers execute_write from a queue of line lists."""
-
-        def __init__(self, *scripts):
-            self.scripts = [list(s) for s in scripts]
-            self.calls: list[str] = []
-
-        async def execute_write(self, lua, *args, **kwargs):
-            self.calls.append(lua)
-            return self.scripts.pop(0) if self.scripts else []
-
-    def _gs(self, conn, monkeypatch):
-        import asyncio
-
-        from civ_mcp import game_state
-
-        async def _no_sleep(_seconds):
-            return None
-
-        monkeypatch.setattr(asyncio, "sleep", _no_sleep)
-        return game_state.GameState(conn)
-
-    def test_levy_reports_the_unit_count_and_leaves_the_list_to_the_world_watch(
-        self, monkeypatch
-    ):
-        import asyncio
-
-        conn = self._Conn(
-            ["OK:LEVY_REQUESTED|Nalanda|45|15"],
-            ["CSSTATE|0|-1|15|169"],  # not landed yet
-            ["CSSTATE|0|0|15|124", "LEVIED|2293782|UNIT_ARCHER|16|10"],
-        )
-        run = asyncio.new_event_loop().run_until_complete
-        result = run(self._gs(conn, monkeypatch).levy_military(4))
-        assert result.startswith("LEVIED|Nalanda's military is yours for 15 turns, for 45 gold")
-        assert result.endswith("The 1 unit(s) cannot move this turn.")
-        assert "2293782" not in result
-
-    def test_levy_error_is_passed_on(self, monkeypatch):
-        import asyncio
-
-        conn = self._Conn(["ERR:NOT_SUZERAIN|Only the suzerain can levy Cardiff's military, and you are not its suzerain."])
-        run = asyncio.new_event_loop().run_until_complete
-        result = run(self._gs(conn, monkeypatch).levy_military(3))
-        assert result.startswith("Error: NOT_SUZERAIN|")
-        assert len(conn.calls) == 1
-
-    def test_war_on_city_state_uses_operation_and_confirms(self, monkeypatch):
-        import asyncio
-
-        conn = self._Conn(
-            ["KIND|CITY_STATE|Cardiff"],
-            ["OK:WAR_REQUESTED|Cardiff"],
-            ["CSSTATE|1|-1|15|124"],
-        )
-        run = asyncio.new_event_loop().run_until_complete
-        result = run(
-            self._gs(conn, monkeypatch).send_diplomatic_action(3, "DECLARE_SURPRISE_WAR")
-        )
-        assert result.startswith("WAR_DECLARED|Surprise war on the city-state Cardiff")
-        assert "RequestSession" not in "".join(conn.calls)
-
-    def test_other_actions_are_refused_for_city_states(self, monkeypatch):
-        import asyncio
-
-        run = asyncio.new_event_loop().run_until_complete
-        for action in ("DECLARE_FORMAL_WAR", "DENOUNCE", "DIPLOMATIC_DELEGATION"):
-            conn = self._Conn(["KIND|CITY_STATE|Cardiff"])
-            result = run(self._gs(conn, monkeypatch).send_diplomatic_action(3, action))
-            assert result.startswith("Error: NOT_FOR_CITY_STATES|"), action
-            assert len(conn.calls) == 1
-
-    def test_unconfirmed_war_is_an_error(self, monkeypatch):
-        import asyncio
-
-        conn = self._Conn(["KIND|CITY_STATE|Cardiff"], ["OK:WAR_REQUESTED|Cardiff"])
-        run = asyncio.new_event_loop().run_until_complete
-        result = run(
-            self._gs(conn, monkeypatch).send_diplomatic_action(3, "DECLARE_SURPRISE_WAR")
-        )
-        assert result.startswith("Error: WAR_NOT_DECLARED|")
-
-    def test_peace_with_city_state(self, monkeypatch):
-        import asyncio
-
-        conn = self._Conn(
-            ["KIND|CITY_STATE|Cardiff"],
-            ["OK:PEACE_REQUESTED|Cardiff"],
-            ["CSSTATE|0|-1|15|124"],
-        )
-        run = asyncio.new_event_loop().run_until_complete
-        result = run(self._gs(conn, monkeypatch).propose_peace(3))
-        assert result == "ACCEPTED|Peace established with the city-state Cardiff"
 
     def test_levied_unit_is_marked(self):
         from civ_mcp.lua.units import parse_units_response

@@ -469,9 +469,8 @@ def build_diplomacy_respond(other_player_id: int, response: str) -> str:
     View dismissal is deliberately NOT part of this builder: raw hide
     events (ShowIngameUI/HideLeaderScreen) skip the DiplomacyActionView's
     teardown and unbalance the engine's bulk-hide bookkeeping (live-observed
-    frozen UI).  If the session popped the leader screen, the caller
-    schedules the delayed DAV-context Close() instead (see
-    GameState._cleanup_diplo_screen).
+    frozen UI).  The caller closes the leader screen afterwards
+    (diplo_session.close_leader_screen).
     """
     return f"""
 local me = Game.GetLocalPlayer()
@@ -578,20 +577,19 @@ def build_send_diplo_action(other_player_id: int, action_name: str) -> str:
       UI sends no SendAction and no AddResponse). The engine's AI answers on
       later frames and applies the effect from its own response; the chunk
       prints ``OK:SESSION_OPENED|<sid>|<localPlayer>|<name>`` and stops.
-      Python (``GameState._await_diplo_ai_answer``) polls the validity-flip
+      Python (``diplo_session.await_ai_answer``) polls the validity-flip
       oracle and tears the session + leader screen down. The old
       proposer-side 2x AddResponse flow was silently ignored by the engine
       (live-verified — its OK:ACCEPTED print was a false positive; see
       DIPLO_EXECUTION_PLAN.md §1). Managed targets never reach this builder
-      (server routing → diplo mailbox, executed target-local at accept
-      time).
+      (GameState.send_diplomatic_action files them in the diplo mailbox;
+      executed target-local at accept time).
     - ``build_send_war_declaration.lua`` — DECLARE_*_WAR: CanDeclareWarOn
-      check, open + playback, session left open for the leader animation;
-      Python schedules the delayed close + dismiss
-      (``_cleanup_war_diplomacy`` in game_state).
+      check, open + playback; Python closes the session and the leader
+      screen (``diplo_session.end_war_declaration``).
     - ``build_send_diplo_statement.lua`` — one-way statements (DENOUNCE and
       any pass-through): validate, open, playback, same-chunk close + sweep;
-      Python schedules the delayed DAV dismiss (``_cleanup_diplo_screen``).
+      Python closes the leader screen (``diplo_session.close_leader_screen``).
 
     Open Borders is NOT supported here — it's a trade deal, not a diplomatic
     action. Use propose_trade with AGREEMENT/OPEN_BORDERS items instead.
@@ -626,7 +624,7 @@ def build_send_diplo_action(other_player_id: int, action_name: str) -> str:
 # ---------------------------------------------------------------------------
 # Accept-time execution recipe (DIPLO_EXECUTION_PLAN.md §3). The individual
 # engine steps as Lua builders; the orchestration (round-trips, delays,
-# adoption polls) lives in server._execute_diplo_agreement because the engine
+# adoption polls) lives in diplo_session.execute_agreement because the engine
 # needs real frames between steps. Runs while the TARGET is the local player.
 # ---------------------------------------------------------------------------
 
@@ -798,25 +796,12 @@ print("{SENTINEL}")
 """
 
 
-def build_war_close_session(other_player_id: int) -> str:
-    """Phase 1: close the war diplomacy session (InGame context).
-
-    After this, DiplomacyActionView transitions to OVERVIEW_MODE (intel screen).
-    Must wait ~1s for the engine event to process before phase 2 — which is
-    now the DAV-context Close() (``handoff.build_dismiss_leader_screen_lua``);
-    the old NaturalWonderPopup trick could not release a frozen view.
-    """
-    sentinel = SENTINEL
-    return f"""
-local me = Game.GetLocalPlayer()
-local target = {other_player_id}
-local sid = DiplomacyManager.FindOpenSessionID(me, target)
-if sid and sid >= 0 then
-    DiplomacyManager.CloseSession(sid)
-end
-print("OK:SESSION_CLOSED")
-print("{sentinel}")
-"""
+def build_leader_screen_up() -> str:
+    """Whether the leader screen is showing (DiplomacyActionView ctx):
+    ``LEADER_SCREEN|up`` or ``LEADER_SCREEN|hidden``."""
+    return load_lua_template("leader_screen_up.lua").replace(
+        "__MCP_SENTINEL_TAG__", SENTINEL
+    )
 
 
 def build_trade_options_query(other_player_id: int) -> str:
@@ -1036,7 +1021,7 @@ def build_propose_trade(
 
     offer_items: items we give to them (from us).
     request_items: items we want from them.
-    Each item is a dict built by ``server._parse_trade_params`` (see
+    Each item is a dict built by ``deals.resolve_terms`` (see
     :meth:`SerializedDealItem.from_params`).
     """
     precheck = (
@@ -1146,7 +1131,7 @@ def _counter_offer_command(
 ) -> tuple[dict, list[str]]:
     """The command that proposes ``items`` (the AI's reply), and the texts of
     the items it cannot express. The params are those of
-    ``server._parse_trade_params``."""
+    ``deals.TradeTerms``."""
     params: dict = {"other_player_id": target, **dict(command.params)}
     lists: dict[str, list] = {}
     left_out: list[str] = []
@@ -1319,8 +1304,8 @@ def build_check_proposal_eligibility(other_player_id: int, kind: str) -> str:
 
     Prints ``OK|<kind>`` if the proposal is allowed, otherwise bails with
     ``ERR:REASON|...``.  Does NOT open a session or touch any working deal —
-    used to gate mailbox routing of ``propose_peace``/``form_alliance`` to
-    managed civs before converting them into ``propose_trade`` filings.
+    used by ``propose_peace``/``form_alliance`` toward managed civs before the
+    deal is filed in the mailbox.
 
     ``kind`` is ``"MAKE_PEACE"`` or ``"ALLIANCE"``.
     """

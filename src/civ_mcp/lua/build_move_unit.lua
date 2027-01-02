@@ -51,14 +51,11 @@ local unitId = __UNIT_ID__
 local targetX, targetY = __TARGET_X__, __TARGET_Y__
 
 __LUA_OCCUPANCY_CLASS__
+__LUA_COMMAND_COMMON__
 
 local function start()
-    local unit = UnitManager.GetUnit(me, unitId)
-    -- The engine resolves an id by its low bits only (GetUnit(me, 0) returns the
-    -- unit whose real id is 589824), so the result's id must be checked.
-    if unit == nil or unit:GetID() ~= __UNIT_ID__ then
-        return nil, "UNIT_NOT_FOUND|You have no unit with id __UNIT_ID__. Use the [id:N] value shown for the unit in the Units section of get_full_game_state."
-    end
+    local unit, refusal = mcpOwnUnit(unitId)
+    if unit == nil then return nil, refusal end
     if unit:GetMovesRemaining() <= 0 then
         return nil, "NO_MOVES|Unit has no movement points remaining this turn. Use skip or wait until next turn."
     end
@@ -198,11 +195,8 @@ end
 local function report(before)
     local text = before.tag .. "|" .. targetX .. "," .. targetY
         .. "|from:" .. before.x .. "," .. before.y .. before.note
-    local unit = UnitManager.GetUnit(me, unitId)
-    -- A unit at x = -9999 is dead and about to be removed.
-    if unit == nil or unit:GetID() ~= unitId or unit:GetX() == -9999 then
-        return text .. "|the unit is no longer on the map"
-    end
+    local unit = mcpOwnUnit(unitId)
+    if unit == nil then return text .. "|the unit is no longer on the map" end
     local x, y = unit:GetX(), unit:GetY()
     text = text .. "|now_at:" .. x .. "," .. y
     if x == before.x and y == before.y then

@@ -10,7 +10,36 @@ Before you start, read: "Which context has fresh state" in [engine-and-project-n
 |---|---|
 | Probes of the sync mechanism | Done |
 | Runner, and `move_unit` on it | Done, tested live, committed |
-| Everything under "Next steps" | Not started |
+| Steps 1 to 7, and the code clean-up of step 8 | Implemented, unit tests pass, **not tested live**, not committed |
+| Live test of everything | Next, see "Live test list" |
+| The rest of step 8 | After the live test |
+
+## Live test list
+
+Settled by the implementation: the executor syncs after the commands of step 6 and `skip_unit` (`@command(sync_after=True)`); `skip_unit` keeps its behaviour; map tacks need no sync.
+
+Added on request of the project owner: every command, the mailbox ones included, is a `GameState` method marked with `@command`. They reach the mailboxes through `SharedState`. Params are checked by their type annotations (`commands.py`), one bad command refuses the whole batch, and each command closes its own leader screen as soon as it is up.
+
+| Try | Look for |
+|---|---|
+| A few turn starts, one with a wonder popup | `UI sync: the contexts agree` in the server log. If it never says they differ, delete `_check_echo`, `sync_snapshot.*` and `snapshot_differences` |
+| Two attacks on one target in a batch; ranged and melee; a city strike | Right HP, `NO_ENEMY` after a kill |
+| A melee attack without enough movement, then another command for the same unit | The order is cancelled, the unit keeps its moves |
+| Attack a city and `resolve_city_capture` in one batch | If it works, drop the sentence in `INSTRUCTIONS.md` that says it does not |
+| `set_city_production`: a unit, a district, a wonder, a repair, an invalid tile | No refusal of something the game would build; the queue kept after a refusal |
+| `set_research`, `set_civic`, also a locked one | Changed in the UI; `NOT_AVAILABLE` |
+| `set_policies` with and without the money for it | `CANNOT_AFFORD_UNLOCK` and nothing charged |
+| `found_city`, then commands for the new city in the same batch | The city is described; the screen is not left hidden |
+| `purchase_item`, `purchase_tile`, `set_city_focus` | The result matches the next game state |
+| `unit_action`: improvement, promotion, chop, fortify, upgrade, auto-explore, delete | No false `NOT_BUILT` or `NOT_PROMOTED` |
+| `skip_unit` and then another command for that unit | The second one sees 0 moves |
+| War, a denouncement and a trade with a built-in AI civ | The leader screen closes by itself and does not come back; `No leader screen came up` in the log means it took over 2 s or never came |
+| Friendship, delegation and a trade between two managed civs, and with the human | Filed in the mailbox, answered and executed as before |
+| `send_message` to the human and to an agent | Delivered as before |
+| A batch with a misspelled param | Nothing executed, the param is named |
+| Governors, envoys, levy, government, pantheon, religion, great people, trade route, great works | No false failure |
+| A batch that mixes messages, trades and orders | Output in the order given |
+| The server log after a batch | Whether anything still arrives under "After the batch:". If not, remove `_FEEDBACK_SETTLE_SECONDS` |
 
 ## The problem
 
@@ -47,9 +76,9 @@ Neither prints. `run_command` in `command_runner.py` does the rest:
 - **No comparison of the two contexts.** The echo waits behind every earlier change in the event queue, so it covers all of them, not only the values one thinks of comparing. `settle_ui`, which still compares, moves to the echo in step 1.
 - **Python methods stay on `GameState`**, because `command_executor` validates parameters against their signatures. A converted method is normally one call to `run_command`.
 
-## Next steps
+## Steps
 
-The order is a proposal. Steps 2 and 3 test the design the hardest.
+Kept as written before the implementation, as the reasons behind it. See "Status" for what is done.
 
 ### 1. A shared sync, used by `settle_ui` and unconverted commands
 

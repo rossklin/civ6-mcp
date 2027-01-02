@@ -13,7 +13,7 @@ accept/reject decision on its own turn — and on accept, the agreed action is
 executed *immediately, target-local*: the accepting player is the local player
 at that moment, which is exactly what the engine requires (completing responses
 must come from the target in the DiplomacyActionView context; see
-``server._execute_diplo_agreement`` and DIPLO_EXECUTION_PLAN.md for the
+``diplo_session.execute_agreement`` and DIPLO_EXECUTION_PLAN.md for the
 live-verified recipe).  ``accepted`` is therefore only ever a transient status
 — one that persists only when execution failed or the process died mid-accept;
 a proposal whose recipe ran and verified is ``executed``.
@@ -81,9 +81,9 @@ class PendingDiploProposal:
 class DiploMailbox:
     """Pending diplomatic proposals keyed by ``proposal_id``.
 
-    Lives on the shared :class:`AppContext` alongside :class:`DealMailbox` — not
-    on a per-seat ``GameState``, because proposals span seats (an agent proposes
-    to the human, the human answers on their own turn).
+    Every seat uses the same one (:class:`~civ_mcp.shared_state.SharedState`),
+    because proposals span seats (an agent proposes to the human, the human
+    answers on their own turn).
     """
 
     def __init__(self) -> None:

@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from civ_mcp.lua._helpers import (
     SENTINEL,
-    _bail_lua,
     drop_trace_lines,
     load_lua_template,
+    lua_command_common,
     lua_game_text,
 )
 
@@ -33,68 +33,33 @@ def great_people_text(lines: list[str]) -> str:
     return "\n".join(drop_trace_lines(lines, "great people query"))
 
 
+def _build_great_person(op: str, individual_id: int, yield_type: str) -> str:
+    """One of the Great Person commands, for
+    :func:`civ_mcp.command_runner.run_command` (``great_person.lua``)."""
+    paid_with = yield_type.upper().removeprefix("YIELD_")
+    if paid_with not in ("GOLD", "FAITH"):
+        raise ValueError(f"yield_type must be YIELD_GOLD or YIELD_FAITH, got {yield_type!r}")
+    return (
+        load_lua_template("great_person.lua")
+        .replace("__LUA_COMMAND_COMMON__", lua_command_common())
+        .replace("__MCP_OP__", op)
+        .replace("__MCP_INDIVIDUAL_ID__", str(int(individual_id)))
+        .replace("__MCP_YIELD__", paid_with)
+    )
+
+
 def build_recruit_great_person(individual_id: int) -> str:
-    """Recruit a Great Person with accumulated GP points (InGame context)."""
-    return f"""
-local me = Game.GetLocalPlayer()
-local gp = Game.GetGreatPeople()
-if not gp:CanRecruitPerson(me, {individual_id}) then
-    local ind = GameInfo.GreatPersonIndividuals[{individual_id}]
-    local name = ind and Locale.Lookup(ind.Name) or "unknown"
-    {_bail_lua('"ERR:CANNOT_RECRUIT|Not enough GP points to recruit " .. name')}
-end
-local kParams = {{}}
-kParams[PlayerOperations.PARAM_GREAT_PERSON_INDIVIDUAL_TYPE] = {individual_id}
-UI.RequestPlayerOperation(me, PlayerOperations.RECRUIT_GREAT_PERSON, kParams)
-local ind = GameInfo.GreatPersonIndividuals[{individual_id}]
-local name = ind and Locale.Lookup(ind.Name) or "unknown"
-print("OK:RECRUITED|" .. name)
-print("{SENTINEL}")
-"""
+    """Recruit a Great Person with accumulated points."""
+    return _build_great_person("RECRUIT", individual_id, "YIELD_GOLD")
 
 
 def build_patronize_great_person(
     individual_id: int, yield_type: str = "YIELD_GOLD"
 ) -> str:
-    """Buy a Great Person with gold or faith (InGame context)."""
-    yield_idx = 2 if yield_type == "YIELD_GOLD" else 5  # YieldTypes.GOLD=2, FAITH=5
-    return f"""
-local me = Game.GetLocalPlayer()
-local gp = Game.GetGreatPeople()
-if not gp:CanPatronizePerson(me, {individual_id}, {yield_idx}) then
-    local ind = GameInfo.GreatPersonIndividuals[{individual_id}]
-    local name = ind and Locale.Lookup(ind.Name) or "unknown"
-    local cost = gp:GetPatronizeCost(me, {individual_id}, {yield_idx})
-    {_bail_lua(f'"ERR:CANNOT_PATRONIZE|Cannot buy " .. name .. " (cost: " .. cost .. " {yield_type.replace("YIELD_", "").lower()})"')}
-end
-local kParams = {{}}
-kParams[PlayerOperations.PARAM_GREAT_PERSON_INDIVIDUAL_TYPE] = {individual_id}
-kParams[PlayerOperations.PARAM_YIELD_TYPE] = {yield_idx}
-UI.RequestPlayerOperation(me, PlayerOperations.PATRONIZE_GREAT_PERSON, kParams)
-local ind = GameInfo.GreatPersonIndividuals[{individual_id}]
-local name = ind and Locale.Lookup(ind.Name) or "unknown"
-local cost = gp:GetPatronizeCost(me, {individual_id}, {yield_idx})
-print("OK:PATRONIZED|" .. name .. "|cost:" .. cost .. " {yield_type.replace("YIELD_", "").lower()}")
-print("{SENTINEL}")
-"""
+    """Buy a Great Person with gold or faith."""
+    return _build_great_person("PATRONIZE", individual_id, yield_type)
 
 
 def build_reject_great_person(individual_id: int) -> str:
-    """Pass on a Great Person (costs faith). InGame context."""
-    return f"""
-local me = Game.GetLocalPlayer()
-local gp = Game.GetGreatPeople()
-if not gp:CanRejectPerson(me, {individual_id}) then
-    local ind = GameInfo.GreatPersonIndividuals[{individual_id}]
-    local name = ind and Locale.Lookup(ind.Name) or "unknown"
-    {_bail_lua('"ERR:CANNOT_REJECT|Cannot reject " .. name')}
-end
-local cost = gp:GetRejectCost(me, {individual_id})
-local kParams = {{}}
-kParams[PlayerOperations.PARAM_GREAT_PERSON_INDIVIDUAL_TYPE] = {individual_id}
-UI.RequestPlayerOperation(me, PlayerOperations.REJECT_GREAT_PERSON, kParams)
-local ind = GameInfo.GreatPersonIndividuals[{individual_id}]
-local name = ind and Locale.Lookup(ind.Name) or "unknown"
-print("OK:REJECTED|" .. name .. "|faith_cost:" .. cost)
-print("{SENTINEL}")
-"""
+    """Pass on a Great Person, which costs faith."""
+    return _build_great_person("REJECT", individual_id, "YIELD_FAITH")

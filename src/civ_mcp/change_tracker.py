@@ -234,7 +234,7 @@ async def _describe_met_civs(gs: Any, met: list[int]) -> str:
         try:
             lines = await gs.conn.execute_write(
                 lq.build_diplomacy_overview_query(
-                    getattr(gs, "managed_ids", ()), only_player_ids=met
+                    gs.shared.config.managed_ids, only_player_ids=met
                 )
             )
         except Exception:

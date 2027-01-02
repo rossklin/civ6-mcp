@@ -39,8 +39,10 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from civ_mcp.connection import GameConnection
     from civ_mcp.game_state import GameState
     from civ_mcp.logger import GameLogger
+    from civ_mcp.shared_state import SharedState
     from civ_mcp.spatial import SpatialTracker
     from civ_mcp.telemetry import TelemetryEmitter
 
@@ -295,7 +297,8 @@ def client_name(ctx) -> str:
 
 def build_seat(
     player_id: int,
-    conn,
+    conn: GameConnection,
+    shared: SharedState,
     emitter: TelemetryEmitter,
     label: str = "",
 ) -> Seat:
@@ -304,7 +307,7 @@ def build_seat(
     from civ_mcp.logger import GameLogger
     from civ_mcp.spatial import SpatialTracker
 
-    game = GameState(conn)
+    game = GameState(conn, player_id, shared)
     spatial = SpatialTracker(emitter)
     game.spatial = spatial
     return Seat(

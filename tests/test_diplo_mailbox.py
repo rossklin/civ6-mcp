@@ -1,52 +1,28 @@
-"""Tests for the server-side diplomacy mailbox (diplo_mailbox.py) and its
-wiring in :mod:`civ_mcp.server`.
+"""Tests for the diplomacy mailbox (diplo_mailbox.py), the commands that use
+it, the sessions behind them (diplo_session.py) and the human-side handlers in
+server.py.
 
-Covers:
-  - ``PendingDiploProposal`` defaults and the ``key`` property.
-  - ``DiploMailbox`` lifecycle: unlike ``DealMailbox``, ``accept``/``reject``
-    *keep* the proposal so the proposer can drain it next turn;
-    ``mark_executed`` marks proposals whose effect registered in-engine.
-  - ``DiploMailbox`` queries: ``get_pending_for``, ``get_sent_by``,
-    ``get_drainable_by`` (includes ``executed``), ``has_pending``.
-  - ``execute_commands`` routing: response-able actions to managed civs (and
-    the human) go to the mailbox; agent→human proposals are validity-gated;
-    one-way actions and non-managed targets fall through to the engine.
-  - ``respond_to_diplo_action``: accept executes the agreement at accept time
-    (target-local recipe) — success marks ``executed``, failure removes the
-    proposal and surfaces the error; reject marks rejected; fall-through when
-    no mailbox proposal matches.
-  - ``_execute_diplo_agreement``: recipe step ordering (InGame open+prime,
-    DAV nudge, adoption poll, DAV complete, verify, teardown), and the
-    failure paths (invalid, no adoption, no verification flip, delegation
-    direction).
-  - ``_drain_diplo_proposals`` / ``_drain_human_diplo_proposals``:
-    report-only (execution happens at accept time on the target's turn).
-  - ``_mailbox_propose_diplo`` filing + the None-mailbox guard.
-  - Human-side handlers: ``_handle_human_diplo_proposed`` (shim interception
-    → mailbox + chat echo), ``_handle_diplo_notification_click`` (recipe
-    steps 1–6, flag armed only after adoption), ``_handle_diplo_response``.
-  - Diplo shim builders in :mod:`civ_mcp.handoff` and the recipe step
-    builders in :mod:`civ_mcp.lua.diplomacy`, plus the proposer-local
-    response-able flow to built-in AIs
-    (``GameState.send_diplomatic_action`` → ``_await_diplo_ai_answer``:
-    open-only Lua, effect-flip poll, adoption-gated rejection, teardown).
+Unlike ``DealMailbox``, ``accept``/``reject`` *keep* the proposal so that the
+proposer can be told on its next turn.
 """
 
 import asyncio
-import json
 import logging
 import re
 import types
 
 import pytest
 
-from civ_mcp import game_state, handoff, server, seats as seats_mod
+from civ_mcp import deals, diplo_session, handoff, server, seats as seats_mod
 from civ_mcp.change_tracker import Changes
+from civ_mcp.deal_mailbox import PendingProposal, SerializedDealItem
 from civ_mcp.diplo_mailbox import DiploMailbox, PendingDiploProposal
 from civ_mcp.handoff import HandoffConfig
 from civ_mcp.lua import diplomacy as diplo_lua
 from civ_mcp.lua.diplomacy import RESPONSEABLE_DIPLO_ACTIONS
 from civ_mcp.seats import Seat, SeatRegistry
+from civ_mcp.shared_state import SharedState
+from helpers import make_game
 
 
 # ---------------------------------------------------------------------------
@@ -245,7 +221,7 @@ class TestDiploMailboxQueries:
 
 
 # ---------------------------------------------------------------------------
-# Shared fixtures for server routing tests
+# Shared fixtures
 # ---------------------------------------------------------------------------
 
 
@@ -255,9 +231,8 @@ async def _passthrough_logged(ctx, name, params, fn, **kw):
 
 
 def _make_ctx(agent_id=1, human_id=0, agent_ids=(1,)):
-    """A minimal MCP Context whose app carries a real HandoffConfig and a real
-    DiploMailbox.  The agent ``agent_id`` claims its seat so ``_get_seat``
-    resolves to it.  ``managed_ids`` is therefore (human_id, *agent_ids)."""
+    """A minimal MCP Context whose app carries the real SharedState.  The agent
+    ``agent_id`` claims its seat so ``_get_seat`` resolves to it."""
     def factory(pid):
         return Seat(
             player_id=pid,
@@ -274,13 +249,7 @@ def _make_ctx(agent_id=1, human_id=0, agent_ids=(1,)):
     app = types.SimpleNamespace(
         connected=True,
         seats=reg,
-        handoff_config=cfg,
-        mailbox=object(),
-        diplo_mailbox=DiploMailbox(),
-        popup_watcher=types.SimpleNamespace(
-            schedule_post_batch_dismiss=lambda: None,
-            schedule_turn_start_dismiss=lambda: None,
-        ),
+        shared=SharedState(cfg),
     )
     ctx = types.SimpleNamespace(
         request_context=types.SimpleNamespace(lifespan_context=app),
@@ -292,407 +261,217 @@ def _make_ctx(agent_id=1, human_id=0, agent_ids=(1,)):
     return ctx, app
 
 
-def _patch_engine(monkeypatch, validity=(True, ""), diplo_result=(True, "effect verified as applied")):
-    """Patch _logged, the engine executor, the agent→human
-    validity pre-check, and the accept-time recipe executor.  Returns a
-    record namespace: ``engine`` holds forwarded command batches, ``diplo``
-    holds ``(from_player, to_player, action_name)`` tuples for recipe
-    executions.  ``validity``/``diplo_result`` seed the respective fakes."""
-    rec = types.SimpleNamespace(engine=[], diplo=[])
+# ---------------------------------------------------------------------------
+# send_diplomatic_action — what goes to the mailbox
+# ---------------------------------------------------------------------------
 
-    async def fake_exec(gs, js):
-        rec.engine.append(js)
-        return ["engine-ok"]
 
-    async def fake_validity(gs, target, action_name):
-        return validity
+class TestSendDiplomaticActionToAManagedCiv:
+    """The seat is P1, the human P0."""
 
-    async def fake_diplo(gs, conn, from_player, to_player, action_name):
-        rec.diplo.append((from_player, to_player, action_name))
-        return diplo_result
+    def _send(self, action, target=0, writes=(["OK|valid"],), agent_ids=(1,)):
+        gs = make_game(_RecipeConn(writes=writes), agent_ids=agent_ids)
+        return gs, asyncio.run(gs.send_diplomatic_action(target, action))
 
-    monkeypatch.setattr(server, "_logged", _passthrough_logged)
-    monkeypatch.setattr(server, "_execute_commands", fake_exec)
-    monkeypatch.setattr(server, "_check_diplo_action_validity", fake_validity)
-    monkeypatch.setattr(server, "_execute_diplo_agreement", fake_diplo)
+    @pytest.mark.parametrize(
+        "action",
+        # Any case: an unrecognised one would go to the engine, where the
+        # built-in AI answers for the player.
+        [*sorted(RESPONSEABLE_DIPLO_ACTIONS), "declare_friendship"],
+    )
+    def test_a_proposal_is_filed(self, action):
+        gs, result = self._send(action)
+        (p,) = gs.shared.diplo.all_pending()
+        assert (p.from_player, p.to_player, p.action_name) == (1, 0, action.upper())
+        assert (p.status, p.proposed_by) == ("pending", "agent")
+        assert "awaiting response" in result
+        assert "RequestSession" not in "".join(gs.conn.write_calls)
+
+    def test_the_human_is_not_asked_what_cannot_work(self):
+        gs, result = self._send(
+            "DECLARE_FRIENDSHIP", writes=(["ERR:INVALID|Already friends"],)
+        )
+        assert gs.shared.diplo.pending_count == 0
+        assert result.startswith("Error:")
+        assert "not valid" in result and "Already friends" in result
+
+    def test_an_agent_checks_when_it_accepts(self):
+        gs, _ = self._send("DECLARE_FRIENDSHIP", target=2, agent_ids=(1, 2))
+        assert gs.shared.diplo.pending_count == 1
+        assert gs.conn.write_calls == []
+
+    @pytest.mark.parametrize("action", ["DENOUNCE", "DECLARE_SURPRISE_WAR"])
+    def test_what_needs_no_answer_goes_to_the_engine(self, action):
+        gs, result = self._send(action, writes=(["KIND|MAJOR"], ["ERR:NO|not now"]))
+        assert result == "Error: NO|not now"
+        assert gs.shared.diplo.pending_count == 0
+        assert f'RequestSession(me, target, "{action}")' in gs.conn.write_calls[1]
+
+
+# ---------------------------------------------------------------------------
+# respond_to_diplo_action and respond_to_trade
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def executed(monkeypatch):
+    """Records the agreements and deals that are executed on acceptance;
+    ``result`` is what an agreement gives."""
+    rec = types.SimpleNamespace(
+        calls=[], result=(True, "effect verified as applied")
+    )
+
+    async def agreement(conn, from_player, to_player, action_name):
+        rec.calls.append((from_player, to_player, action_name))
+        return rec.result
+
+    async def deal(conn, mailbox, proposal, accepter_pid):
+        rec.calls.append(proposal.proposal_id)
+        return "deal done"
+
+    monkeypatch.setattr(diplo_session, "execute_agreement", agreement)
+    monkeypatch.setattr(deals, "execute_mailbox_deal", deal)
     return rec
 
 
-# ---------------------------------------------------------------------------
-# execute_commands routing — send_diplomatic_action
-# ---------------------------------------------------------------------------
-
-
-class TestSendDiplomaticActionRouting:
-    def test_friendship_to_managed_routes_to_mailbox(self, monkeypatch):
-        ctx, app = _make_ctx()  # managed_ids = (0, 1); agent is P1
-        rec = _patch_engine(monkeypatch)
-        cmds = [{"action": "send_diplomatic_action",
-                 "params": {"other_player_id": 0, "action_name": "DECLARE_FRIENDSHIP"}}]
-
-        result = asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
-
-        assert rec.engine == []  # never reached the engine
-        proposals = app.diplo_mailbox.all_pending()
-        assert len(proposals) == 1
-        p = proposals[0]
-        assert p.from_player == 1       # the agent (proposer)
-        assert p.to_player == 0         # the managed human
-        assert p.action_name == "DECLARE_FRIENDSHIP"
-        assert p.status == "pending"
-        assert "awaiting response" in result
-
-    def test_delegation_to_managed_routes_to_mailbox(self, monkeypatch):
-        ctx, app = _make_ctx()
-        _patch_engine(monkeypatch)
-        cmds = [{"action": "send_diplomatic_action",
-                 "params": {"other_player_id": 0, "action_name": "DIPLOMATIC_DELEGATION"}}]
-
-        asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
-
-        p = app.diplo_mailbox.all_pending()[0]
-        assert p.action_name == "DIPLOMATIC_DELEGATION"
-        assert p.from_player == 1 and p.to_player == 0
-
-    def test_embassy_to_managed_routes_to_mailbox(self, monkeypatch):
-        ctx, app = _make_ctx()
-        _patch_engine(monkeypatch)
-        cmds = [{"action": "send_diplomatic_action",
-                 "params": {"other_player_id": 0, "action_name": "RESIDENT_EMBASSY"}}]
-
-        asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
-
-        p = app.diplo_mailbox.all_pending()[0]
-        assert p.action_name == "RESIDENT_EMBASSY"
-
-    def test_responseable_to_unmanaged_falls_through(self, monkeypatch):
-        """A friendship proposal to a built-in AI civ (P2, unmanaged) goes
-        straight to the engine — the AI responding is the correct behaviour.
-        (The Lua builder itself then refuses it with a clear ERR: the
-        proposer-side flow silently fails — see the builder tests.)"""
-        ctx, app = _make_ctx()
-        rec = _patch_engine(monkeypatch)
-        cmds = [{"action": "send_diplomatic_action",
-                 "params": {"other_player_id": 2, "action_name": "DECLARE_FRIENDSHIP"}}]
-
-        asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
-
-        assert app.diplo_mailbox.pending_count == 0
-        assert len(rec.engine) == 1
-        forwarded = json.loads(rec.engine[0])
-        assert forwarded[0]["action"] == "send_diplomatic_action"
-        assert forwarded[0]["params"]["other_player_id"] == 2
-
-    def test_oneway_action_to_managed_falls_through(self, monkeypatch):
-        """Denounce is one-way (no target response) — always the engine path,
-        even toward a managed civ."""
-        ctx, app = _make_ctx()
-        rec = _patch_engine(monkeypatch)
-        cmds = [{"action": "send_diplomatic_action",
-                 "params": {"other_player_id": 0, "action_name": "DENOUNCE"}}]
-
-        asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
-
-        assert app.diplo_mailbox.pending_count == 0
-        assert len(rec.engine) == 1
-        assert json.loads(rec.engine[0])[0]["params"]["action_name"] == "DENOUNCE"
-
-    def test_war_declaration_to_managed_falls_through(self, monkeypatch):
-        ctx, app = _make_ctx()
-        rec = _patch_engine(monkeypatch)
-        cmds = [{"action": "send_diplomatic_action",
-                 "params": {"other_player_id": 0,
-                            "action_name": "DECLARE_SURPRISE_WAR"}}]
-
-        asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
-
-        assert app.diplo_mailbox.pending_count == 0
-        assert len(rec.engine) == 1
-
-    def test_mixed_batch_mailbox_and_engine(self, monkeypatch):
-        """A mailbox-routed diplo action and a unit move in one batch: the
-        diplo goes to the mailbox, the move goes to the executor."""
-        ctx, app = _make_ctx()
-        rec = _patch_engine(monkeypatch)
-        cmds = [
-            {"action": "send_diplomatic_action",
-             "params": {"other_player_id": 0, "action_name": "DECLARE_FRIENDSHIP"}},
-            {"action": "skip_unit", "params": {"unit_id": 3}},
-        ]
-
-        result = asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
-
-        assert app.diplo_mailbox.pending_count == 1
-        assert len(rec.engine) == 1
-        forwarded = json.loads(rec.engine[0])
-        assert forwarded[0]["action"] == "skip_unit"
-        assert "awaiting response" in result
-        assert "engine-ok" in result
-
-
-# ---------------------------------------------------------------------------
-# execute_commands routing — respond_to_diplo_action
-# ---------------------------------------------------------------------------
-
-
 class TestRespondToDiploAction:
-    def _file_incoming(self, app, from_player, to_player, action="DECLARE_FRIENDSHIP"):
-        """Pre-file a proposal directed at the agent (the seat's player)."""
-        return app.diplo_mailbox.propose(PendingDiploProposal(
-            from_player=from_player, to_player=to_player, action_name=action,
-        ))
-
-    def test_accept_executes_at_accept_time(self, monkeypatch):
-        """Accept runs the target-local recipe immediately (this seat IS the
-        target and is on its turn): success flips the status to executed —
-        kept for the proposer's report drain — with (from=proposer, to=seat)."""
-        ctx, app = _make_ctx()  # agent is P1
-        rec = _patch_engine(monkeypatch)
-        pid = self._file_incoming(app, from_player=0, to_player=1)
-
-        cmds = [{"action": "respond_to_diplo_action",
-                 "params": {"other_player_id": 0, "accept": True}}]
-        result = asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
-
-        assert rec.diplo == [(0, 1, "DECLARE_FRIENDSHIP")]
-        p = app.diplo_mailbox.get(pid)
-        assert p.status == "executed"
-        assert app.diplo_mailbox.pending_count == 1  # kept for the proposer's drain
-        assert "took effect" in result
-        assert rec.engine == []  # nothing fell through to the executor
-
-    def test_accept_execution_failure_drops_proposal(self, monkeypatch):
-        """A failed recipe reports the honest error and removes the proposal
-        (no retry loops) — the proposer simply never hears 'took effect'."""
-        ctx, app = _make_ctx()
-        rec = _patch_engine(
-            monkeypatch,
-            diplo_result=(False, "effect did not register (validity still true)"),
-        )
-        pid = self._file_incoming(app, from_player=0, to_player=1)
-
-        cmds = [{"action": "respond_to_diplo_action",
-                 "params": {"other_player_id": 0, "accept": True}}]
-        result = asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
-
-        assert app.diplo_mailbox.get(pid) is None  # dropped
-        assert "did not take effect" in result
-        assert "validity still true" in result
-
-    def test_reject_marks_rejected(self, monkeypatch):
-        ctx, app = _make_ctx()
-        rec = _patch_engine(monkeypatch)
-        pid = self._file_incoming(app, from_player=0, to_player=1)
-
-        cmds = [{"action": "respond_to_diplo_action",
-                 "params": {"other_player_id": 0, "accept": False}}]
-        result = asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
-
-        p = app.diplo_mailbox.get(pid)
-        assert p.status == "rejected"
-        assert "Rejected" in result
-        assert rec.diplo == []  # no engine execution on reject
-
-    def test_accept_string_coercion(self, monkeypatch):
-        """accept may arrive as a string from the MCP tool boundary."""
-        ctx, app = _make_ctx()
-        _patch_engine(monkeypatch)
-        pid = self._file_incoming(app, from_player=0, to_player=1)
-
-        cmds = [{"action": "respond_to_diplo_action",
-                 "params": {"other_player_id": 0, "accept": "true"}}]
-        asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
-
-        assert app.diplo_mailbox.get(pid).status == "executed"
-
-    def test_no_match_is_reported_and_not_forwarded(self, monkeypatch):
-        """No pending mailbox proposal → say so. The engine executor has no
-        respond_to_diplo_action command, so forwarding it only produced
-        "UNKNOWN — no such command"."""
-        ctx, _ = _make_ctx()
-        rec = _patch_engine(monkeypatch)
-        cmds = [{"action": "respond_to_diplo_action",
-                 "params": {"other_player_id": 0, "accept": True}}]
-
-        result = asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
-
-        assert rec.engine == []
-        assert "No pending diplomacy proposal from P0" in result
-
-    def test_trade_response_without_proposal_is_reported(self, monkeypatch):
-        """Same for respond_to_trade, e.g. a second accept of a proposal that
-        was already answered (seen live 2026-12-06)."""
-        ctx, app = _make_ctx()
-        app.mailbox = server.DealMailbox()
-        rec = _patch_engine(monkeypatch)
-        cmds = [{"action": "respond_to_trade",
-                 "params": {"other_player_id": 0, "accept": True}}]
-
-        result = asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
-
-        assert rec.engine == []
-        assert "No pending trade proposal from P0" in result
-
-    def test_only_matches_proposal_from_target(self, monkeypatch):
-        """respond_to_diplo_action(other_player_id=X) must match a proposal
-        FROM X — not a proposal from some other player also pending."""
-        ctx, app = _make_ctx()  # agent is P1
-        rec = _patch_engine(monkeypatch)
-        # Pending proposal from P2 to the agent, but we respond to P0.
-        self._file_incoming(app, from_player=2, to_player=1)
-
-        cmds = [{"action": "respond_to_diplo_action",
-                 "params": {"other_player_id": 0, "accept": True}}]
-        result = asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
-
-        # No match for P0 → reported, not forwarded; P2's proposal untouched.
-        assert rec.engine == []
-        assert "No pending diplomacy proposal from P0" in result
-        assert app.diplo_mailbox.all_pending()[0].from_player == 2
-        assert app.diplo_mailbox.all_pending()[0].status == "pending"
-
-    def _respond(self, ctx, **params):
-        cmds = [{"action": "respond_to_diplo_action", "params": params}]
-        return asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
-
-    def test_proposal_id_picks_among_several(self, monkeypatch):
-        ctx, app = _make_ctx()
-        rec = _patch_engine(monkeypatch)
-        first = self._file_incoming(app, 0, 1, "DECLARE_FRIENDSHIP")
-        second = self._file_incoming(app, 0, 1, "RESIDENT_EMBASSY")
-
-        self._respond(ctx, other_player_id=0, proposal_id=second, accept=True)
-
-        assert rec.diplo == [(0, 1, "RESIDENT_EMBASSY")]
-        assert app.diplo_mailbox.get(second).status == "executed"
-        assert app.diplo_mailbox.get(first).status == "pending"
-
-    def test_several_without_proposal_id_answers_none(self, monkeypatch):
-        ctx, app = _make_ctx()
-        rec = _patch_engine(monkeypatch)
+    def _incoming(self, *proposals):
+        """P1's game with proposals to it, each ``(from player, action)``."""
+        gs = make_game(object())
         ids = [
-            self._file_incoming(app, 0, 1, "DECLARE_FRIENDSHIP"),
-            self._file_incoming(app, 0, 1, "RESIDENT_EMBASSY"),
+            gs.shared.diplo.propose(PendingDiploProposal(
+                from_player=from_player, to_player=1, action_name=action,
+            ))
+            for from_player, action in proposals
         ]
+        return gs, gs.shared.diplo, ids
 
-        result = self._respond(ctx, other_player_id=0, accept=True)
+    def _respond(self, gs, accept=True, **params):
+        return asyncio.run(gs.respond_to_diplo_action(0, accept, **params))
 
-        assert rec.diplo == []
-        assert all(app.diplo_mailbox.get(i).status == "pending" for i in ids)
+    def test_accept_executes_at_accept_time(self, executed):
+        """This seat IS the target and is on its turn. The proposal is kept
+        for the proposer's report."""
+        gs, mb, (pid,) = self._incoming((0, "DECLARE_FRIENDSHIP"))
+        assert "took effect" in self._respond(gs)
+        assert executed.calls == [(0, 1, "DECLARE_FRIENDSHIP")]
+        assert mb.get(pid).status == "executed"
+
+    def test_a_failed_execution_drops_the_proposal(self, executed):
+        """Not tried again: the proposer simply never hears 'took effect'."""
+        executed.result = (False, "effect did not register")
+        gs, mb, (pid,) = self._incoming((0, "DECLARE_FRIENDSHIP"))
+        result = self._respond(gs)
+        assert result.startswith("Error:")
+        assert "did not take effect: effect did not register" in result
+        assert mb.get(pid) is None
+
+    def test_reject(self, executed):
+        gs, mb, (pid,) = self._incoming((0, "DECLARE_FRIENDSHIP"))
+        assert "Rejected" in self._respond(gs, accept=False)
+        assert mb.get(pid).status == "rejected"
+        assert executed.calls == []
+
+    def test_only_a_proposal_of_that_player_counts(self, executed):
+        gs, mb, (pid,) = self._incoming((2, "DECLARE_FRIENDSHIP"))
+        assert "No pending diplomacy proposal from P0" in self._respond(gs)
+        assert mb.get(pid).status == "pending"
+        assert executed.calls == []
+
+    def test_proposal_id_picks_among_several(self, executed):
+        gs, mb, (first, second) = self._incoming(
+            (0, "DECLARE_FRIENDSHIP"), (0, "RESIDENT_EMBASSY")
+        )
+        self._respond(gs, proposal_id=second)
+        assert executed.calls == [(0, 1, "RESIDENT_EMBASSY")]
+        assert mb.get(second).status == "executed"
+        assert mb.get(first).status == "pending"
+
+    def test_several_without_proposal_id_answers_none(self, executed):
+        gs, mb, ids = self._incoming(
+            (0, "DECLARE_FRIENDSHIP"), (0, "RESIDENT_EMBASSY")
+        )
+        result = self._respond(gs)
+        assert executed.calls == []
+        assert all(mb.get(i).status == "pending" for i in ids)
         assert "proposal_id is required" in result
         assert f"{ids[0]}: DECLARE_FRIENDSHIP" in result
         assert f"{ids[1]}: RESIDENT_EMBASSY" in result
 
-    def test_unknown_proposal_id_is_not_replaced_by_the_only_one(self, monkeypatch):
-        ctx, app = _make_ctx()
-        rec = _patch_engine(monkeypatch)
-        pid = self._file_incoming(app, 0, 1)
-
-        result = self._respond(
-            ctx, other_player_id=0, proposal_id="nope", accept=True
+    def test_a_wrong_proposal_id_answers_none(self, executed):
+        """Unknown, or of another player."""
+        gs, mb, (pid, other) = self._incoming(
+            (0, "DECLARE_FRIENDSHIP"), (2, "DECLARE_FRIENDSHIP")
         )
+        for wrong in ("nope", other):
+            result = self._respond(gs, proposal_id=wrong)
+            assert f"No pending diplomacy proposal {wrong} from P0" in result
+            assert pid in result
+        assert executed.calls == []
+        assert mb.get(pid).status == mb.get(other).status == "pending"
 
-        assert rec.diplo == []
-        assert app.diplo_mailbox.get(pid).status == "pending"
-        assert "No pending diplomacy proposal nope from P0" in result
-        assert pid in result
-
-    def test_proposal_id_from_another_player_is_refused(self, monkeypatch):
-        ctx, app = _make_ctx()
-        rec = _patch_engine(monkeypatch)
-        self._file_incoming(app, 0, 1)
-        other = self._file_incoming(app, 2, 1)
-
-        result = self._respond(
-            ctx, other_player_id=0, proposal_id=other, accept=True
-        )
-
-        assert rec.diplo == []
-        assert app.diplo_mailbox.get(other).status == "pending"
-        assert f"No pending diplomacy proposal {other} from P0" in result
-
-    def test_all_digit_proposal_id_may_be_a_number(self, monkeypatch):
-        ctx, app = _make_ctx()
-        _patch_engine(monkeypatch)
-        app.diplo_mailbox.propose(PendingDiploProposal(
+    def test_all_digit_proposal_id_may_be_a_number(self, executed):
+        gs, mb, _ = self._incoming()
+        mb.propose(PendingDiploProposal(
             proposal_id="123456789012", from_player=0, to_player=1,
             action_name="DECLARE_FRIENDSHIP",
         ))
-
-        self._respond(
-            ctx, other_player_id=0, proposal_id=123456789012, accept=False
-        )
-
-        assert app.diplo_mailbox.get("123456789012").status == "rejected"
+        self._respond(gs, accept=False, proposal_id=123456789012)
+        assert mb.get("123456789012").status == "rejected"
 
 
-class TestRespondToTradeProposalId:
-    """respond_to_trade picks its proposal the same way."""
+class TestRespondToTrade:
+    """Picks its proposal the same way."""
 
-    def _setup(self, monkeypatch):
-        ctx, app = _make_ctx()
-        app.mailbox = server.DealMailbox()
-        _patch_engine(monkeypatch)
-        executed: list[str] = []
-
-        async def fake_execute(gs, mailbox, proposal, accepter_pid):
-            executed.append(proposal.proposal_id)
-            return "deal done"
-
-        monkeypatch.setattr(server, "_execute_mailbox_deal", fake_execute)
+    def _incoming(self, *amounts):
+        gs = make_game(object())
         ids = [
-            app.mailbox.propose(server.PendingProposal(
+            gs.shared.deals.propose(PendingProposal(
                 from_player=0, to_player=1,
-                items_from_proposer=[server.SerializedDealItem(
+                items_from_proposer=[SerializedDealItem(
                     item_type="GOLD", from_player_id=0, amount=gold, duration=0,
                 )],
             ))
-            for gold in (10, 500)
+            for gold in amounts
         ]
-        return ctx, app, ids, executed
+        return gs, ids
 
-    def _respond(self, ctx, **params):
-        cmds = [{"action": "respond_to_trade", "params": params}]
-        return asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
+    def _respond(self, gs, accept=True, **params):
+        return asyncio.run(gs.respond_to_trade(0, accept, **params))
 
-    def test_accept_by_id(self, monkeypatch):
-        ctx, _, ids, executed = self._setup(monkeypatch)
-        self._respond(ctx, other_player_id=0, proposal_id=ids[1], accept=True)
-        assert executed == [ids[1]]
+    def test_accept_by_id(self, executed):
+        gs, ids = self._incoming(10, 500)
+        assert self._respond(gs, proposal_id=ids[1]) == "deal done"
+        assert executed.calls == [ids[1]]
 
-    def test_reject_by_id(self, monkeypatch):
-        ctx, app, ids, executed = self._setup(monkeypatch)
-        self._respond(ctx, other_player_id=0, proposal_id=ids[1], accept=False)
-        assert [p.proposal_id for p in app.mailbox.get_pending_for(1)] == [ids[0]]
-        assert executed == []
+    def test_reject_by_id(self, executed):
+        gs, ids = self._incoming(10, 500)
+        self._respond(gs, accept=False, proposal_id=ids[1])
+        assert [p.proposal_id for p in gs.shared.deals.get_pending_for(1)] == [ids[0]]
+        assert executed.calls == []
 
-    def test_several_without_id_answers_none(self, monkeypatch):
-        ctx, app, ids, executed = self._setup(monkeypatch)
-        result = self._respond(ctx, other_player_id=0, accept=True)
-        assert executed == []
-        assert app.mailbox.pending_count == 2
+    def test_several_without_id_answers_none(self, executed):
+        gs, ids = self._incoming(10, 500)
+        result = self._respond(gs)
+        assert executed.calls == [] and gs.shared.deals.pending_count == 2
         assert "proposal_id is required" in result
         assert f"{ids[0]}: you give nothing; you get 10 Gold" in result
         assert f"{ids[1]}: you give nothing; you get 500 Gold" in result
 
-    def test_unknown_id_answers_none(self, monkeypatch):
-        ctx, app, _, executed = self._setup(monkeypatch)
-        result = self._respond(
-            ctx, other_player_id=0, proposal_id="nope", accept=True
-        )
-        assert executed == []
-        assert app.mailbox.pending_count == 2
-        assert "No pending trade proposal nope from P0" in result
+    def test_only_proposal_needs_no_id(self, executed):
+        gs, ids = self._incoming(10)
+        self._respond(gs)
+        assert executed.calls == ids
 
-    def test_only_proposal_needs_no_id(self, monkeypatch):
-        ctx, app, ids, executed = self._setup(monkeypatch)
-        app.mailbox.expire(ids[0])
-        self._respond(ctx, other_player_id=0, accept=True)
-        assert executed == [ids[1]]
+    def test_nothing_pending(self, executed):
+        """E.g. a second accept of a proposal that was already answered (seen
+        live 2026-12-06)."""
+        gs, _ = self._incoming()
+        assert "No pending trade proposal from P0" in self._respond(gs)
 
 
 # ---------------------------------------------------------------------------
-# _execute_diplo_agreement — the target-local recipe
+# diplo_session.execute_agreement — the target-local recipe
 # ---------------------------------------------------------------------------
 
 
@@ -717,11 +496,10 @@ class _RecipeConn:
 
 
 def _zero_diplo_timings(monkeypatch):
-    """Collapse the recipe's inter-step delays so tests run instantly."""
-    monkeypatch.setattr(server, "_DIPLO_ADOPT_POLL_INTERVAL", 0.0)
-    monkeypatch.setattr(server, "_DIPLO_ADOPT_TIMEOUT", 0.0)
-    monkeypatch.setattr(server, "_DIPLO_EFFECT_SETTLE", 0.0)
-    monkeypatch.setattr(server, "_DIPLO_TEARDOWN_SETTLE", 0.0)
+    """Collapse the delays between steps so tests run instantly."""
+    for name in vars(diplo_session):
+        if name.endswith("_SECONDS"):
+            monkeypatch.setattr(diplo_session, name, 0.0)
 
 
 def _happy_scripts(action="DECLARE_FRIENDSHIP", sid=7):
@@ -752,8 +530,8 @@ def _happy_scripts(action="DECLARE_FRIENDSHIP", sid=7):
 
 class TestExecuteDiploAgreement:
     def _run(self, conn):
-        return asyncio.run(server._execute_diplo_agreement(
-            None, conn, from_player=0, to_player=1,
+        return asyncio.run(diplo_session.execute_agreement(
+            conn, from_player=0, to_player=1,
             action_name="DECLARE_FRIENDSHIP",
         ))
 
@@ -792,8 +570,8 @@ class TestExecuteDiploAgreement:
         writes, named = _happy_scripts(action="DIPLOMATIC_DELEGATION")
         conn = _RecipeConn(writes=writes, named=named)
 
-        ok, _ = asyncio.run(server._execute_diplo_agreement(
-            None, conn, 0, 1, "DIPLOMATIC_DELEGATION"))
+        ok, _ = asyncio.run(diplo_session.execute_agreement(
+            conn, 0, 1, "DIPLOMATIC_DELEGATION"))
 
         assert ok is True
         assert "DiplomacyActionTypes.SET_DELEGATION" in conn.write_calls[2]
@@ -806,12 +584,12 @@ class TestExecuteDiploAgreement:
         writes[3] = ["VALID|false", "HAS_DELEGATION|false", "STATE|3|3"]
         conn = _RecipeConn(writes=writes, named=named)
 
-        ok, msg = asyncio.run(server._execute_diplo_agreement(
-            None, conn, 0, 1, "DIPLOMATIC_DELEGATION"))
+        ok, msg = asyncio.run(diplo_session.execute_agreement(
+            conn, 0, 1, "DIPLOMATIC_DELEGATION"))
 
         assert ok is False
         assert "did not register" in msg
-        assert "HasDelegationAt False" in msg
+        assert "delegation there: false" in msg
 
     def test_invalid_action_short_circuits_before_opening(self, monkeypatch):
         _zero_diplo_timings(monkeypatch)
@@ -893,8 +671,8 @@ class TestExecuteDiploAgreement:
 
     def test_non_responseable_action_refused(self):
         conn = _RecipeConn()
-        ok, msg = asyncio.run(server._execute_diplo_agreement(
-            None, conn, 0, 1, "DENOUNCE"))
+        ok, msg = asyncio.run(diplo_session.execute_agreement(
+            conn, 0, 1, "DENOUNCE"))
         assert ok is False
         assert "not a response-able action" in msg
         assert conn.write_calls == [] and conn.named_calls == []
@@ -906,17 +684,9 @@ class TestExecuteDiploAgreement:
 # ---------------------------------------------------------------------------
 
 
-def _zero_ai_answer_timings(monkeypatch):
-    """Collapse the AI-answer wait so tests run instantly."""
-    monkeypatch.setattr(game_state, "_DIPLO_AI_ANSWER_POLL_INTERVAL", 0.0)
-    monkeypatch.setattr(game_state, "_DIPLO_AI_ANSWER_TIMEOUT", 0.0)
-    monkeypatch.setattr(game_state, "_DIPLO_AI_REJECT_SETTLE", 0.0)
-    monkeypatch.setattr(game_state, "_DIPLO_AI_TEARDOWN_SETTLE", 0.0)
-
-
 class TestSendResponseableToUnmanagedAI:
     def _gs(self, conn):
-        gs = game_state.GameState(conn)
+        gs = make_game(conn)
 
         # The target in these tests is a major civ. send_diplomatic_action
         # first asks the game what kind of player it is (city-states take a
@@ -931,7 +701,7 @@ class TestSendResponseableToUnmanagedAI:
     def test_accepted_flips_validity_and_tears_down(self, monkeypatch):
         """Open-only chunk (native button equivalent) → validity-flip poll →
         ACCEPTED, with a bare CloseSession + DAV Close() teardown after."""
-        _zero_ai_answer_timings(monkeypatch)
+        _zero_diplo_timings(monkeypatch)
         conn = _RecipeConn(
             writes=(
                 ["OK:SESSION_OPENED|7|1|Cree"],   # open chunk
@@ -943,8 +713,7 @@ class TestSendResponseableToUnmanagedAI:
         result = asyncio.run(self._gs(conn).send_diplomatic_action(
             2, "DECLARE_FRIENDSHIP"))
 
-        assert result.startswith(
-            "OK:ACCEPTED|Cree accepted your friendship declaration")
+        assert result.startswith("ACCEPTED|Cree accepted your friendship proposal")
         # The open chunk is the native button: validate + RequestSession,
         # no proposer-side response, no same-frame close of the new session.
         assert "IsDiplomaticActionValid" in conn.write_calls[0]
@@ -962,7 +731,7 @@ class TestSendResponseableToUnmanagedAI:
         """Delegations verify the validity flip AND HasDelegationAt in the
         direction the action creates — same oracle as the target-local
         recipe."""
-        _zero_ai_answer_timings(monkeypatch)
+        _zero_diplo_timings(monkeypatch)
         conn = _RecipeConn(
             writes=(
                 ["OK:SESSION_OPENED|7|1|Cree"],
@@ -974,12 +743,12 @@ class TestSendResponseableToUnmanagedAI:
         result = asyncio.run(self._gs(conn).send_diplomatic_action(
             2, "DIPLOMATIC_DELEGATION"))
 
-        assert result.startswith("OK:ACCEPTED|Cree accepted your delegation")
+        assert result.startswith("ACCEPTED|Cree accepted your delegation")
 
     def test_delegation_flip_without_direction_flag_is_not_accepted(
         self, monkeypatch
     ):
-        _zero_ai_answer_timings(monkeypatch)
+        _zero_diplo_timings(monkeypatch)
         conn = _RecipeConn(
             writes=(
                 ["OK:SESSION_OPENED|7|1|Cree"],
@@ -991,12 +760,12 @@ class TestSendResponseableToUnmanagedAI:
         result = asyncio.run(self._gs(conn).send_diplomatic_action(
             2, "DIPLOMATIC_DELEGATION"))
 
-        assert not result.startswith("OK:ACCEPTED")
+        assert not result.startswith("ACCEPTED")
 
     def test_rejected_when_adopted_but_no_flip(self, monkeypatch):
         """The view adopted (statement delivered = the AI answered) but the
         validity never flipped → the answer was negative."""
-        _zero_ai_answer_timings(monkeypatch)
+        _zero_diplo_timings(monkeypatch)
         conn = _RecipeConn(
             writes=(
                 ["OK:SESSION_OPENED|7|1|Cree"],
@@ -1011,7 +780,7 @@ class TestSendResponseableToUnmanagedAI:
         result = asyncio.run(self._gs(conn).send_diplomatic_action(
             2, "RESIDENT_EMBASSY"))
 
-        assert result.startswith("OK:REJECTED|Cree declined your embassy")
+        assert result.startswith("REJECTED|Cree declined your embassy")
         # Teardown still ran on the rejection path.
         assert "CloseSession" in conn.write_calls[2]
         assert conn.named_calls[-1][0] == handoff.DIPLO_SHIM_STATE
@@ -1019,7 +788,7 @@ class TestSendResponseableToUnmanagedAI:
     def test_no_answer_when_never_adopted(self, monkeypatch):
         """Neither the effect nor the statement arrived in the window — an
         honest NO_ANSWER, not a fake accept or reject."""
-        _zero_ai_answer_timings(monkeypatch)
+        _zero_diplo_timings(monkeypatch)
         conn = _RecipeConn(
             writes=(
                 ["OK:SESSION_OPENED|7|1|Cree"],
@@ -1034,10 +803,10 @@ class TestSendResponseableToUnmanagedAI:
         result = asyncio.run(self._gs(conn).send_diplomatic_action(
             2, "DECLARE_FRIENDSHIP"))
 
-        assert result.startswith("OK:NO_ANSWER|Cree did not answer")
+        assert result.startswith("NO_ANSWER|Cree did not answer")
 
     def test_invalid_action_short_circuits_without_polling(self, monkeypatch):
-        _zero_ai_answer_timings(monkeypatch)
+        _zero_diplo_timings(monkeypatch)
         conn = _RecipeConn(
             writes=(["ERR:INVALID|Already friends with this player"],)
         )
@@ -1048,26 +817,8 @@ class TestSendResponseableToUnmanagedAI:
         assert len(conn.write_calls) == 1  # no polling, no teardown writes
         assert conn.named_calls == []
 
-    def test_action_name_alias_routes_identically(self, monkeypatch):
-        """``action_name`` (the mailbox convention) reaches the same flow as
-        the documented ``action`` kwarg."""
-        _zero_ai_answer_timings(monkeypatch)
-        conn = _RecipeConn(
-            writes=(
-                ["OK:SESSION_OPENED|7|1|Cree"],
-                ["VALID|false", "STATE|1|1"],
-                ["OK|CLOSED|7"],
-            ),
-            named=(["DIPLO_VIEW_DISMISSED"],),
-        )
-        result = asyncio.run(self._gs(conn).send_diplomatic_action(
-            2, action_name="DECLARE_FRIENDSHIP"))
-
-        assert result.startswith("OK:ACCEPTED|Cree")
-        assert 'RequestSession(me, target, "DECLARE_FRIEND")' in conn.write_calls[0]
-
     def test_dismiss_failure_noted_but_verdict_preserved(self, monkeypatch):
-        _zero_ai_answer_timings(monkeypatch)
+        _zero_diplo_timings(monkeypatch)
         conn = _RecipeConn(
             writes=(
                 ["OK:SESSION_OPENED|7|1|Cree"],
@@ -1079,8 +830,53 @@ class TestSendResponseableToUnmanagedAI:
         result = asyncio.run(self._gs(conn).send_diplomatic_action(
             2, "DECLARE_FRIENDSHIP"))
 
-        assert result.startswith("OK:ACCEPTED|Cree")
+        assert result.startswith("ACCEPTED|Cree")
         assert "leader screen dismiss failed" in result
+
+
+class TestLeaderScreenAfterAStatement:
+    """A war declaration or a denouncement brings up the leader screen on a
+    later frame. The command closes it before it returns."""
+
+    def _send(self, monkeypatch, action, writes, named, screen_timeout=5.0):
+        _zero_diplo_timings(monkeypatch)
+        monkeypatch.setattr(diplo_session, "SCREEN_TIMEOUT_SECONDS", screen_timeout)
+        conn = _RecipeConn(writes=[["KIND|MAJOR"], *writes], named=named)
+        return conn, asyncio.run(make_game(conn).send_diplomatic_action(2, action))
+
+    def test_war_session_is_closed_once_the_screen_is_up(self, monkeypatch):
+        conn, result = self._send(
+            monkeypatch,
+            "DECLARE_SURPRISE_WAR",
+            [["OK:WAR_DECLARED|x"], ["OK|CLOSED|7"]],
+            [["LEADER_SCREEN|hidden"], ["LEADER_SCREEN|up"], ["DIPLO_VIEW_DISMISSED"]],
+        )
+        assert result == "WAR_DECLARED|x"
+        assert "FindOpenSessionID(1, 2)" in conn.write_calls[2]
+        assert "CloseSession" in conn.write_calls[2]
+        assert len(conn.named_calls) == 3
+        assert "pcall(Close)" in conn.named_calls[2][1]
+
+    def test_denounce_closes_only_the_screen(self, monkeypatch):
+        conn, result = self._send(
+            monkeypatch, "DENOUNCE", [["OK:SENT|Denounced Rome"]],
+            [["LEADER_SCREEN|up"], ["DIPLO_VIEW_DISMISSED"]],
+        )
+        assert result == "SENT|Denounced Rome"
+        assert len(conn.write_calls) == 2
+        assert "pcall(Close)" in conn.named_calls[1][1]
+
+    def test_a_screen_that_does_not_come_up_is_left_alone(self, monkeypatch):
+        conn, _ = self._send(
+            monkeypatch, "DENOUNCE", [["OK:SENT|x"]], [["LEADER_SCREEN|hidden"]],
+            screen_timeout=0,
+        )
+        assert len(conn.named_calls) == 1
+
+    def test_a_refused_statement_waits_for_no_screen(self, monkeypatch):
+        conn, result = self._send(monkeypatch, "DENOUNCE", [["ERR:INVALID|x"]], [])
+        assert result == "Error: INVALID|x"
+        assert conn.named_calls == []
 
 
 # ---------------------------------------------------------------------------
@@ -1174,31 +970,6 @@ class TestDrainDiploProposals:
 
 
 # ---------------------------------------------------------------------------
-# _mailbox_propose_diplo
-# ---------------------------------------------------------------------------
-
-
-class TestMailboxProposeDiplo:
-    def test_files_proposal_and_returns_message(self):
-        app = types.SimpleNamespace(diplo_mailbox=DiploMailbox())
-        seat = types.SimpleNamespace(player_id=1)
-
-        result = asyncio.run(
-            server._mailbox_propose_diplo(app, seat, target=0,
-                                          action_name="DECLARE_FRIENDSHIP")
-        )
-
-        proposals = app.diplo_mailbox.all_pending()
-        assert len(proposals) == 1
-        p = proposals[0]
-        assert p.from_player == 1
-        assert p.to_player == 0
-        assert p.action_name == "DECLARE_FRIENDSHIP"
-        assert p.proposed_by == "agent"
-        assert "awaiting response" in result
-
-
-# ---------------------------------------------------------------------------
 # Constants sanity — locks the response-able set
 # ---------------------------------------------------------------------------
 
@@ -1248,40 +1019,6 @@ class TestMarkExecuted:
 
 
 # ---------------------------------------------------------------------------
-# execute_commands routing — agent→human validity gate
-# ---------------------------------------------------------------------------
-
-
-class TestAgentToHumanValidityGate:
-    def test_invalid_proposal_not_filed(self, monkeypatch):
-        """Agent→human proposals are pre-checked so the human is never asked
-        to answer a doomed proposal (already friends, obsolete delegation)."""
-        ctx, app = _make_ctx()  # agent P1, human P0
-        _patch_engine(monkeypatch, validity=(False, "INVALID|Already friends"))
-        cmds = [{"action": "send_diplomatic_action",
-                 "params": {"other_player_id": 0,
-                            "action_name": "DECLARE_FRIENDSHIP"}}]
-
-        result = asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
-
-        assert app.diplo_mailbox.pending_count == 0
-        assert "not valid" in result
-        assert "Already friends" in result
-
-    def test_valid_proposal_filed(self, monkeypatch):
-        ctx, app = _make_ctx()
-        _patch_engine(monkeypatch, validity=(True, ""))
-        cmds = [{"action": "send_diplomatic_action",
-                 "params": {"other_player_id": 0,
-                            "action_name": "DECLARE_FRIENDSHIP"}}]
-
-        result = asyncio.run(server.execute_commands(ctx, json.dumps(cmds)))
-
-        assert app.diplo_mailbox.pending_count == 1
-        assert "awaiting response" in result
-
-
-# ---------------------------------------------------------------------------
 # wait_for_turn — what happens once the turn has started, and only then
 # ---------------------------------------------------------------------------
 
@@ -1293,7 +1030,7 @@ class TestWaitForTurnOnTurnStart:
         self,
         monkeypatch,
         started,
-        differences=(),
+        up_to_date=True,
         during_wait=lambda app, seat: None,
         local_players=(1,),
     ):
@@ -1302,11 +1039,9 @@ class TestWaitForTurnOnTurnStart:
         turn as started once for each of them."""
         ctx, app = _make_ctx()
         holders = list(local_players)
-        app.mailbox = server.DealMailbox()
-        app.mailbox.reject(
-            app.mailbox.propose(server.PendingProposal(from_player=1, to_player=0))
-        )
-        app.diplo_mailbox.reject(app.diplo_mailbox.propose(PendingDiploProposal(
+        deal_mb, diplo_mb = app.shared.deals, app.shared.diplo
+        deal_mb.reject(deal_mb.propose(PendingProposal(from_player=1, to_player=0)))
+        diplo_mb.reject(diplo_mb.propose(PendingDiploProposal(
             from_player=1, to_player=0, action_name="DECLARE_FRIENDSHIP"
         )))
         seat = app.seats.resolve(seats_mod.get_seat_token())
@@ -1328,7 +1063,7 @@ class TestWaitForTurnOnTurnStart:
 
         async def fake_settle(conn, player_id):
             ui_steps.append(f"settle P{player_id}")
-            return list(differences)
+            return up_to_date
 
         monkeypatch.setattr(server, "_logged", _passthrough_logged)
         monkeypatch.setattr(handoff, "wait_for_turn", fake_wait)
@@ -1349,8 +1084,8 @@ class TestWaitForTurnOnTurnStart:
         )
         assert "wait_for_turn refused: no seat is held" in result
         assert ui_steps == []
-        assert len(app.diplo_mailbox.get_drainable_by(1)) == 1
-        assert len(app.mailbox.drain_answered(1)) == 1
+        assert len(app.shared.diplo.get_drainable_by(1)) == 1
+        assert len(app.shared.deals.drain_answered(1)) == 1
 
     def test_a_turn_that_has_ended_meanwhile_is_not_reported(self, monkeypatch):
         """An end_turn sent in the same message holds the lock first; the
@@ -1375,22 +1110,19 @@ class TestWaitForTurnOnTurnStart:
         assert "rejected your DECLARE_FRIENDSHIP proposal" in result
         assert "=== TRADE PROPOSALS ANSWERED ===\nP0 declined" in result
         # Reported once.
-        assert app.diplo_mailbox.get_drainable_by(1) == []
-        assert app.mailbox.drain_answered(1) == []
+        assert app.shared.diplo.get_drainable_by(1) == []
+        assert app.shared.deals.drain_answered(1) == []
 
     def test_a_timeout_leaves_the_ui_and_the_answers_alone(self, monkeypatch):
         """The human's own leader screen may be open then."""
         result, app, ui_steps = self._run(monkeypatch, started=False)
         assert result == "STATUS"
         assert ui_steps == []
-        assert len(app.diplo_mailbox.get_drainable_by(1)) == 1
-        assert len(app.mailbox.drain_answered(1)) == 1
+        assert len(app.shared.diplo.get_drainable_by(1)) == 1
+        assert len(app.shared.deals.drain_answered(1)) == 1
 
     def test_a_ui_that_stays_behind_does_not_hold_the_turn_back(self, monkeypatch):
-        result, _, _ = self._run(
-            monkeypatch, started=True,
-            differences=["gold: 1 in the interface, 2 in the game"],
-        )
+        result, _, _ = self._run(monkeypatch, started=True, up_to_date=False)
         assert result.startswith("STATUS")
         assert "=== DIPLOMACY RESOLVED ===" in result
         assert "=== TRADE PROPOSALS ANSWERED ===" in result
@@ -1405,13 +1137,11 @@ class TestFullGameStateDiploMailbox:
     def _ctx(self, monkeypatch, turn=32):
         """A ctx for agent P1 on the clock, with the game queries stubbed."""
         ctx, app = _make_ctx()  # agent P1, human P0
-        app.mailbox = None
-        app.message_mailbox = None
         # Not server._get_seat: outside a task it would leave the view player
         # set for the tests that follow.
         seat = app.seats.resolve(seats_mod.get_seat_token())
 
-        async def fake_state(managed_ids):
+        async def fake_state():
             return "STATE"
 
         async def fake_identity():
@@ -1432,7 +1162,7 @@ class TestFullGameStateDiploMailbox:
             return Changes()
 
         async def in_sync(conn, player_id):
-            return []
+            return True
 
         monkeypatch.setattr(server, "settle_ui", in_sync)
         monkeypatch.setattr(handoff, "get_ownership", fake_ownership)
@@ -1460,7 +1190,7 @@ class TestFullGameStateDiploMailbox:
 
         async def behind(conn, player_id):
             order.append(f"settle P{player_id}")
-            return ["gold: 1 in the interface, 2 in the game"]
+            return False
 
         async def changes(gs):
             order.append("changes")
@@ -1470,7 +1200,6 @@ class TestFullGameStateDiploMailbox:
         monkeypatch.setattr(server, "collect_changes", changes)
         result = asyncio.run(server.get_full_game_state(ctx))
         assert result.startswith("=== WARNING: THIS STATE MAY BE OUT OF DATE ===")
-        assert "gold: 1 in the interface, 2 in the game" in result
         assert "Research complete: Mining" in result
         # The wait comes before anything is read.
         assert order == ["settle P1", "changes"]
@@ -1480,7 +1209,7 @@ class TestFullGameStateDiploMailbox:
         overwrite the turn ownership that starts the turn timer, so the call
         failed with "'str' object has no attribute 'local_player'"."""
         ctx, app, seat = self._ctx(monkeypatch, turn=32)
-        app.diplo_mailbox.propose(PendingDiploProposal(
+        app.shared.diplo.propose(PendingDiploProposal(
             from_player=1, to_player=0, action_name="DECLARE_FRIENDSHIP"
         ))
 
@@ -1494,14 +1223,19 @@ class TestFullGameStateDiploMailbox:
 
     def test_incoming_hints_name_the_proposal_id(self, monkeypatch):
         ctx, app, seat = self._ctx(monkeypatch)
-        app.mailbox = server.DealMailbox()
-        deal = app.mailbox.propose(server.PendingProposal(from_player=0, to_player=1))
-        diplo = app.diplo_mailbox.propose(PendingDiploProposal(
+        gold = SerializedDealItem(
+            item_type="GOLD", from_player_id=0, amount=10, duration=0
+        )
+        deal = app.shared.deals.propose(PendingProposal(
+            from_player=0, to_player=1, items_from_proposer=[gold]
+        ))
+        diplo = app.shared.diplo.propose(PendingDiploProposal(
             from_player=0, to_player=1, action_name="DECLARE_FRIENDSHIP"
         ))
 
         result = asyncio.run(server.get_full_game_state(ctx))
 
+        assert "\n  They offer:\n    - 10 Gold\n  Use execute_commands" in result
         for pid in (deal, diplo):
             assert (
                 f"(other_player_id=0, proposal_id='{pid}', accept=True/False)"
@@ -1510,7 +1244,7 @@ class TestFullGameStateDiploMailbox:
 
     def test_outgoing_status_texts(self, monkeypatch):
         ctx, app, seat = self._ctx(monkeypatch)
-        mb = app.diplo_mailbox
+        mb = app.shared.diplo
         accepted = mb.propose(PendingDiploProposal(
             from_player=1, to_player=0, action_name="DECLARE_FRIENDSHIP"
         ))
@@ -1677,7 +1411,7 @@ class TestHandleDiploNotificationClick:
 
     def _run(self, conn, mb, pid, cfg=None):
         asyncio.run(server._handle_diplo_notification_click(
-            conn, mb, {"proposal_id": pid}, cfg or _make_cfg(), None))
+            conn, mb, {"proposal_id": pid}, cfg or _make_cfg()))
 
     def test_runs_recipe_then_arms_flag_after_adoption(self, monkeypatch):
         """Validate → open+prime → nudge → poll adoption → assert not
@@ -2020,7 +1754,7 @@ class TestDiploRecipeBuilders:
         native-button flow (validate + bare RequestSession + sid print) with
         NO AddResponse and NO post-open CloseSession — the engine's AI
         answers on later frames and Python polls for the effect
-        (GameState._await_diplo_ai_answer)."""
+        (diplo_session.await_ai_answer)."""
         for action in RESPONSEABLE_DIPLO_ACTIONS:
             lua = diplo_lua.build_send_diplo_action(2, action)
             assert "---END---" in lua

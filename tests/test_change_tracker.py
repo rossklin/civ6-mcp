@@ -19,7 +19,10 @@ from civ_mcp.change_tracker import (
     format_visibility,
 )
 from civ_mcp.command_executor import execute_commands
+from civ_mcp.commands import command
+from civ_mcp.handoff import HandoffConfig
 from civ_mcp.lua._helpers import SENTINEL
+from civ_mcp.shared_state import SharedState
 
 _NO_CHANGE = ["VIS_NEW|", "VIS_UNITS|", "VIS_NEUTRAL|"]
 _NEW_BUILDER = "UNIT_NEW|131078|UNIT_BUILDER|12|7"
@@ -72,7 +75,9 @@ class _Game:
         self.spatial = None
         self._change_notes: list[str] = []
         self._congress_due_turn = None
+        self.shared = SharedState(HandoffConfig(0, (2,)))
 
+    @command
     async def set_research(self, tech_name: str) -> str:
         return f"RESEARCHING|{tech_name}"
 
@@ -378,7 +383,6 @@ def test_city_states_query_can_be_limited():
 
 def test_met_civ_is_described_like_the_known_civilizations_section():
     gs = _Game(write_lines=[_BRAZIL_BLOCK], read_lines=[_NO_CHANGE + ["MET_NEW|3|MAJOR"]])
-    gs.managed_ids = (0, 2)
     assert _collect(gs) == ["New civilization met:"] + _BRAZIL_BLOCK
     assert "local onlyIds = {[3]=true}" in gs.conn.writes[0]
     assert "local managed = {[0]=true,[2]=true}" in gs.conn.writes[0]
@@ -542,27 +546,13 @@ def test_diplomacy_is_cleared_after_the_batch_before_the_world_read(monkeypatch)
     assert order == ["clear after 1 world read(s)"]
 
 
-def test_diplomacy_is_not_cleared_when_no_command_ran(monkeypatch):
-    calls: list[int] = []
-
-    async def clear(gs):
-        calls.append(1)
-
-    monkeypatch.setattr(command_executor, "clear_diplomacy", clear)
-    gs = _Game(
-        write_lines=[RuntimeError("no feedback log")], read_lines=[_NO_CHANGE]
-    )
-    _run(gs, [{"action": "no_such_command", "params": {}}])
-    assert calls == []
-
-
-def test_no_read_after_the_batch_when_no_command_ran():
-    gs = _Game(
-        write_lines=[RuntimeError("no feedback log")], read_lines=[_NO_CHANGE]
-    )
-    out = _run(gs, [{"action": "no_such_command", "params": {}}])
-    assert "UNKNOWN" in out
-    assert len(gs.conn.reads) == 1
+def test_a_refused_batch_leaves_the_changes_for_the_next_read():
+    gs = _Game()
+    gs._change_notes = ["World Congress: a note."]
+    out = _run(gs, [_RESEARCH, {"action": "no_such_command", "params": {}}])
+    assert "nothing was executed" in out and "RESEARCHING" not in out
+    assert gs.conn.reads == [] and gs.conn.writes == []
+    assert gs._change_notes == ["World Congress: a note."]
 
 
 def test_unreadable_watch_is_asked_once_and_the_batch_still_runs():

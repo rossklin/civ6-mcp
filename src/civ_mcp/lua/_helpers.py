@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable
 from pathlib import Path
 
 log =logging.getLogger(__name__)
@@ -39,11 +38,6 @@ def lua_quote(s: str) -> str:
     s = s.replace("\\", "\\\\").replace('"', '\\"').replace("\r", "")
     s = s.replace("\n", "\\n")
     return '"' + s + '"'
-
-
-def lua_string_set(items: Iterable[str]) -> str:
-    """A Lua table literal with each string as a key, ``{["a"]=true}``."""
-    return "{" + ", ".join(f"[{lua_quote(s)}]=true" for s in items) + "}"
 
 
 class FreeText:
@@ -139,9 +133,8 @@ def _lua_close_diplo_session() -> str:
     Engine-side session close only — deliberately NO view dismissal: raw
     hide events (ShowIngameUI/HideLeaderScreen) skip the
     DiplomacyActionView's teardown and unbalance the engine's bulk-hide
-    bookkeeping (live-observed frozen UI).  If the session popped the
-    leader screen, the caller schedules the delayed DAV-context Close()
-    instead (GameState._cleanup_diplo_screen).
+    bookkeeping (live-observed frozen UI).  The caller closes the leader
+    screen afterwards (diplo_session.close_leader_screen).
 
     Expects ``me`` and ``target`` to be defined in scope.
     """
@@ -202,15 +195,6 @@ def _lua_get_unit_gamecore(unit_id: int) -> str:
         f"local unit = Players[me]:GetUnits():FindID({unit_id}) "
         f"if unit == nil or unit:GetID() ~= {unit_id} then "
         f"{_bail(unit_not_found_msg(unit_id))} end"
-    )
-
-
-def _lua_get_city(city_id: int) -> str:
-    """Lua snippet: look up a city in InGame context or bail."""
-    return (
-        f"local me = Game.GetLocalPlayer() "
-        f"local pCity = CityManager.GetCity(me, {city_id}) "
-        f"if pCity == nil then {_bail('ERR:CITY_NOT_FOUND')} end"
     )
 
 
@@ -300,6 +284,16 @@ def lua_game_text() -> str:
     template's ``__LUA_GAME_TEXT__`` line. See ``game_text.lua``.
     """
     return load_lua_template("game_text.lua")
+
+
+def lua_command_common() -> str:
+    """Lua snippet with the lookups the commands share.
+
+    ``command_common.lua`` defines ``mcpOwnUnit``, ``mcpOwnCity`` and
+    ``mcpBalance``. Builders substitute it for a template's
+    ``__LUA_COMMAND_COMMON__`` line.
+    """
+    return load_lua_template("command_common.lua")
 
 
 def lua_production_check() -> str:

@@ -18,8 +18,10 @@ from civ_mcp import seats as seats_mod
 from civ_mcp import handoff, server
 from civ_mcp.connection import GameConnection
 from civ_mcp.deal_mailbox import DealMailbox, PendingProposal
+from civ_mcp.deals import execute_mailbox_deal
 from civ_mcp.handoff import HandoffConfig, TurnOwnership
 from civ_mcp.seats import Seat, SeatRegistry
+from civ_mcp.shared_state import SharedState
 
 
 def _stub_seat(player_id: int) -> Seat:
@@ -37,7 +39,7 @@ def _registry_and_ctx():
     )
     app = types.SimpleNamespace(
         seats=reg,
-        handoff_config=HandoffConfig(human_id=0, agent_ids=(1, 2)),
+        shared=SharedState(HandoffConfig(human_id=0, agent_ids=(1, 2))),
         connected=True,
     )
     ctx = types.SimpleNamespace(
@@ -215,7 +217,7 @@ class TestDealExecutedOnce:
         assert [p.proposal_id for p in mb.get_pending_for(2)] == [pid]
         assert mb.drain_answered(1) == []
 
-    def _gs(self, executed: list, fail: bool = False):
+    def _conn(self, executed: list, fail: bool = False):
         async def execute_write(lua, perspective=True):
             executed.append(lua)
             await asyncio.sleep(0)
@@ -223,15 +225,12 @@ class TestDealExecutedOnce:
                 raise ConnectionError("socket closed")
             return ["DEAL_EXECUTED|ok"]
 
-        return types.SimpleNamespace(
-            conn=types.SimpleNamespace(execute_write=execute_write)
-        )
+        return types.SimpleNamespace(execute_write=execute_write)
 
     def _patch(self, monkeypatch):
         monkeypatch.setattr(
-            server.handoff, "build_execute_deal_lua", lambda proposal, pid: "deal"
+            handoff, "build_execute_deal_lua", lambda proposal, pid: "deal"
         )
-        monkeypatch.setattr(server, "log_deal_warnings", lambda lines: None)
 
     def test_two_concurrent_accepts_execute_the_deal_once(self, monkeypatch):
         self._patch(monkeypatch)
@@ -239,12 +238,12 @@ class TestDealExecutedOnce:
         proposal = PendingProposal(from_player=1, to_player=2)
         mb.propose(proposal)
         executed: list = []
-        gs = self._gs(executed)
+        conn = self._conn(executed)
 
         async def scenario():
             return await asyncio.gather(
-                server._execute_mailbox_deal(gs, mb, proposal, 2),
-                server._execute_mailbox_deal(gs, mb, proposal, 2),
+                execute_mailbox_deal(conn, mb, proposal, 2),
+                execute_mailbox_deal(conn, mb, proposal, 2),
             )
 
         first, second = asyncio.run(scenario())
@@ -257,9 +256,9 @@ class TestDealExecutedOnce:
         mb = DealMailbox()
         proposal = PendingProposal(from_player=1, to_player=2)
         pid = mb.propose(proposal)
-        gs = self._gs([], fail=True)
+        conn = self._conn([], fail=True)
 
-        result = asyncio.run(server._execute_mailbox_deal(gs, mb, proposal, 2))
+        result = asyncio.run(execute_mailbox_deal(conn, mb, proposal, 2))
         assert "failed" in result
         assert [p.proposal_id for p in mb.get_pending_for(2)] == [pid]
         assert mb.drain_answered(1) == []
