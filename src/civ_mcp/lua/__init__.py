@@ -257,7 +257,6 @@ from civ_mcp.lua.units import (  # noqa: F401
     build_unit_position_query,
     build_units_query,
     parse_attack_outcome,
-    parse_blocked_diagnostic,
     parse_builder_tasks,
     parse_capture_outcome,
     parse_pending_attack,

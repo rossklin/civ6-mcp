@@ -579,10 +579,10 @@ class TestBuildAttackUnit:
         lua = lq.build_move_unit(7, 12, 4)
         assert "Units.GetUnitsInPlotLayerID(targetX, targetY, MapLayers.ANY)" in lua
         assert ":Units() do" not in lua
-        assert "ERR:RELIGIOUS_UNIT_ON_TILE" in lua
+        assert 'return nil, "RELIGIOUS_UNIT_ON_TILE|' in lua
         assert "if info and info.MakeTradeRoute then" in lua
         # The refusal comes before any operation is requested
-        assert lua.index("ERR:RELIGIOUS_UNIT_ON_TILE") < lua.index(
+        assert lua.index("RELIGIOUS_UNIT_ON_TILE|") < lua.index(
             "UnitManager.RequestOperation"
         )
 

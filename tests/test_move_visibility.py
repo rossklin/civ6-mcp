@@ -1,7 +1,8 @@
-"""What a move reports about itself: where the unit ended up.
+"""The tile describer, and where a unit_action that moves the unit says it went.
 
-What the move revealed is reported for the whole batch by the world watch
-(test_world_watch.py), not by the move.
+What a move revealed is reported for the whole batch by the world watch
+(test_world_watch.py), not by the move. move_unit itself goes through the
+command runner (test_command_runner.py).
 """
 
 import asyncio
@@ -47,7 +48,7 @@ def test_tile_describer_trace_lines_are_logged_and_dropped(caplog):
     assert "GetContinentPlotsLoyalty failed: boom" in caplog.text
 
 
-# ── GameState: the position report of move_unit and a moving unit_action ──
+# ── GameState: the position report of a moving unit_action ──
 
 
 class _StubConnection:
@@ -91,45 +92,6 @@ def _no_sleep(monkeypatch):
 
 _EXPLORE = "UNITOPERATION_AUTOMATE_EXPLORE"
 _EXPLORE_OK = [f"OK:ACTION|{_EXPLORE} done"]
-
-
-class TestMoveUnit:
-    def test_move_reports_position(self):
-        gs = _gs(
-            write_lines=[["OK:MOVING_TO|6,5|from:5,5"]],
-            read_lines=[["POS|6|5"]],
-        )
-        result = asyncio.run(gs.move_unit(7, 6, 5))
-        assert result == "MOVING_TO|6,5|from:5,5|now_at:6,5|(moved dx:+1 dy:+0)"
-        assert len(gs.conn.reads) == 1  # the position only
-
-    def test_move_reports_moves_left(self):
-        gs = _gs(
-            write_lines=[["OK:MOVING_TO|7,5|from:5,5"]],
-            read_lines=[["POS|6|5|0.5"]],
-        )
-        result = asyncio.run(gs.move_unit(7, 7, 5))
-        assert result == (
-            "MOVING_TO|7,5|from:5,5|now_at:6,5|(moved dx:+1 dy:+0)"
-            "|STOPPED_MID_PATH (moves exhausted)|moves_left:0.5"
-        )
-
-    def test_unreadable_moves_left_is_left_out(self):
-        gs = _gs(
-            write_lines=[["OK:MOVING_TO|6,5|from:5,5"]],
-            read_lines=[["POS|6|5|?|attempt to call a nil value"]],
-        )
-        result = asyncio.run(gs.move_unit(7, 6, 5))
-        assert result == "MOVING_TO|6,5|from:5,5|now_at:6,5|(moved dx:+1 dy:+0)"
-
-    def test_blocked_move_is_reported(self):
-        gs = _gs(
-            write_lines=[["OK:MOVING_TO|6,5|from:5,5"]],
-            read_lines=[["POS|5|5|2", "DIAG|MOUNTAIN|impassable mountain"]],
-        )
-        result = asyncio.run(gs.move_unit(7, 6, 5))
-        assert "|now_at:5,5|BLOCKED" in result
-        assert result.endswith("|moves_left:2")
 
 
 class TestMovingUnitAction:

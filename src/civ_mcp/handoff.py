@@ -37,6 +37,10 @@ from civ_mcp.lua._helpers import (
     load_lua_template,
     lua_user_notification,
 )
+from civ_mcp.lua.command_sync import (
+    build_command_echo_install,
+    build_command_marker_install,
+)
 from civ_mcp.lua.diplomacy import (
     lua_add_deal_item,
     lua_agreement_duration_helper,
@@ -361,6 +365,20 @@ async def install_unit_operation_bridge(conn: GameConnection) -> str:
     return status
 
 
+async def install_command_sync(conn: GameConnection) -> str:
+    """Install the two listeners that tell when a command's order is done.
+
+    Without them commands that go through ``command_runner`` are refused.
+    See ``command_marker.lua``.
+    """
+    echo = await conn.execute_write(build_command_echo_install(), perspective=False)
+    marker = await conn.execute_read(build_command_marker_install(), perspective=False)
+    if "CMDECHO|installed" in echo and "CMDMARKER|installed" in marker:
+        return "installed"
+    log.warning("Command sync: unexpected replies %r and %r", echo, marker)
+    return "unknown"
+
+
 def build_status_lua() -> str:
     """GameCore Lua reporting turn, local player, whether that player's turn
     is active, and handler presence. See the template for the output."""
@@ -603,6 +621,7 @@ async def install_all(
         ("Chat shim", lambda: install_chat_shim(conn)),
         ("Chat panel", lambda: unhide_chat_panel(conn)),
         ("Unit operation bridge", lambda: install_unit_operation_bridge(conn)),
+        ("Command sync", lambda: install_command_sync(conn)),
         ("Notification handler", lambda: install_notification_handler(conn)),
         ("Notification icons", lambda: install_notification_icons(conn)),
         ("Game feedback log", lambda: install_effect_log(conn)),

@@ -194,7 +194,8 @@ def build_unit_action(
 
 
 def build_move_unit(unit_id: int, target_x: int, target_y: int) -> str:
-    """InGame context: move a unit to a tile, mirroring the UI's move pipeline.
+    """The move_unit command, for :func:`civ_mcp.command_runner.run_command`:
+    move a unit to a tile, mirroring the UI's move pipeline.
 
     The Lua lives in ``build_move_unit.lua`` (loaded via ``load_lua_template``)
     and ports Civ6Common.RequestMoveOperation — the code behind a human
@@ -216,8 +217,8 @@ def build_move_unit(unit_id: int, target_x: int, target_y: int) -> str:
       classes match. Religious units co-locate with civilians and military
       but conflict with each other (religious behavior unverified — flagged
       in the template for live confirmation).
-    * ``MOVE_TO`` itself is fire-and-forget like the UI; move_unit's GameCore
-      position readback verifies (a rejected request charges no movement,
+    * ``MOVE_TO`` itself is fire-and-forget like the UI; the command's report
+      reads the position afterwards (a rejected request charges no movement,
       verified live).
     """
     return (
@@ -226,68 +227,12 @@ def build_move_unit(unit_id: int, target_x: int, target_y: int) -> str:
         .replace("__UNIT_ID__", str(unit_id))
         .replace("__TARGET_X__", str(target_x))
         .replace("__TARGET_Y__", str(target_y))
-        .replace("__MCP_SENTINEL_TAG__", SENTINEL)
     )
 
 
-def build_unit_position_query(
-    unit_id: int,
-    move_target_x: int | None = None,
-    move_target_y: int | None = None,
-) -> str:
+def build_unit_position_query(unit_id: int) -> str:
     """GameCore: read a unit's current position and movement points left
-    (``POS|x|y|moves``).
-
-    When *move_target_x/y* are provided, also diagnoses why a blocked move
-    failed (water, mountain, foreign border) so the caller doesn't need a
-    second round-trip.
-    """
-    diag_block = ""
-    if move_target_x is not None and move_target_y is not None:
-        diag_block = f"""
--- Diagnose blocked move target
-pcall(function()
-    local plot = Map.GetPlot({move_target_x}, {move_target_y})
-    if not plot then print("DIAG|UNKNOWN|tile does not exist"); return end
-    if plot:IsWater() then
-        local hasShip = false
-        pcall(function()
-            local tech = GameInfo.Technologies["TECH_SHIPBUILDING"]
-            if tech then hasShip = Players[me]:GetTechs():HasTech(tech.Index) end
-        end)
-        if hasShip then print("DIAG|WATER_OK|water tile (can embark)")
-        else print("DIAG|WATER|water tile - land units need Shipbuilding tech to embark") end
-    elseif plot:IsMountain() then
-        print("DIAG|MOUNTAIN|impassable mountain")
-    elseif plot:IsImpassable() then
-        print("DIAG|IMPASSABLE|impassable terrain (ice or natural wonder)")
-    else
-        local owner = plot:GetOwner()
-        if owner >= 0 and owner ~= me then
-            local atWar = false
-            pcall(function() atWar = Players[me]:GetDiplomacy():IsAtWarWith(owner) end)
-            if atWar then
-                print("DIAG|UNKNOWN|tile is enemy territory but movement still blocked - check path")
-            else
-                local civName = "player " .. owner
-                pcall(function()
-                    local cfg = PlayerConfigurations[owner]
-                    civName = cfg and Locale.Lookup(cfg:GetCivilizationShortDescription()) or civName
-                end)
-                local isMajor = true
-                pcall(function() isMajor = Players[owner]:IsMajor() end)
-                if isMajor then
-                    print("DIAG|BORDER|foreign territory (" .. civName .. ") - need Open Borders via propose_trade")
-                else
-                    print("DIAG|BORDER_CS|city-state territory (" .. civName .. ") - need suzerainty or Open Borders")
-                end
-            end
-        else
-            print("DIAG|UNKNOWN|tile appears passable - path may be blocked by intermediate tiles")
-        end
-    end
-end)
-"""
+    (``POS|x|y|moves``)."""
     return f"""
 local me = Game.GetLocalPlayer()
 local u = Players[me]:GetUnits():FindID({unit_id})
@@ -297,7 +242,7 @@ if u and u:GetID() == {unit_id} then
     local mvField = okMv and tostring(mv) or ("?|" .. tostring(mv):gsub("|", "/"))
     print("POS|" .. u:GetX() .. "|" .. u:GetY() .. "|" .. mvField)
 else print("POS|GONE") end
-{diag_block}print("{SENTINEL}")
+print("{SENTINEL}")
 """
 
 
@@ -485,16 +430,6 @@ def parse_capture_outcome(lines: list[str]) -> list[str]:
     verified when the captured unit's type appears among them.
     """
     return [line[5:] for line in lines if line.startswith("OURS|")]
-
-
-def parse_blocked_diagnostic(lines: list[str]) -> str:
-    """Extract human-readable block reason from diagnostic Lua output."""
-    for line in lines:
-        if line.startswith("DIAG|"):
-            parts = line.split("|", 2)
-            if len(parts) >= 3:
-                return parts[2]
-    return "unit did not move — impassable terrain, border, or no path"
 
 
 def build_skip_unit(unit_id: int) -> str:

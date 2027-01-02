@@ -16,6 +16,7 @@ import time
 from typing import TYPE_CHECKING
 
 from civ_mcp import lua as lq
+from civ_mcp.command_runner import run_command
 from civ_mcp.connection import GameConnection
 from pathlib import Path
 
@@ -246,66 +247,12 @@ class GameState:
     # ------------------------------------------------------------------
 
     async def move_unit(self, unit_id: int, target_x: int, target_y: int) -> str:
-        # What the move earned (tribal village rewards and the like) is
-        # reported by the game feedback log (effect_feed.py); what it
-        # revealed and any unit it gained by the batch-wide world watch
-        # (world_watch.py).
-        lua = lq.build_move_unit(unit_id, target_x, target_y)
-        lines = await self.conn.execute_write(lua)
-        result = _action_result(lines)
-        # Post-move: read actual position from GameCore (move is async in InGame)
-        if result.startswith(
-            ("MOVING_TO", "CAPTURE_MOVE", "DISPLACE_MOVE", "SWAPPING")
-        ):
-            try:
-                pos_lines = await self.conn.execute_read(
-                    lq.build_unit_position_query(
-                        unit_id,
-                        move_target_x=target_x,
-                        move_target_y=target_y,
-                    )
-                )
-                for line in pos_lines:
-                    if line.startswith("POS|") and "GONE" not in line:
-                        parts = line.split("|")
-                        now_x, now_y = int(parts[1]), int(parts[2])
-                        result += f"|now_at:{now_x},{now_y}"
-                        from_match = re.search(r"\|from:(\d+),(\d+)", result)
-                        if from_match:
-                            from_x = int(from_match.group(1))
-                            from_y = int(from_match.group(2))
-                            if now_x == from_x and now_y == from_y:
-                                reason = lq.parse_blocked_diagnostic(pos_lines)
-                                result += f"|BLOCKED ({reason})"
-                            else:
-                                dx = now_x - from_x
-                                dy = (
-                                    now_y - from_y
-                                )
-                                result += f"|(moved dx:{dx:+d} dy:{dy:+d})"
-                                tgt_match = re.search(
-                                    r"(?:MOVING_TO|CAPTURE_MOVE|DISPLACE_MOVE|SWAPPING)\|(\d+),(\d+)",
-                                    result,
-                                )
-                                if tgt_match:
-                                    tx, ty = (
-                                        int(tgt_match.group(1)),
-                                        int(tgt_match.group(2)),
-                                    )
-                                    if (now_x, now_y) != (tx, ty):
-                                        result += f"|STOPPED_MID_PATH (moves exhausted)"
-                        try:
-                            moves_left = float(parts[3])
-                            result += f"|moves_left:{moves_left:g}"
-                        except (IndexError, ValueError):
-                            log.warning(
-                                "move_unit: no movement points in position reply %r",
-                                line,
-                            )
-                        break
-            except Exception:
-                log.warning("Post-move position read failed", exc_info=True)
-        return result
+        # What the move earned (tribal village rewards and the like), what it
+        # revealed and any unit it gained is reported by the change tracker
+        # (change_tracker.py).
+        return await run_command(
+            self, lq.build_move_unit(unit_id, target_x, target_y)
+        )
 
     async def _read_unit_position(
         self, unit_id: int, what: str

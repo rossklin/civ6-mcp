@@ -460,6 +460,7 @@ class TestInstallAll:
             "install_chat_shim",
             "unhide_chat_panel",
             "install_unit_operation_bridge",
+            "install_command_sync",
             "install_notification_handler",
             "install_notification_icons",
             "install_effect_log",
@@ -473,7 +474,8 @@ class TestInstallAll:
         assert report["Notification icons"] == "installed"
         assert report["Game feedback log"] == "installed"
         assert report["World baseline"] == "installed"
-        assert len(report) == 13
+        assert report["Command sync"] == "installed"
+        assert len(report) == 14
 
     def test_world_baseline_is_recorded_per_agent_player(self):
         class Conn:

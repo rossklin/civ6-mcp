@@ -478,10 +478,54 @@ Measured on 2027-01-02 through `run_lua`, with GameCore reader functions stored 
 - **How it was measured.** A per-frame handler, set in the same script as the request, read both contexts on every frame for 180 frames. Frame 1 is its first call. The change came between the frame before the one listed and that frame. Nothing changed later, and the position and the moves left changed together.
 - **The size of the game state made no difference to the move.** Both saves ran at about 33 ms per frame, which looks like a frame cap. The delay probably follows the frames, so it may be longer in seconds when the game runs slower; that was not tested.
 - **A direct change in GameCore is immediate there.** `UnitManager.ChangeMovesRemaining`, run in GameCore through an exposed function, was visible to the GameCore reader in the same script, while InGame still had the old value. So the reader does see live state, and the old values right after a request mean that the order had not been carried out.
-- **What follows.** Never verify an order in the script that requests it, not even through an `ExposedMembers` function. Poll GameCore in later round-trips until the change shows, with a time limit. `move_unit` reads GameCore only once, on the next round-trip. Which frame that read lands on was not measured.
+- **What follows.** Never verify an order in the script that requests it, not even through an `ExposedMembers` function. Wait for the marker's echo (next section), or poll GameCore in later round-trips until the change shows, with a time limit.
 - **A per-frame handler in InGame.** `ContextPtr:SetUpdate(function(dt) ... end)` is called every frame with the seconds since the last one, and `ContextPtr:ClearUpdate()` ends it. A context has one such handler. Neither the base game's nor Gathering Storm's `InGame.lua` sets one, so the InGame context's is free; no installed Workshop mod was found using it either. Prints made after the script has ended do not reach the caller, so record into a table and read it with a second script.
 
-Each row is a single run on the seat's own turn. Not tested: a move over several tiles, auto-explore (whether GameCore moves the unit in one step or tile by tile), `RequestCommand`, `UI.RequestPlayerOperation`, and a production change in the small save.
+Each row is a single run on the seat's own turn. More kinds of request were measured the same day, see the next section.
+
+### A marker that shows when an order is done in both contexts
+
+Probed on 2027-01-02 at T122 (Maya P1, at war with the human's Cree) through `run_lua`, with the per-frame recorder described above.
+
+Used by `command_runner.run_command`: a command is a Lua file with `start()` and `report(before)` (`lua/command_start.lua` explains them), and the runner sends the order with a marker, waits for the echo and then runs the report in InGame. `handoff.install_command_sync` installs the two listeners. When the echo is late the runner closes popups and diplomacy sessions once; if that does not help, the batch stops. Only `move_unit` goes through it so far. The other commands do not wait, so a move right after one of them can still see old state.
+
+Live-verified on the same save at T122, through `execute_commands`:
+
+- **Units in line.** Three units that each moved onto the tile the one before had just left, and a swap, in one batch. Each took 0.2 to 0.33 s from the order to the echo, and the batch of four moves 1.9 s.
+- **An open wonder popup.** The runner closed it, reported the move and went on with the batch.
+- **No echo at all** (its listener removed by hand): the batch stopped after 11 s with `SYNC_TIMEOUT`, and the commands after it were not sent. With the listener back the next batch ran as usual.
+- **The leader screen does not hold the echo.** With the screen of a `DIPLOMATIC_KUDO` session open, two echoes arrived after 0.07 and 0.4 s, although `InitializeView` in `DiplomacyActionView.lua` calls `UI.ReferenceCurrentEvent()`. The screen of a first meeting was not tried.
+- **A unit that has moved into a zone of control** (`unit:HasMovedIntoZOC()`) stays put with moves left. The order stays queued and `GetMoveToPathEx` gives turn 1. `ChangeMovesRemaining` does not clear the flag. `move_unit` said `BLOCKED (tile appears passable ...)`; since then it names the zone of control and the queued move (live-verified the same day; a mountain as the target is still named first).
+
+Not yet seen: a move that captures or displaces a civilian, a unit that dies on the way, and the first meeting with a civ.
+
+- **The marker.** `UI.RequestPlayerOperation(me, PlayerOperations.EXECUTE_SCRIPT, { OnStart = "SomeName", n = 1 })` from InGame calls the GameCore listener added with `GameEvents.SomeName.Add(function(playerId, params) ... end)`. The listener can be added from the GameCore tuner state.
+- **Requests are carried out in the order they were sent**, whatever their kind. The marker's listener took a snapshot of GameCore, and each snapshot held exactly the orders sent before it. Seen for `UnitManager.RequestOperation` and `RequestCommand`, `CityManager.RequestOperation` and `RequestCommand`, `UI.RequestPlayerOperation` and `RequestPolicyChanges`, mixed in one script. GameCore reached the marker on frame 2 or 3 (0.066 to 0.1 s).
+- **The echo.** `ReportingEvents.SendLuaEvent("SomeEcho", { n = 1 })` called from that GameCore listener raises `LuaEvents.SomeEcho` in InGame. It waits in the same event queue as the changes: in every run InGame already showed all orders up to that marker when the echo arrived.
+
+| Orders in the script | GameCore changed | Echo arrived |
+|---|---|---|
+| Move, production | 0.065 s | 0.165 s |
+| Research, civic, unit purchase, policies | 0.067 s | 0.100 s |
+| Ranged attack | 0.065 s | 0.921 s |
+| Melee attack | 0.066 s | 1.287 s |
+| Ranged attack, move, auto-explore, production | 0.066 s | 1.023 to 1.350 s, in the order sent |
+
+- **Marker reached but no echo means a popup holds the event queue.** With the wonder popup open (Hanging Gardens, finished with `FinishProgress` in GameCore), a move and its marker were done in GameCore at once, while InGame did not change and no echo came for 16 s. The echo arrived 0.2 s after InGame caught up, once the server had closed the popup.
+- **Taking `UI.ReferenceCurrentEvent()` in a `LuaEvents` or `Events.UnitMoved` listener did not hold the queue**, so a popup cannot be simulated that way.
+- **Two adjacent units.** One unit was ordered off a tile and another onto it in the same script, and both moves were carried out. InGame still showed the first unit on the tile when the second order was sent, which is why the stacking check of `build_move_unit.lua` refused the second move in a batch before the command runner.
+- **Auto-explore moves the unit in one step.** Two tiles were covered between two frames in GameCore.
+- **A melee attack across a river was queued, not carried out**, by a Warrior showing 2/2 moves (`GetMoveToPathEx` gave turn 2). The queued order was there once the marker was reached. The unit had been placed with `PlaceUnit` and `ChangeMovesRemaining`, so this may not hold for a unit that has not moved.
+
+Not tested: founding a city, envoys (no city-states in this game), governors, a government change, trade routes, religion, diplomacy and deals.
+
+### Research and civic requests need the hash and an insert mode
+
+Verified in the same session. `PlayerOperations.RESEARCH` and `PROGRESS_CIVIC` did nothing with the row index in `PARAM_TECH_TYPE` / `PARAM_CIVIC_TYPE`, which is what `tech.py` sends. With the type's hash and `PARAM_INSERT_MODE = PlayerOperations.VALUE_EXCLUSIVE`, as `ResearchChooser.lua` and `CivicsChooser.lua` send it, both took effect. So `set_research` and `set_civic` have only worked through their GameCore fallback.
+
+### `UNLOCK_POLICIES` charges gold we do not have
+
+Verified in the same session. `PlayerOperations.UNLOCK_POLICIES` took 195 gold (`GetCostToUnlockPolicies()`) from a treasury of 11.71 and left it at -183.29. `set_policies.lua` sends it without comparing the cost with the treasury.
 
 ### Combat HP
 

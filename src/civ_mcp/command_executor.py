@@ -41,6 +41,7 @@ from civ_mcp.change_tracker import (
     collect_world_changes,
     feedback_lines,
 )
+from civ_mcp.command_runner import CommandSyncError
 from civ_mcp.end_turn import clear_diplomacy
 from civ_mcp.lua._helpers import FreeText
 
@@ -412,6 +413,24 @@ async def execute_commands(gs: GameState, commands_json: str) -> list[str]:
             if isinstance(result, str):
                 result = _cap_result(result)
             results.append(f"{action}: {result}")
+        except CommandSyncError as e:
+            # The interface may still show the state from before this command,
+            # and the next one would act on it.
+            log.warning("%s: %s; stopping the batch", action, e)
+            results.append(
+                f"{action}: Error: {e} Call get_full_game_state before you give"
+                " more orders."
+            )
+            skipped = [
+                str(c.get("action", "")) if isinstance(c, dict) else "invalid command"
+                for c in commands[i + 1 :]
+            ]
+            if skipped:
+                results.append(
+                    "NOT RUN because of that error, send them again if you still"
+                    f" want them: {', '.join(skipped)}"
+                )
+            break
         except TypeError as e:
             results.append(
                 f"{action}: BAD PARAMS — {e}"
