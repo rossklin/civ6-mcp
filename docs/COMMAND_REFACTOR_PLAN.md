@@ -10,8 +10,8 @@ Before you start, read: "Which context has fresh state" in [engine-and-project-n
 |---|---|
 | Probes of the sync mechanism | Done |
 | Runner, and `move_unit` on it | Done, tested live, committed |
-| Steps 1 to 7, and the code clean-up of step 8 | Implemented, unit tests pass, **not tested live**, not committed |
-| Live test of everything | Next, see "Live test list" |
+| Steps 1 to 7, and the code clean-up of step 8 | Implemented, unit tests pass, committed (`89e607b`) |
+| Live test of everything | Under way, see "Results so far" |
 | The rest of step 8 | After the live test |
 
 ## Live test list
@@ -40,6 +40,35 @@ Added on request of the project owner: every command, the mailbox ones included,
 | Governors, envoys, levy, government, pantheon, religion, great people, trade route, great works | No false failure |
 | A batch that mixes messages, trades and orders | Output in the order given |
 | The server log after a batch | Whether anything still arrives under "After the batch:". If not, remove `_FEEDBACK_SETTLE_SECONDS` |
+
+### Results so far
+
+Played on 2027-01-02, T122 to T126 of the Maya save, with the human as the Cree.
+
+**Worked:** city strikes, ranged and melee attacks, a kill with a capture, `NO_ENEMY`; an attack on a target out of reach; research and civics; policies (refused, paid and free); production (unit, building, wonder, district, project, continued items); tile and unit purchases; citizen focus; farm, repair, promotion, formations, fortify, auto-explore, delete; recruiting a Great Person; moving a governor; a trade route; trade, counter-offer, friendship refusal, denouncement and surprise war with built-in AI civs; peace, trades, delegations and friendship with the human in both directions; messages; a refused batch.
+
+**From the server log:** the two contexts agreed at all 9 checks, 3 of them after a popup was closed (none was a wonder popup). No command timed out, and `No leader screen came up` never appeared. No batch had an "After the batch:" section.
+
+Played on 2027-01-02, T111 to T112 of a save with two agents (Cree P2, America P3) and the human as Sweden.
+
+**Worked:** a melee attack with too few moves left (order cancelled, the unit attacked another target with the move it kept); an attack on a city, its capture and `resolve_city_capture` in one batch; `found_city` and commands for the new city in the same batch; chop; upgrades; spreading religion; moving and swapping great works, and a trade of one; recruiting and buying Great People, and activating an Admiral, an Engineer and a Scientist; envoys, two levies and war on a city-state; a governor sent to a city-state; appointing and promoting a governor; changing government; an embassy with a built-in AI civ, and with the human; deals, refusals, messages and an embassy between two agents. For the city capture, Kwila's HP and the attacker's moves were set with `run_lua` first, and the governor points were given the same way.
+
+**From the server log:** a wonder finished in the middle of a batch. Its popup held the event queue, the runner closed it after 4 s, and the command reported after 6.1 s. The commands behind it ran normally.
+
+**Not tried:** a turn start with a wonder popup; pantheon and founding a religion; `choose_artifact`.
+
+**To fix when the testing is done:**
+
+1. War declarations (`build_send_war_declaration.lua`) check only `CanDeclareWarOn`, which ignores the war type, and print "now at war" without looking. `DECLARE_FORMAL_WAR` right after a denouncement reported a war that did not exist. Check the type with `IsDiplomaticActionValid`, as the game's `DiplomacyStatementSupport.lua` does, and report from `IsAtWarWith`.
+2. `INVALID|unknown` from the diplomacy validity check: name the obvious causes (at war, already has a delegation).
+3. Optional: `bind_params` reports only the first problem of each command.
+4. An embassy accepted right after a deal in the same batch fails with `prime failed: NO_SESSION` (reproduced twice; it works on its own). A carried out deal leaves a session open, and `build_diplo_open_step` closes it and opens the new one in the same script, so the new one is lost too. Close the old session in its own step and wait until it is gone. Friendship and delegation use the same code.
+5. Once we see a turn start with a wonder popup, remove _check_echo.
+6. Check proposals to an agent when they are sent too, not only when they are accepted: a friendship proposal to an ally was filed. The same for alliances: a second Cultural alliance was filed and only found impossible when the human opened it.
+7. `found_city` answers with the tooltips of every production option, which fill the result limit, so the new city's own options are cut off. Leave the tooltips out.
+8. Remove the wait and the second feedback read after a batch (`_FEEDBACK_SETTLE_SECONDS`), agreed with the project owner.
+9. Drop the sentence in `INSTRUCTIONS.md` that `resolve_city_capture` cannot be in the same batch as the attack.
+10. `HandoffKeeper` takes a status query without a reply as "the hook is missing" and installs everything again. When the game froze for 70 s at the end of the human's turn, this sent 36 scripts into a game that did not answer. Treat no reply as unknown and try again later. The freeze itself was not caused by a command: the game ran none of ours from its start (Lua.log has no output of the commands 5367 to 5402).
 
 ## The problem
 
